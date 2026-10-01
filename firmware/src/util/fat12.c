@@ -468,6 +468,9 @@ static fat12_status_t commit(const fat12_vol_t *v, const txn_t *t)
  * Journal inspection (`screen journal`)
  * ═══════════════════════════════════════════════════════════════════ */
 
+static fat12_status_t parse_volume(fat12_vol_t *v, const fat12_cfg_t *cfg);
+static fat12_status_t journal_foreign(const fat12_vol_t *v, bool *owned);
+
 static bool journal_cfg_ok(const fat12_cfg_t *cfg)
 {
     return cfg != NULL && (cfg->journal % FAT12_SECTOR) == 0u &&
@@ -487,15 +490,32 @@ fat12_status_t fat12_journal_read(const fat12_cfg_t *cfg, fat12_journal_info_t *
                : !s.committed ? FAT12_JNL_UNCOMMITTED
                : mark_is_set(s.mark[JNL_DONE]) ? FAT12_JNL_DONE
                : FAT12_JNL_COMMITTED;
+    if (out->state != FAT12_JNL_BLANK) {
+        /* Bytes there may be a file's, not a transaction's (a PC wrote one
+         * into those clusters through stock's USB drive). Say so: "discarded
+         * by the next mount" would be false — the mount refuses. */
+        fat12_vol_t v;
+        bool owned = false;
+        if (parse_volume(&v, cfg) == FAT12_OK && journal_foreign(&v, &owned) == FAT12_OK && owned) {
+            out->state = FAT12_JNL_FOREIGN;
+        }
+    }
     return FAT12_OK;
 }
 
 fat12_status_t fat12_journal_discard(const fat12_cfg_t *cfg)
 {
+    fat12_vol_t v;
+    bool owned;
     if (!journal_cfg_ok(cfg)) return FAT12_ERR_BAD_ARG;
-    if (!flash_regions_ready() || !writable(cfg->journal, FAT12_SECTOR)) {
-        return FAT12_ERR_NOT_WRITABLE;
-    }
+    /* The same checks a mount makes before its recovery may erase the
+     * header sector: a volume we understand, a region table that agrees, and
+     * journal clusters no file owns. Refuse rather than erase a PC's file. */
+    fat12_status_t st = parse_volume(&v, cfg);
+    if (st != FAT12_OK) return st;
+    st = journal_foreign(&v, &owned);
+    if (st != FAT12_OK) return st;
+    if (owned) return FAT12_ERR_NOT_WRITABLE;   /* a file's clusters: not ours to erase */
     return erase(cfg->journal);
 }
 
@@ -503,12 +523,13 @@ fat12_status_t fat12_journal_discard(const fat12_cfg_t *cfg)
  * Mount
  * ═══════════════════════════════════════════════════════════════════ */
 
-fat12_status_t fat12_mount(fat12_vol_t *v, const fat12_cfg_t *cfg)
+/* Everything a mount checks before it may touch the journal: geometry,
+ * window, journal placement, and the region layer's consent. Reads only. */
+static fat12_status_t parse_volume(fat12_vol_t *v, const fat12_cfg_t *cfg)
 {
     uint8_t bs[36];
     uint8_t sig[2];
 
-    if (v == NULL || cfg == NULL) return FAT12_ERR_BAD_ARG;
     memset(v, 0, sizeof *v);
     v->cfg = *cfg;
 
@@ -583,26 +604,46 @@ fat12_status_t fat12_mount(fat12_vol_t *v, const fat12_cfg_t *cfg)
         return FAT12_ERR_NOT_WRITABLE;
     }
 
-    /* ── If the journal lives inside the volume, nobody else may own it.
-     *    Checked BEFORE recovery, because recovery erases the header sector:
-     *    if a PC had put a file there, that erase would destroy it. A PC
-     *    allocates in both FAT copies; our own transactions never allocate
-     *    journal clusters, and a cut leaves at most ONE copy's sector torn
-     *    (they are applied one after the other), so "allocated in both" is
-     *    the test. Found by the power-cut sweep: a cut mid-erase of FAT1's
-     *    sector reads as every cluster allocated in FAT1 alone. ── */
-    for (uint32_t a = cfg->journal; a < jend; a += FAT12_SECTOR) {
+    return FAT12_OK;
+}
+
+/* If the journal lives inside the volume, nobody else may own it. Checked
+ * BEFORE anything erases the header sector (recovery, `screen journal
+ * discard`): if a PC had put a file there, that erase would destroy it. A PC
+ * allocates in both FAT copies; our own transactions never allocate journal
+ * clusters, and a cut leaves at most ONE copy's sector torn (they are applied
+ * one after the other), so "allocated in both" is the test. Found by the
+ * power-cut sweep: a cut mid-erase of FAT1's sector reads as every cluster
+ * allocated in FAT1 alone. */
+static fat12_status_t journal_foreign(const fat12_vol_t *v, bool *owned)
+{
+    uint32_t jend = v->cfg.journal + FAT12_JOURNAL_SECTORS * FAT12_SECTOR;
+    *owned = false;
+    for (uint32_t a = v->cfg.journal; a < jend; a += FAT12_SECTOR) {
         if (a >= v->data_addr && a < v->vol_end) {
             uint16_t c = (uint16_t)((a - v->data_addr) / FAT12_SECTOR + 2u), v0, v1;
             if (fat_get(v, 0, c, &v0) != FAT12_OK || fat_get(v, 1, c, &v1) != FAT12_OK) {
                 return FAT12_ERR_IO;
             }
-            if (v0 != 0u && v1 != 0u) return FAT12_ERR_NOT_WRITABLE;
+            if (v0 != 0u && v1 != 0u) *owned = true;
         }
     }
+    return FAT12_OK;
+}
+
+fat12_status_t fat12_mount(fat12_vol_t *v, const fat12_cfg_t *cfg)
+{
+    if (v == NULL || cfg == NULL) return FAT12_ERR_BAD_ARG;
+    fat12_status_t st = parse_volume(v, cfg);
+    if (st != FAT12_OK) return st;
+
+    bool owned;
+    st = journal_foreign(v, &owned);
+    if (st != FAT12_OK) return st;
+    if (owned) return FAT12_ERR_NOT_WRITABLE;
 
     /* ── Finish (or discard) an interrupted transaction ── */
-    fat12_status_t st = journal_recover(v);
+    st = journal_recover(v);
     if (st == FAT12_ERR_IO || st == FAT12_ERR_PENDING) return st;
     if (st != FAT12_OK) return FAT12_ERR_NOT_WRITABLE;
 
@@ -614,7 +655,7 @@ fat12_status_t fat12_mount(fat12_vol_t *v, const fat12_cfg_t *cfg)
             return FAT12_ERR_IO;
         }
         if (memcmp(a, b, 32) != 0) return FAT12_ERR_NOT_WRITABLE;
-        if (off == 0u && (a[0] != media || a[1] != 0xFFu || a[2] != 0xFFu)) {
+        if (off == 0u && (a[0] != v->media || a[1] != 0xFFu || a[2] != 0xFFu)) {
             return FAT12_ERR_NOT_WRITABLE;
         }
     }

@@ -2578,7 +2578,8 @@ static void cmd_screen_journal(const char *args)
     static const char *const names[] = { "blank (nothing pending)",
         "uncommitted (discarded by the next mount)",
         "COMMITTED (the next SAVE/boot finishes it, or refuses)",
-        "done (the next mount only retires it)" };
+        "done (the next mount only retires it)",
+        "FOREIGN: its clusters belong to a file in volume 2: (mount and discard refuse)" };
     usb_debug_printf("journal: %s\r\n", names[ji.state]);
     if (ji.state == FAT12_JNL_BLANK) return;
     for (uint32_t i = 0; i < FAT12_JNL_WORDS; i++) {

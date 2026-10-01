@@ -615,6 +615,17 @@ static void test_journal_owned_by_a_file_is_not_writable(void)
     fat_set_both(3572, 0xFFF);            /* a PC put a file in the journal */
     memset(m.mem + JOURNAL, 0x11, 3 * SEC);
     expect_refusal(SCREENSHOT_FAT_NOT_WRITABLE, "journal clusters allocated");
+
+    /* ...and the maintainer's way out must not be a way in (review
+     * 2026-10-02): `screen journal` names the owner instead of promising a
+     * discard, and `screen journal discard CONFIRM` refuses, writing nothing. */
+    fat12_cfg_t c = cfg();
+    fat12_journal_info_t ji;
+    CHECK(fat12_journal_read(&c, &ji) == FAT12_OK && ji.state == FAT12_JNL_FOREIGN,
+          "journal info state %d, expected FOREIGN", ji.state);
+    counters_reset();
+    CHECK(fat12_journal_discard(&c) == FAT12_ERR_NOT_WRITABLE, "discard erased a file's cluster");
+    CHECK(m.erases == 0 && m.programs == 0 && m.mem[JOURNAL] == 0x11, "refused discard wrote");
 }
 
 static void test_readonly_metadata_is_not_writable(void)

@@ -167,6 +167,8 @@ typedef enum {
     FAT12_JNL_UNCOMMITTED,    /* torn or foreign bytes: discarded on mount   */
     FAT12_JNL_COMMITTED,      /* a transaction a mount will finish (or refuse) */
     FAT12_JNL_DONE,           /* applied; a mount only retires it            */
+    FAT12_JNL_FOREIGN,        /* the journal clusters belong to a file in the
+                                 volume: a mount refuses, discard refuses    */
 } fat12_jnl_state_t;
 
 typedef struct {
@@ -179,7 +181,10 @@ fat12_status_t fat12_journal_read(const fat12_cfg_t *cfg, fat12_journal_info_t *
 
 /* Erase the journal header sector: the pending transaction is abandoned and
  * the volume is left exactly as it is. The maintainer's way out of a
- * refusal (`screen journal discard CONFIRM`); never called automatically. */
+ * refusal (`screen journal discard CONFIRM`); never called automatically.
+ * Refuses (FAT12_ERR_NOT_WRITABLE, nothing written) unless the volume parses
+ * and no file owns the journal clusters — the checks a mount makes before
+ * its own recovery erases that sector. */
 fat12_status_t fat12_journal_discard(const fat12_cfg_t *cfg);
 
 fat12_status_t fat12_scan_root(const fat12_vol_t *v, fat12_dir_fn fn, void *ctx);
