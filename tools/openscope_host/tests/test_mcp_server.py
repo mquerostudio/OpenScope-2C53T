@@ -400,6 +400,39 @@ class TestShellLevels(unittest.TestCase):
         s.press(["OK", "LEFT"])
         self.assertEqual(d.link.L.shim_presses(), 2)
 
+    def test_save_refused_below_unsafe_outside_meter(self):
+        """SAVE writes SCRNnnnn.BMP into the stock W25Q FAT volume in every
+        mode but the meter (review 2026-10-02): below unsafe it is refused
+        there, exactly like the `screen save` row it shares an effect with,
+        and a sequence is cut at the SAVE with what already acted named. In
+        meter mode it only toggles the debug overlay and is allowed; at unsafe
+        it is allowed everywhere."""
+        for lvl in ("readonly", "bench"):
+            for mode in (0, 2, 3):                                      # scope, siggen, settings
+                s, d = session(level=lvl)
+                d.link.L.shim_set_status(mode, 80, 0, 4000, 1000, 0, 0)
+                with self.assertRaises(mcp_server.Refused) as cm:
+                    s.press(["save"])
+                msg = str(cm.exception)
+                self.assertIn(f"SAVE refused at --level {lvl}", msg)
+                self.assertIn("W25Q", msg)
+                self.assertIn("screen save", msg)
+                self.assertEqual(d.link.L.shim_presses(), 0, f"{lvl}/mode {mode}: SAVE pressed")
+            s, d = session(level=lvl)
+            d.link.L.shim_set_status(0, 80, 0, 4000, 1000, 0, 0)
+            with self.assertRaises(mcp_server.Refused) as cm:
+                s.press(["CH1", "SAVE", "CH2"])                         # cut at the SAVE
+            self.assertIn("pressed CH1;", str(cm.exception))
+            self.assertEqual(d.link.L.shim_presses(), 1)
+            s, d = session(level=lvl)
+            d.link.L.shim_set_status(1, 80, 0, 4000, 1000, 0, 0)         # meter: overlay toggle
+            s.press(["SAVE"])
+            self.assertEqual(d.link.L.shim_presses(), 1)
+        s, d = session(level="unsafe")
+        d.link.L.shim_set_status(0, 80, 0, 4000, 1000, 0, 0)
+        s.press(["SAVE"])
+        self.assertEqual(d.link.L.shim_presses(), 1)
+
     def test_session_levels(self):
         self.assertEqual(mcp_server.ScopeSession().level, "readonly")
         self.assertEqual(mcp_server.ScopeSession(allow_raw_shell=True).level, "unsafe")
@@ -420,10 +453,13 @@ class TestDenyListAgainstFirmwareTable(unittest.TestCase):
     # probes, fixed frontend pin patterns (meter mux-arms, meter pc11-timing),
     # streams that can outlast the 5 s shell timeout, reads with side effects
     # (mem read has no address guard; flash diag leaves the W25Q write-enable
-    # latch set), screen-capture plumbing.
+    # latch set), screen-capture plumbing (screen dump/dumpbin/shadow, and
+    # screen ls — read-only since 2026-10-02: it mounts the FAT volume with
+    # no_recover and reports an interrupted transaction instead of finishing
+    # it; boot does that).
     REVIEWED_UNSAFE_ONLY = {
         "?", "usbstat heal", "usart raw", "usart tx", "bench snapshot", "buzzer test",
-        "mem read", "flash diag", "screen dump", "screen dumpbin", "screen shadow",
+        "mem read", "flash diag", "screen dump", "screen dumpbin", "screen shadow", "screen ls",
         "fpga cmd", "fpga frame", "fpga selftest", "fpga stock diag", "fpga stock clear",
         "fpga stock set",
         "fpga stock preset", "fpga stock base2", "fpga stock state5", "fpga stock state6",
@@ -565,6 +601,7 @@ class TestLevelsOverMcp(unittest.TestCase):
             self.assertNotIn("Never available over MCP", sh.description)
             press = " ".join(t["scope_press"].description.split())
             self.assertIn("POWER is refused at every server level", press)
+            self.assertIn("SAVE is refused unless the scope is in meter mode", press)
             for item in ('"Startup on Boot" erases and rewrites an MCU flash sector',
                          '"Firmware Update" reboots the scope into the DFU bootloader',
                          '"FPGA SPI Scanner"'):
@@ -609,7 +646,9 @@ class TestLevelsOverMcp(unittest.TestCase):
                       (lvl, "scope_shell", {"command": "fw\tapply"}, "every --level"),
                       (lvl, "scope_press", {"buttons": ["POWER"]}, "POWER is refused at every --level"),
                       (lvl, "scope_press", {"buttons": ["NOPE"]}, "unknown button")]
-        cases += [("readonly", "scope_shell", {"command": "fpga scope timebase 1A"}, "--level bench"),
+        cases += [("readonly", "scope_press", {"buttons": ["SAVE"]}, "SAVE refused at --level readonly"),
+                  ("bench", "scope_press", {"buttons": ["save"]}, "SAVE refused at --level bench"),
+                  ("readonly", "scope_shell", {"command": "fpga scope timebase 1A"}, "--level bench"),
                   ("bench", "scope_shell", {"command": "spi3 seq 01 1A"}, "--level unsafe"),
                   ("bench", "scope_shell", {"command": "spi3 opread 01 4"}, "only opcode 04 or 05")]
         for lvl, tool, args, reason in cases:

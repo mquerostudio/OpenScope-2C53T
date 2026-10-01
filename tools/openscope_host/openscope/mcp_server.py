@@ -16,11 +16,14 @@ of it the agent may reach (device.py owns the tables):
     --level unsafe     the whole shell, for bench work with a human watching
 
 scope_shell never sends NEVER_SHELL (see NEVER_SHELL_WHAT) at any level, and
-scope_press refuses POWER at every level. Other presses are NOT filtered: they
-can reach Settings > Startup on Boot (OK/LEFT/RIGHT erase and rewrite an MCU
-flash sector), Settings > Firmware Update (OK reboots into DFU) and Settings >
-FPGA SPI Scanner (OK starts a long SPI3/USART sweep that only the physical
-POWER button stops). `--allow-raw-shell` is a deprecated alias for
+scope_press refuses POWER at every level. Below --level unsafe scope_press also
+refuses SAVE unless the scope is in meter mode (everywhere else SAVE writes a
+SCRNnnnn.BMP into the W25Q FAT volume - the effect `screen save` is
+NEVER_SHELL for), and OK/LEFT/RIGHT while it is in the Settings menu, where
+they reach Settings > Startup on Boot (an MCU flash sector erase+rewrite),
+Settings > Firmware Update (reboot into DFU) and Settings > FPGA SPI Scanner (a
+long SPI3/USART sweep that only the physical POWER button stops). At --level
+unsafe only POWER is filtered. `--allow-raw-shell` is a deprecated alias for
 `--level unsafe`.
 """
 from __future__ import annotations
@@ -159,15 +162,24 @@ class ScopeSession:
     #: "Startup on Boot", which erases and rewrites an MCU flash sector). MENU,
     #: UP and DOWN only move around the menu and are always allowed.
     SETTINGS_ACTING = ("OK", "LEFT", "RIGHT")
+    #: The modes where SAVE writes nothing: in meter mode it toggles the debug
+    #: overlay. Everywhere else (scope today; nothing in siggen/settings, but
+    #: an older or newer image may differ) it erases and rewrites FAT and
+    #: root-directory sectors of the stock W25Q volume "2:".
+    SAVE_HARMLESS_MODES = ("meter",)
 
     def press(self, buttons: List[str]) -> str:
-        """POWER is refused at every level. Below `unsafe`, a button that would
-        act on a Settings item (OK, LEFT, RIGHT) is refused while STATUS reports
-        the scope in the Settings menu (mode 3): that is where "Startup on Boot"
-        (MCU flash write), "Firmware Update" (DFU reboot) and "FPGA SPI Scanner"
-        (an hour-long sweep) live. STATUS is read right before each such press,
-        so a sequence like MENU OK is caught at the OK. At `unsafe` nothing but
-        POWER is filtered."""
+        """POWER is refused at every level. Below `unsafe`:
+        - SAVE is refused unless STATUS reports meter mode: anywhere else it
+          writes a SCRNnnnn.BMP into the stock W25Q FAT volume (FAT1/FAT2
+          sector 1 and root sector 0 are erased and rewritten), the same
+          effect `screen save` is never sent over MCP for;
+        - a button that would act on a Settings item (OK, LEFT, RIGHT) is
+          refused while STATUS reports the scope in the Settings menu (mode
+          3): that is where "Startup on Boot" (MCU flash write), "Firmware
+          Update" (DFU reboot) and "FPGA SPI Scanner" (an hour-long sweep) live.
+        STATUS is read right before each such press, so a sequence like MENU OK
+        is caught at the OK. At `unsafe` nothing but POWER is filtered."""
         ids = [proto.button_id(b) for b in buttons]      # validate all before pressing any
         if proto.BUTTONS["POWER"] in ids:
             raise Refused("POWER is refused at every --level: it can switch the scope off and "
@@ -176,6 +188,18 @@ class ScopeSession:
         def run(dev: Device) -> str:
             done = []
             for b in buttons:
+                if self.level != "unsafe" and b.upper() == "SAVE":
+                    mode = dev.status().mode_name
+                    if mode not in self.SAVE_HARMLESS_MODES:
+                        already = ("pressed " + " ".join(done) + "; ") if done else ""
+                        raise Refused(
+                            f"{already}SAVE refused at --level {self.level}: the scope is in "
+                            f"{mode} mode, where SAVE writes a SCRNnnnn.BMP file into the "
+                            "stock firmware's W25Q FAT volume (it erases and rewrites FAT and "
+                            "root-directory sectors) - the effect `screen save` is never sent "
+                            "over MCP for. In meter mode SAVE only toggles the debug overlay "
+                            "and is allowed. Use scope_screenshot to see the screen; start "
+                            "the server with --level unsafe to save files.")
                 if self.level != "unsafe" and b.upper() in self.SETTINGS_ACTING:
                     mode = dev.status().mode_name
                     if mode == "settings":
@@ -304,13 +328,17 @@ def build_server(session: ScopeSession):
         """Press front-panel buttons in order, like a person would. Names: CH1 CH2 MOVE
         SELECT TRIGGER PRM AUTO SAVE MENU UP DOWN LEFT RIGHT OK. POWER is refused at
         every server level (it can switch the scope off and end the session). Below
-        --level unsafe, OK, LEFT and RIGHT are refused while the scope is in the
-        Settings menu (STATUS mode 3), because there OK/LEFT/RIGHT on "Startup on
-        Boot" erases and rewrites an MCU flash sector, OK on "Firmware Update" reboots
-        the scope into the DFU bootloader (ending the session), and OK on "FPGA SPI
-        Scanner" starts a sweep of over an hour that only the physical POWER button
-        stops; MENU/UP/DOWN still navigate. At unsafe nothing but POWER is filtered:
-        do not activate those items unless the human asked for it. Take a screenshot
+        --level unsafe, SAVE is refused unless the scope is in meter mode (STATUS mode
+        1, where it only toggles the debug overlay): in scope mode it writes a
+        SCRNnnnn.BMP file into the stock firmware's W25Q FAT volume - use
+        scope_screenshot to see the screen instead. Also below unsafe, OK, LEFT and
+        RIGHT are refused while the scope is in the Settings menu (STATUS mode 3),
+        because there OK/LEFT/RIGHT on "Startup on Boot" erases and rewrites an MCU
+        flash sector, OK on "Firmware Update" reboots the scope into the DFU
+        bootloader (ending the session), and OK on "FPGA SPI Scanner" starts a sweep
+        of over an hour that only the physical POWER button stops; MENU/UP/DOWN still
+        navigate. At unsafe nothing but POWER is filtered: do not save files or
+        activate those items unless the human asked for it. Take a screenshot
         afterwards to see the effect."""
         return expected(lambda: session.press(buttons))()
 
@@ -341,8 +369,9 @@ def parse_args(argv=None) -> argparse.Namespace:
                          "bench (+ scope/acquisition settings and measurement reads), "
                          "unsafe (whole shell, human watching). scope_shell never sends "
                          f"{NEVER_SHELL_WHAT} at any level, and scope_press refuses POWER; "
-                         "other presses can still reach Settings > Startup on Boot (flash "
-                         "write) and Settings > Firmware Update (reboot to DFU).")
+                         "below unsafe it also refuses SAVE outside meter mode (a W25Q "
+                         "file write) and OK/LEFT/RIGHT in the Settings menu (Startup on "
+                         "Boot flash write, Firmware Update reboot to DFU).")
     ap.add_argument("--allow-raw-shell", action="store_true",
                     help="deprecated alias for --level unsafe")
     a = ap.parse_args(argv)

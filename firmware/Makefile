@@ -108,6 +108,8 @@ C_SOURCES += src/util/power_off.c
 C_SOURCES += src/util/sound_light.c
 C_SOURCES += src/drivers/backlight.c
 C_SOURCES += src/util/screenshot.c
+C_SOURCES += src/util/fat12.c
+C_SOURCES += src/util/screenshot_store.c
 C_SOURCES += src/decode/decode_uart.c
 C_SOURCES += src/decode/decode_i2c.c
 C_SOURCES += src/decode/decode_spi.c
@@ -849,6 +851,21 @@ $(BUILD_DIR)/test_sound_light: tests/test_sound_light.c src/util/sound_light.c \
 test-sound-light: $(BUILD_DIR)/test_sound_light
 	$<
 
+# SAVE -> SCRNnnnn.BMP (UX piece 16): the BMP stream, the FAT12 writer and its
+# redo journal against the NOR model, with a power cut injected at every erase
+# and program of a save. scripts/test_screenshot_store.py adds an independent
+# Python decode of the volume and the mutation checks. See the test's header.
+$(BUILD_DIR)/test_screenshot_store: tests/test_screenshot_store.c \
+                                    src/util/screenshot_store.c src/util/screenshot_store.h \
+                                    src/util/fat12.c src/util/fat12.h \
+                                    src/drivers/flash_regions.c src/drivers/flash_regions.h | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O1 -DSCREENSHOT_STORE_HOST_TEST \
+		-Isrc/util -Isrc/drivers \
+		$< src/util/screenshot_store.c src/util/fat12.c src/drivers/flash_regions.c -o $@
+
+test-screenshot-store: $(BUILD_DIR)/test_screenshot_store
+	$<
+
 test-stock-meter-literals:
 	python3 ../scripts/test_stock_meter_literals.py
 
@@ -922,7 +939,7 @@ test-siggen: $(BUILD_DIR)/test_siggen $(BUILD_DIR)/test_siggen_nooutput $(BUILD_
 	$(BUILD_DIR)/test_siggen_nooutput
 	$(BUILD_DIR)/test_siggen_persist
 
-.PHONY: all clean disasm size renode soak-test soak-quick flash flash-dfu bootloader flash-bootloader flash-all guest guest-warmtest guest-usart-silent emu test-meter-data test-meter-auto test-meter-voltage-wave test-fpga-meter-plan test-stock-meter-literals test-meter test-scope-measure test-scope-cal test-scope-timebase test-scope-freq test-redraw-gate test-fft-live test-trig-edge test-siggen test-config-persist guest-persist guest-caldump guest-coldtrace-slow guest-coldtrace-la guest-debugclk guest-configA-gap guest-configA-csdummy guest-configA-gapless guest-bringup guest-bringup-bb guest-bringup-bb-slow guest-coldtrace-hwspi guest-bringup-bb-faithful fpga-alt-header guest-coldtrace-meter test-meter-rel test-meter-tier test-meter-stats
+.PHONY: all clean disasm size renode soak-test soak-quick flash flash-dfu bootloader flash-bootloader flash-all guest guest-warmtest guest-usart-silent emu test-meter-data test-meter-auto test-meter-voltage-wave test-fpga-meter-plan test-stock-meter-literals test-meter test-scope-measure test-scope-cal test-scope-timebase test-scope-freq test-redraw-gate test-fft-live test-trig-edge test-siggen test-config-persist guest-persist guest-caldump guest-coldtrace-slow guest-coldtrace-la guest-debugclk guest-configA-gap guest-configA-csdummy guest-configA-gapless guest-bringup guest-bringup-bb guest-bringup-bb-slow guest-coldtrace-hwspi guest-bringup-bb-faithful fpga-alt-header guest-coldtrace-meter test-meter-rel test-meter-tier test-meter-stats test-screenshot-store
 
 # ═══════════════════════════════════════════════════════════════════════════
 # BENCH / EXPERIMENT IMAGE INDEX                          (index added 2026-08-13)

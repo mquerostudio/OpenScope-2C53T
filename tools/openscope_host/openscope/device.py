@@ -107,9 +107,11 @@ BENCH_ARG_RULES = {
 # the acquisition park). Commands that drive a FIXED set of frontend pins to
 # caller-chosen levels or timings (`meter mux-arms`, `meter pc11-timing`, the
 # range relays) are not in it and stay at --level unsafe. Name -> why.
-# This covers the debug shell only: front-panel presses (scope_press) are not
-# filtered by level and can reach Settings > Startup on Boot (an MCU flash
-# write) and Settings > Firmware Update (reboot into DFU); see mcp_server.py.
+# This covers the debug shell only. Front-panel presses (scope_press) have
+# their own gate in mcp_server.py: POWER never; below --level unsafe, SAVE
+# only in meter mode (elsewhere it is the `screen save` write) and OK/LEFT/
+# RIGHT not in the Settings menu (Startup on Boot flash write, Firmware Update
+# reboot into DFU).
 NEVER_SHELL_WHAT = ("flash writes, boot changes, resets, writes to caller-chosen addresses "
                     "or pins, FPGA run-pin pulses, SPI3 pin takeover")
 NEVER_SHELL_ROWS = {
@@ -120,6 +122,13 @@ NEVER_SHELL_ROWS = {
     "cal backup": "erases and rewrites the factory-calibration backup in the W25Q",
     "cal restore": "rewrites the MCU factory-calibration page (0x08006000)",
     "flash wtest": "erases and writes a W25Q sector",
+    "screen save": "writes a SCRNnnnn.BMP file into the W25Q FAT volume (erases and "
+                   "rewrites its FAT and root-directory sectors); scope_press refuses the "
+                   "front-panel SAVE that does the same below --level unsafe outside meter mode",
+    "screen rm": "deletes a SCRNnnnn.BMP file (rewrites the W25Q FAT and root-directory sectors)",
+    "screen journal": "`discard CONFIRM` erases the screenshot store's journal header (the "
+                      "maintainer's way out of a refused transaction); the read-only form "
+                      "is maintainer-only too",
     "mem write": "writes any address (flash controller, GPIO, clocks, ...)",
     "mode startup": "erases and rewrites the MCU flash sector that sets what the scope boots into",
     "reboot": "reboots the scope (`reboot bootloader` = into the USB updater)",

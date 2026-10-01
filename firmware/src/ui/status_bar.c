@@ -10,6 +10,7 @@
 #include "scope_cal.h"
 #include "scope_timebase.h"
 #include "battery.h"
+#include "screenshot_store.h"
 #include "at32f403a_407.h"
 #include <stdio.h>
 
@@ -63,6 +64,11 @@ void draw_status_bar(void)
         static uint8_t shutdown_timer = 0;
         shutdown_timer++;
         if (shutdown_timer >= 30) {  /* 30 seconds of critical = shutdown */
+            /* A shell `screen save` in flight finishes before the rail drops
+             * (a cut mid-apply tears volume "2:" metadata) and before this
+             * overlay paints into the shadow it is streaming. Bounded; never
+             * given back — we power off. */
+            (void)screenshot_store_lock(SCREENSHOT_LOCK_TIMEOUT_MS);
             lcd_fill_rect(40, 80, 240, 80, 0x0000);
             font_draw_string_center(160, 95, "Battery Critical",
                                     th->warning, 0x0000, &font_large);

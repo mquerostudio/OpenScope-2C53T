@@ -232,6 +232,43 @@ static void test_stock_volumes_are_read_only(void)
     CHECK(R(FLASH_REGION_SYSVOL)->start == 0x000000u, "sysvol must start at 0");
     CHECK(R(FLASH_REGION_SYSVOL)->length == 0x200000u, "sysvol must cover volume 3:");
     CHECK(R(FLASH_REGION_USERVOL)->start == 0x200000u, "uservol must start at 0x200000");
+    CHECK(R(FLASH_REGION_UV_FAT2A)->kind == FLASH_REGION_KIND_READONLY, "FAT2 sector 0 must be RO");
+    CHECK(R(FLASH_REGION_UV_DATA)->kind == FLASH_REGION_KIND_READONLY, "volume-2 data must be RO");
+}
+
+/* Volume "2:" is split (2026-10-02) so the screenshot store can create files:
+ * exactly three of its metadata sectors are writable — FAT1 sector 1, FAT2
+ * sector 1, root-dir sector 0 — and every sector around them is not. The
+ * boot sector and both FAT sector 0s hold everything stock (or a PC) ever
+ * allocated; they must stay read-only. */
+static void test_volume2_metadata_carve_out_is_exact(void)
+{
+    fresh();
+    memset(model.mem + 0x200000u, 0x5A, 0x10000u);
+    static const uint32_t writable[] = { 0x202000u, 0x204000u, 0x205000u };
+    static const uint32_t readonly[] = { 0x200000u, 0x201000u, 0x203000u, 0x206000u,
+                                         0x207000u, 0x208000u, 0x209000u, 0xCFF000u };
+    uint8_t z = 0x00;
+    for (unsigned i = 0; i < sizeof readonly / sizeof readonly[0]; i++) {
+        CHECK_ST(flash_regions_write_abs(readonly[i], &z, 1), FLASH_REGION_ERR_READ_ONLY);
+        CHECK_ST(flash_regions_write_abs(readonly[i] + 0xFFFu, &z, 1), FLASH_REGION_ERR_READ_ONLY);
+        CHECK_ST(flash_regions_erase_abs(readonly[i], FLASH_REGION_SECTOR_SIZE),
+                 FLASH_REGION_ERR_READ_ONLY);
+    }
+    CHECK(model.erases == 0 && model.programs == 0, "read-only volume-2 sector modified");
+    for (unsigned i = 0; i < sizeof writable / sizeof writable[0]; i++) {
+        CHECK_ST(flash_regions_erase_abs(writable[i], FLASH_REGION_SECTOR_SIZE), FLASH_REGION_OK);
+        CHECK_ST(flash_regions_write_abs(writable[i] + 0x10u, &z, 1), FLASH_REGION_OK);
+        /* one sector each: never a range that runs into the neighbour */
+        CHECK_ST(flash_regions_erase_abs(writable[i], 2u * FLASH_REGION_SECTOR_SIZE),
+                 writable[i] == 0x204000u ? FLASH_REGION_ERR_BOUNDS : FLASH_REGION_ERR_READ_ONLY);
+    }
+    CHECK(R(FLASH_REGION_UV_FAT1B)->length == FLASH_REGION_SECTOR_SIZE &&
+          R(FLASH_REGION_UV_FAT2B)->length == FLASH_REGION_SECTOR_SIZE &&
+          R(FLASH_REGION_UV_ROOT0)->length == FLASH_REGION_SECTOR_SIZE, "carve-outs must be one sector");
+    CHECK(R(FLASH_REGION_UV_DATA)->start == 0x206000u &&
+          R(FLASH_REGION_UV_DATA)->start + R(FLASH_REGION_UV_DATA)->length == 0xD00000u,
+          "uv_data must run from root sector 1 to fwcache");
 }
 
 static void test_bad_tables_are_rejected(void)
@@ -922,6 +959,7 @@ int main(void)
 
     run("shipped region table is valid", test_shipped_table_is_valid);
     run("stock volumes are read-only", test_stock_volumes_are_read_only);
+    run("volume-2 metadata carve-out is exactly 3 sectors", test_volume2_metadata_carve_out_is_exact);
     run("malformed tables are rejected", test_bad_tables_are_rejected);
     run("a rejected table fails closed", test_bad_table_fails_closed);
 

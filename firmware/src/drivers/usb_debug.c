@@ -52,6 +52,7 @@
 #include "../ui/scope_state.h"
 #include "../util/settings_store.h"
 #include "../util/auto_shutdown.h"
+#include "../util/screenshot_store.h"
 #include "../util/usb_evidence.h"
 #include "../util/safe_boot.h"
 #include "../ui/scope_cal.h"
@@ -2036,8 +2037,9 @@ static void cmd_flash_diag(void)
 
 static void cmd_flash_wtest(const char *args)
 {
-    /* Lean stack footprint: the usb_dbg task has only 2KB of stack, so this uses a
-     * single 64-byte work buffer (NOT 256-byte arrays — that overflowed the task). */
+    /* Lean stack footprint: the usb_dbg task has 768 words (3 KB) of stack, and
+     * once had less, so this uses a single 64-byte work buffer (NOT 256-byte
+     * arrays — that overflowed the task). */
     char abuf[40];
     char *saveptr = NULL;
     uint32_t addr;
@@ -2057,6 +2059,17 @@ static void cmd_flash_wtest(const char *args)
     }
     if (addr & 0xFFFu) {
         usb_send_str("Refused: addr must be 4KB-sector-aligned (mask 0xFFF).\r\n"); return;
+    }
+    /* This command drives flash_fs's raw API directly — no region table, no
+     * screenshot-store lock — so it must stay out of everything the store
+     * owns: the scratch region holds SCRNnnnn.BMP clusters (blank while free,
+     * and erased-then-verified by a save in flight) and the journal, whose
+     * blank header and staged images a test pattern would disturb (review
+     * 2026-10-02). Any other blank sector is as good a test target. */
+    if (screenshot_store_owns(addr, 4096u)) {
+        usb_send_str("Refused: the scratch region belongs to the screenshot store "
+                     "(SCRNnnnn.BMP clusters + journal). Pick a blank sector outside it.\r\n");
+        return;
     }
 
     /* Safety: the whole 4KB sector must be blank (0xFF) so the restoring erase is
@@ -2520,6 +2533,110 @@ static void cmd_screen_shadow(const char *args)
     }
 
     usb_send_str("Usage: screen shadow page [y]\r\n");
+}
+
+/* ── screen save / ls / rm — the SAVE button's screenshot store ─────────
+ * Same code path as BTN_SAVE (util/screenshot_store.c): freeze the display,
+ * stream the 4-bit shadow into FAT volume "2:" as SCRNnnnn.BMP. The address
+ * line is for pulling the file without a mass-storage interface (this
+ * firmware has none):  scripts/flash_capture.py <addr> <size> out.bmp
+ * when "contiguous" — which every file is unless one was deleted mid-run. */
+static void screen_print_file(const screenshot_result_t *r)
+{
+    usb_debug_printf("%s  %lu B  cluster %u  @0x%06lX%s\r\n",
+                     r->name, (unsigned long)r->size, (unsigned)r->first_cluster,
+                     (unsigned long)r->addr, r->contiguous ? "  contiguous" : "  FRAGMENTED");
+}
+
+static void cmd_screen_save(void)
+{
+    screenshot_result_t r;
+    screenshot_status_t st = screenshot_save(&r);
+    if (st != SCREENSHOT_SAVED) {
+        usb_debug_printf("screen save: %s\r\n", screenshot_status_text(st));
+        return;
+    }
+    usb_send_str("Saved ");
+    screen_print_file(&r);
+    if (r.contiguous) {
+        usb_debug_printf("  pull: python3 scripts/flash_capture.py 0x%06lX %lu %s\r\n",
+                         (unsigned long)r.addr, (unsigned long)r.size, r.name);
+    }
+}
+
+static void screen_ls_cb(void *ctx, const screenshot_result_t *r)
+{
+    (*(uint32_t *)ctx)++;
+    screen_print_file(r);
+}
+
+static void cmd_screen_ls(void)
+{
+    uint32_t n = 0, free_files = 0;
+    screenshot_status_t st = screenshot_list(screen_ls_cb, &n, &free_files);
+    if (st == SCREENSHOT_PENDING) {
+        /* ls is read-only: it never finishes a transaction (boot does). */
+        usb_send_str("screen ls: an interrupted save is pending in the journal; "
+                     "the next SAVE or boot finishes it (`screen journal` shows it)\r\n");
+        return;
+    }
+    if (st != SCREENSHOT_SAVED) {
+        usb_debug_printf("screen ls: %s\r\n", screenshot_status_text(st));
+        return;
+    }
+    usb_debug_printf("%lu screenshot(s); room for %lu more\r\n",
+                     (unsigned long)n, (unsigned long)free_files);
+}
+
+/* `screen journal` — what the screenshot store's redo journal holds (fat12.h,
+ * THE JOURNAL). `screen journal discard CONFIRM` erases its header: the way
+ * out when a mount refuses a committed transaction (a payload no longer
+ * matching its CRC, or evidence that stock or a PC wrote the volume since),
+ * which otherwise leaves every SAVE at "FAT not writable" for good. The
+ * volume is left exactly as it is; a half-applied transaction stays
+ * half-applied (at worst: clusters allocated with no directory entry, which
+ * a PC's chkdsk reports as lost chains). Maintainer-only; never over MCP. */
+static void cmd_screen_journal(const char *args)
+{
+    if (strcmp(args, "discard CONFIRM") == 0) {
+        screenshot_status_t st = screenshot_journal_discard();
+        usb_debug_printf("screen journal discard: %s\r\n",
+                         st == SCREENSHOT_SAVED ? "header erased" : screenshot_status_text(st));
+        return;
+    }
+    if (*args != '\0') {
+        usb_send_str("Usage: screen journal [discard CONFIRM]\r\n");
+        return;
+    }
+    fat12_journal_info_t ji;
+    screenshot_status_t st = screenshot_journal_info(&ji);
+    if (st != SCREENSHOT_SAVED) {
+        usb_debug_printf("screen journal: %s\r\n", screenshot_status_text(st));
+        return;
+    }
+    static const char *const names[] = { "blank (nothing pending)",
+        "uncommitted (discarded by the next mount)",
+        "COMMITTED (the next SAVE/boot finishes it, or refuses)",
+        "done (the next mount only retires it)",
+        "FOREIGN: its clusters belong to a file in volume 2: (mount and discard refuse)" };
+    usb_debug_printf("journal: %s\r\n", names[ji.state]);
+    if (ji.state == FAT12_JNL_BLANK) return;
+    for (uint32_t i = 0; i < FAT12_JNL_WORDS; i++) {
+        usb_debug_printf("  h[%2lu] = 0x%08lX\r\n", (unsigned long)i, (unsigned long)ji.hdr[i]);
+    }
+    usb_debug_printf("  marks: begin FAT2 %s, begin FAT1 %s, begin dir %s, done %s\r\n",
+                     ji.mark[0] != 0xFFFFFFFFu ? "set" : "-",
+                     ji.mark[1] != 0xFFFFFFFFu ? "set" : "-",
+                     ji.mark[2] != 0xFFFFFFFFu ? "set" : "-",
+                     ji.mark[3] != 0xFFFFFFFFu ? "set" : "-");
+}
+
+static void cmd_screen_rm(const char *args)
+{
+    while (*args == ' ' || *args == '\t') args++;
+    screenshot_status_t st = screenshot_delete(args);
+    usb_debug_printf("screen rm %s: %s\r\n", args,
+                     st == SCREENSHOT_SAVED ? "deleted" : screenshot_status_text(st));
 }
 
 static void cmd_fpga_cmd(const char *args)
@@ -4439,6 +4556,11 @@ static void cmd_fpga_scope_trig(const char *args)
 
 static void cmd_reboot_bootloader(void)
 {
+    /* A save in flight finishes first (a reset mid-apply tears volume "2:"
+     * metadata). Bounded; never given back — we reset. */
+    if (!screenshot_store_lock(SCREENSHOT_LOCK_TIMEOUT_MS)) {
+        usb_send_str("screenshot store still busy after 10 s; rebooting anyway\r\n");
+    }
     usb_send_str("Rebooting to bootloader...\r\n");
     usb_delay_ms(20);
     dfu_request_reboot();
@@ -8098,7 +8220,18 @@ static void cmd_fwswap(const char *args)
                  "SYSTEM RESET into the image. keep USB attached (it carries\r\n"
                  "the rail through the reset). recovery = MENU+Power IAP.\r\n");
     vTaskDelay(pdMS_TO_TICKS(300));
+    /* Hold the screenshot store across the install: a save in flight
+     * finishes first and none can start (review 2026-10-02). Taken AFTER the
+     * delay above, which lets the lower-priority display task run. Without
+     * it, a reset mid-apply tears volume "2:" metadata, and the RAM
+     * installer reads the W25Q with no WIP poll. Never given back on
+     * success — the installer resets. */
+    if (!screenshot_store_lock(SCREENSHOT_LOCK_TIMEOUT_MS)) {
+        usb_send_str("refused: a screenshot save is still running; try again\r\n");
+        return;
+    }
     if (!fw_loader_install_slot(slot)) {
+        screenshot_store_unlock();
         fwl_print_status();
     }
 }
@@ -8115,7 +8248,13 @@ static void cmd_fwapply(void)
                  "drops now. keep USB attached — it carries the rail through\r\n"
                  "the reset. recovery = MENU+Power IAP.\r\n");
     vTaskDelay(pdMS_TO_TICKS(300));   /* let the goodbye reach the host */
+    /* Same store hold as fwswap, for the same reasons. */
+    if (!screenshot_store_lock(SCREENSHOT_LOCK_TIMEOUT_MS)) {
+        usb_send_str("refused: a screenshot save is still running; try again\r\n");
+        return;
+    }
     if (!fw_loader_apply()) {
+        screenshot_store_unlock();
         fwl_print_status();           /* only reached on a refused apply */
     }
 }
@@ -8217,6 +8356,16 @@ static const shell_cmd_t shell_cmds[] = {
           "screen dumpbin [x y w h]        Binary indexed4 LCD shadow dump\r\n"),
     CMD_A("screen shadow", cmd_screen_shadow, 0,
           "screen shadow page [y]          Clear full-screen shadow capture\r\n"),
+    CMD_V("screen save", cmd_screen_save, SC_EXACT,
+          "screen save                     Save the screen as SCRNnnnn.BMP (FAT vol 2:, same as SAVE)\r\n"),
+    CMD_V("screen ls", cmd_screen_ls, SC_EXACT,
+          "screen ls                       List saved SCRNnnnn.BMP files + flash addresses\r\n"
+          "  (read-only: an interrupted save is reported, never finished here)\r\n"),
+    CMD_A("screen journal", cmd_screen_journal, 0,
+          "screen journal [discard CONFIRM]\r\n"
+          "                                Show the screenshot journal; discard erases its header\r\n"),
+    CMD_A("screen rm", cmd_screen_rm, SC_NEEDARGS,
+          "screen rm <SCRNnnnn.BMP|n>      Delete a saved screenshot (frees its clusters)\r\n"),
     CMD_A("fpga cmd", cmd_fpga_cmd, SC_NEEDARGS,
           "fpga cmd <hi> <lo>              Send FPGA command bytes (HEX)\r\n" "  e.g.: fpga cmd 05 14 (sends 0x05 0x14)\r\n" "        fpga cmd 0x0509 (sends 0x05 0x09)\r\n"),
     CMD_A("fpga frame", cmd_fpga_frame, SC_NEEDARGS,
