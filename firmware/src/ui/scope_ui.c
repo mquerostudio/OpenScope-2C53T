@@ -1548,6 +1548,12 @@ static void draw_cursor_readouts(void)
 static void draw_persistence_overlay(uint32_t frame)
 {
     if (!persist_enabled) return;
+    /* The pool may have gone to another tenant since it was switched on (a
+     * spectrum view's FFT, say): re-claim it rather than draw nothing. */
+    if (!persist_is_initialized()) {
+        persist_init();
+        persist_set_mode(PERSIST_MEDIUM);
+    }
 
     /* Feed demo waveform y-values into persistence buffer */
     static const int8_t sin_lut_p[64] = {
@@ -1985,9 +1991,7 @@ void draw_xy_screen(void)
     const uint16_t cx   = x0 + side / 2;
     const uint16_t cy   = y0 + side / 2;
 
-    /* One-time bring-up: offset DACs (CH1 DAC1 + CH2 TMR13/PA6) and the shared
-     * persistence buffer, borrowed here for the phosphor trail (X-Y and the
-     * time-domain persistence overlay never run at once). */
+    /* One-time bring-up: offset DACs (CH1 DAC1 + CH2 TMR13/PA6). */
     static bool xy_init = false;
     static int  xy_dac1 = 2048, xy_dac2 = 2048;
     if (!xy_init) {
@@ -1995,10 +1999,18 @@ void draw_xy_screen(void)
         scope_trigger_ch2_init();
         scope_trigger_dac_raw((uint16_t)xy_dac1);
         scope_trigger_ch2_raw((uint16_t)xy_dac2);
-        if (!persist_is_initialized()) persist_init();
+        xy_init = true;
+    }
+    /* EVERY frame: the shared persistence buffer, borrowed here for the
+     * phosphor trail. It used to be claimed once, inside the block above, and
+     * Menu > Display > Persistence Off (persist_deinit) or any other tenant of
+     * the pool could take it away afterwards — the next persist_decay() then
+     * cleared 65,920 bytes from address 0. persistence.c now refuses to touch
+     * a buffer it does not own; this re-claims it so the trail comes back. */
+    if (!persist_is_initialized()) {
+        persist_init();
         persist_set_mode(PERSIST_LOW);             /* short phosphor tail */
         persist_clear();
-        xy_init = true;
     }
 
     /* Margins + title: background repaint of the strips either side of the
@@ -2599,7 +2611,15 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
     uint16_t y_bot = y_top + height;
 
     int16_t *sbuf = fft_get_sample_buf();
-    if (!sbuf) return;  /* FFT not initialized */
+    if (!sbuf) {
+        /* The FFT does not hold the shared pool (scope_view_pool.h says it
+         * always should in a spectrum view). Say so instead of a blank plot,
+         * and name the tenant that has it. */
+        char why[40];
+        snprintf(why, sizeof(why), "FFT: no memory (pool: %s)", shared_mem_owner_name());
+        font_draw_string(4, y_top + 2, why, COLOR_GRAY, COLOR_GRAY, &font_small);
+        return;
+    }
     uint16_t nsamp = 0;
     float fs = 0.0f;
     fft_src_t src = fft_prepare_input(sbuf, &nsamp, &fs);
@@ -2869,7 +2889,14 @@ void draw_waterfall_screen(void)
     const fft_config_t *cfg = fft_get_config();
 
     int16_t *sbuf = fft_get_sample_buf();
-    if (!sbuf) return;  /* FFT not initialized */
+    if (!sbuf) {
+        /* As draw_fft_region(): say why there is no waterfall. */
+        char why[40];
+        snprintf(why, sizeof(why), "WFALL: no memory (pool: %s)", shared_mem_owner_name());
+        lcd_fill_rect(0, SCOPE_TOP, LCD_WIDTH, SCOPE_H, COLOR_BLACK);
+        font_draw_string(4, SCOPE_TOP + 2, why, COLOR_GRAY, COLOR_GRAY, &font_small);
+        return;
+    }
     uint16_t nsamp = 0;
     float fs = 0.0f;
     fft_src_t src = fft_prepare_input(sbuf, &nsamp, &fs);

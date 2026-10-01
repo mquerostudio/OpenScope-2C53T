@@ -713,6 +713,23 @@ $(BUILD_DIR)/test_fft_live: tests/test_fft_live.c src/dsp/fft_live.c src/dsp/fft
 test-fft-live: $(BUILD_DIR)/test_fft_live
 	$<
 
+# The shared pool's tenants (2026-10-02 review): the real fft.c, persistence.c
+# and shared_mem.c under AddressSanitizer. Replays the two NULL-pool crashes
+# (persistence off then decay; FFT released then SELECT), eviction in both
+# directions, and the view rule of src/ui/scope_view_pool.h. Negative control:
+# the old TIME-based view rule must be caught. See tests/test_shared_pool.c.
+$(BUILD_DIR)/test_shared_pool: tests/test_shared_pool.c src/dsp/fft.c src/dsp/fft.h \
+                               src/dsp/shared_mem.c src/dsp/shared_mem.h \
+                               src/ui/persistence.c src/ui/persistence.h \
+                               src/ui/scope_view_pool.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+		-fno-omit-frame-pointer -Isrc/dsp -Isrc/ui \
+		$< src/dsp/fft.c src/dsp/shared_mem.c src/ui/persistence.c -lm -o $@
+
+.PHONY: test-shared-pool
+test-shared-pool: $(BUILD_DIR)/test_shared_pool
+	$<
+
 # MCU-side trigger edge filter (trigger-modes S2 (c)): real EXP-55/56 records,
 # a level-off-the-signal negative control, and a synthetic period sweep.
 $(BUILD_DIR)/test_trig_edge: tests/test_trig_edge.c src/dsp/trig_edge.c src/dsp/trig_edge.h \

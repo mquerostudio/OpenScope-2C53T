@@ -27,8 +27,15 @@
 #include "at32f403a_407.h"
 #include "FreeRTOS.h"
 #include "task.h"
+#include "scope_view_pool.h"
 #ifdef FEATURE_FFT
 #include "fft.h"
+#define SVP_SAME(a, b) ((int)(a) == (int)(b))
+_Static_assert(SVP_SAME(SVP_VIEW_TIME, SCOPE_VIEW_TIME) && SVP_SAME(SVP_VIEW_FFT, SCOPE_VIEW_FFT) &&
+               SVP_SAME(SVP_VIEW_SPLIT, SCOPE_VIEW_SPLIT) &&
+               SVP_SAME(SVP_VIEW_WATERFALL, SCOPE_VIEW_WATERFALL) &&
+               SVP_SAME(SVP_VIEW_XY, SCOPE_VIEW_XY) && SVP_SAME(SVP_VIEW_COUNT, SCOPE_VIEW_COUNT),
+               "scope_view_pool.h view ids must mirror ui.h scope_view_t");
 #endif
 
 #include <stdio.h>
@@ -330,6 +337,16 @@ static const char *ops_disabled(uint8_t id)
     }
 }
 
+/* The view the scope shows now, as a scope_view_pool.h id. */
+static uint8_t current_view_id(void)
+{
+#ifdef FEATURE_FFT
+    return (uint8_t)scope_view;
+#else
+    return SVP_VIEW_TIME;
+#endif
+}
+
 static const char *ops_option_disabled(uint8_t id, uint8_t v)
 {
 #if BUILD_WARM_HANDOFF
@@ -337,9 +354,13 @@ static const char *ops_option_disabled(uint8_t id, uint8_t v)
      * inert here — DAC1 is the CH1 trigger reference this build depends on. */
     if (id == R_MODE && v == MODE_SIGNAL_GEN)
         return "Signal gen: not in this build";
-#else
-    (void)id; (void)v;
 #endif
+    /* Switching persistence ON claims the shared pool. Outside the time view
+     * that would evict the FFT from under a spectrum view (whose next SELECT
+     * then wrote through a NULL window table — a HardFault) or fight X-Y for
+     * the phosphor buffer: scope_view_pool.h. OFF is always allowed. */
+    if (id == R_PERSIST && v != 0u && !scope_view_allows_persistence(current_view_id()))
+        return "Time view only (shares FFT memory)";
     return NULL;
 }
 
@@ -435,8 +456,11 @@ const char *ui_menu_row_consequence(const menu_row_t *r)
  * ═══════════════════════════════════════════════════════════════════ */
 
 #ifdef FEATURE_FFT
-/* View change with the shared-pool lifecycle the PRM cycle used: entering a
- * spectrum view claims the FFT pool, returning to the time view releases it. */
+/* View change with the shared-pool lifecycle of scope_view_pool.h: the FFT
+ * holds the pool exactly while a spectrum view (FFT / Split / Waterfall) is
+ * shown. The View row can jump between any two views, so the decision is
+ * "spectrum before vs spectrum after", not "time view or not" — the old rule
+ * claimed the FFT for X-Y and kept an evicted claim on X-Y -> FFT. */
 void ui_scope_set_view(uint8_t view)
 {
     if (view >= SCOPE_VIEW_COUNT || view == (uint8_t)scope_view) return;
@@ -448,7 +472,9 @@ void ui_scope_set_view(uint8_t view)
     if (scope_view != SCOPE_VIEW_TIME)
         scope_state_get()->focus = SCOPE_FOCUS_BASE;
 
-    if (prev == SCOPE_VIEW_TIME && scope_view != SCOPE_VIEW_TIME) {
+    const scope_view_pool_action_t act =
+        scope_view_pool_action((uint8_t)prev, (uint8_t)scope_view);
+    if (act == SVP_CLAIM_FFT) {
         fft_config_t fft_cfg;
         fft_cfg.window         = FFT_WINDOW_HANNING;
         fft_cfg.sample_rate_hz = 44100.0f;
@@ -460,18 +486,23 @@ void ui_scope_set_view(uint8_t view)
         fft_cfg.zoom_start_bin = 1;
         fft_cfg.zoom_end_bin   = FFT_BINS - 1;
         fft_init(&fft_cfg);
-    } else if (prev != SCOPE_VIEW_TIME && scope_view == SCOPE_VIEW_TIME) {
+    } else if (act == SVP_RELEASE_FFT) {
         fft_deinit();
     }
 }
 #endif
 
+/* ON is only reachable in the time view (ops_option_disabled), where the FFT
+ * holds no claim (scope_view_pool.h); the deinit stays as a belt. OFF releases
+ * the pool only if persistence still owns it (persistence.c), and every
+ * persistence consumer — this overlay and the X-Y view — re-claims it lazily
+ * when it next draws, so turning it off can never leave a consumer writing
+ * through a NULL buffer. */
 static void set_persistence(bool on)
 {
     if (on == persist_enabled) return;
     persist_enabled = on;
     if (on) {
-        /* Persistence needs the shared pool — evicts FFT if active. */
 #ifdef FEATURE_FFT
         if (fft_is_initialized())
             fft_deinit();

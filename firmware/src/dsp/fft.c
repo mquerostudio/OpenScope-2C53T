@@ -121,6 +121,25 @@ static fft_config_t current_cfg;
 static bool initialized = false;
 static bool avg_primed = false;              /* Has avg_buf been initialized? */
 
+/*
+ * May the buffers above be touched? Only while fft_init() has run AND the FFT
+ * still owns the shared pool (2026-10-02 review). fft_deinit() nulls every
+ * pointer, and another tenant's claim (persistence, the meter panel) takes the
+ * pool over without telling us — so `initialized` alone proved only that the
+ * pointers were valid once. The crash this closes: in a spectrum view, Menu >
+ * Display > Persistence On ran fft_deinit() while the view stayed spectral,
+ * and the next SELECT ran fft_cycle_window() -> compute_window(), writing
+ * FFT_SIZE floats through window_coeffs == NULL (a bus fault on the AT32, a
+ * halted unit in a guest build). Every entry point that dereferences a pool
+ * pointer checks this first and does nothing otherwise; the configuration is
+ * still recorded, so the next fft_init() starts from it.
+ * tests/test_shared_pool.c replays the sequence.
+ */
+static bool fft_owns_pool(void)
+{
+    return initialized && shared_mem_owner() == SHMEM_OWNER_FFT;
+}
+
 /* ═══════════════════════════════════════════════════════════════════
  * Window coefficient computation
  * ═══════════════════════════════════════════════════════════════════ */
@@ -409,8 +428,11 @@ void fft_deinit(void)
 {
     if (!initialized)
         return;
+    /* Give the pool back only if it is still ours: releasing a pool another
+     * tenant has since claimed would evict THAT tenant. */
+    if (fft_owns_pool())
+        shared_mem_release();
     initialized = false;
-    shared_mem_release();
     /* Null out pointers so accidental use after deinit is safe */
     fft_buf = 0;
     window_coeffs = 0;
@@ -422,18 +444,18 @@ void fft_deinit(void)
 
 int16_t *fft_get_sample_buf(void)
 {
-    return sample_buf;
+    return fft_owns_pool() ? sample_buf : 0;
 }
 
 bool fft_is_initialized(void)
 {
-    return initialized;
+    return fft_owns_pool();
 }
 
 void fft_process(const int16_t *samples, uint16_t num_samples,
                  fft_result_t *result)
 {
-    if (!initialized)
+    if (!fft_owns_pool() || samples == NULL || result == NULL)
         return;
 
     uint16_t i;
@@ -596,8 +618,11 @@ void fft_set_sample_rate(float sample_rate_hz)
 
 void fft_set_window(fft_window_t window)
 {
+    if ((unsigned)window >= FFT_WINDOW_COUNT)
+        return;
     current_cfg.window = window;
-    compute_window(window);
+    if (fft_owns_pool())             /* else: applied by the next fft_init() */
+        compute_window(window);
 }
 
 fft_window_t fft_cycle_window(void)
@@ -623,6 +648,8 @@ void fft_set_max_hold(bool enable)
 void fft_reset_max_hold(void)
 {
     uint16_t i;
+    if (!fft_owns_pool())            /* fft_init() resets it anyway */
+        return;
     for (i = 0; i < FFT_BINS; i++)
         max_hold_buf[i] = -200.0f;
 }
