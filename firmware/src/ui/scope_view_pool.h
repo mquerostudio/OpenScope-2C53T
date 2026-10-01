@@ -28,6 +28,7 @@
 #ifndef SCOPE_VIEW_POOL_H
 #define SCOPE_VIEW_POOL_H
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
 
@@ -68,6 +69,23 @@ static inline scope_view_pool_action_t scope_view_pool_action(uint8_t prev, uint
 static inline bool scope_view_allows_persistence(uint8_t view)
 {
     return view == SVP_VIEW_TIME;
+}
+
+/* Why value `v` of the Persistence row (is_persist) or the Math row cannot
+ * be chosen now, or NULL. v == 0 is OFF and is ALWAYS allowed, so a setting
+ * restored from flash can be cleared in any state. Both overlays draw
+ * SYNTHETIC waveforms (scope_ui.c), so neither goes on over a live capture;
+ * persistence additionally only in the time view (above). menu_tree.c's
+ * ops_option_disabled() is this function; tests/test_menu.c drives it
+ * through the navigator. */
+static inline const char *scope_overlay_refusal(bool is_persist, uint8_t v,
+                                                bool live, uint8_t view)
+{
+    if (v == 0u) return NULL;
+    if (live) return "DEMO only: not over a live capture";
+    if (is_persist && !scope_view_allows_persistence(view))
+        return "Time view only (shares FFT memory)";
+    return NULL;
 }
 
 #endif /* SCOPE_VIEW_POOL_H */

@@ -50,6 +50,10 @@ static uint8_t    g_screen;        /* ui_menu_screen_t                      */
 static uint8_t    g_return_mode;   /* device_mode_t the menu closes into    */
 static uint8_t    g_opened_from;   /* device_mode_t it was opened from      */
 static bool       g_level_ok = true;  /* last menu write of reg 0x08 landed */
+/* Why the last key was refused, shown in the footer until the next key. A
+ * refused OPTION (a value of an otherwise usable row) has no other place to
+ * say why: the footer shows the row's note, and that is not the reason. */
+static const char *g_refusal;
 
 static uint32_t now_ms(void)
 {
@@ -356,12 +360,15 @@ static const char *ops_option_disabled(uint8_t id, uint8_t v)
     if (id == R_MODE && v == MODE_SIGNAL_GEN)
         return "Signal gen: not in this build";
 #endif
-    /* Switching persistence ON claims the shared pool. Outside the time view
+    /* Math and persistence draw SYNTHETIC waveforms (scope_ui.c): never over
+     * a live trace, so they cannot be switched on while capture runs. And
+     * switching persistence ON claims the shared pool: outside the time view
      * that would evict the FFT from under a spectrum view (whose next SELECT
      * then wrote through a NULL window table — a HardFault) or fight X-Y for
-     * the phosphor buffer: scope_view_pool.h. OFF is always allowed. */
-    if (id == R_PERSIST && v != 0u && !scope_view_allows_persistence(current_view_id()))
-        return "Time view only (shares FFT memory)";
+     * the phosphor buffer. OFF is always allowed. scope_view_pool.h. */
+    if (id == R_MATH || id == R_PERSIST)
+        return scope_overlay_refusal(id == R_PERSIST, v, scope_acquisition_ready(),
+                                     current_view_id());
     return NULL;
 }
 
@@ -374,6 +381,7 @@ static const menu_ops_t g_ops = {
  * ═══════════════════════════════════════════════════════════════════ */
 
 uint8_t           ui_menu_screen(void)      { return g_screen; }
+const char       *ui_menu_refusal(void)     { return g_refusal; }
 const menu_nav_t *ui_menu_nav(void)         { return &g_nav; }
 device_mode_t     ui_menu_return_mode(void) { return (device_mode_t)g_return_mode; }
 
@@ -437,7 +445,8 @@ const char *ui_menu_row_note(const menu_row_t *r)
     case R_SCALE:
         return "True: 1 div = the V/div shown. Needs centring";
     case R_PERSIST: case R_MATH:
-        return "DEMO: synthetic overlay, not your signal";
+        return scope_acquisition_ready() ? "DEMO overlay: hidden while capture runs"
+                                         : "DEMO: synthetic overlay, not your signal";
     case R_T_RES:
         return "Real calculator. 'Measured' is DEMO";
     case R_SYS_ABOUT:
@@ -619,6 +628,7 @@ void ui_menu_open(ui_menu_entry_t where)
     g_opened_from = (uint8_t)current_mode;
     g_return_mode = (uint8_t)current_mode;
     g_screen      = UI_MENU_SCREEN_LIST;
+    g_refusal     = NULL;
 
     /* ui_menu_entry_t values are root row indices (rows 1..5). Check the row
      * really is the submenu the shortcut names, so a reorder of root_rows[]
@@ -702,12 +712,15 @@ uint8_t ui_menu_handle_key(button_id_t b)
         menu_open(&g_nav, &root_page);
 
     const menu_fx_t fx = menu_input(&g_nav, &g_ops, k);
+    const char *was_refused = g_refusal;
+    g_refusal = (fx.kind == MENU_FX_REFUSED) ? fx.reason : NULL;
     switch (fx.kind) {
-    case MENU_FX_NONE:     return UI_MENU_NO_REDRAW;
+    case MENU_FX_NONE:     /* the footer may still hold an old refusal */
+                           return (was_refused != NULL) ? DCMD_DRAW_SETTINGS : UI_MENU_NO_REDRAW;
     case MENU_FX_VALUE:    return apply_value(fx.id, fx.value);
     case MENU_FX_ACTION:   return run_action(fx.id);
     case MENU_FX_CLOSE:    ui_menu_close(); return DCMD_REDRAW_ALL;
-    case MENU_FX_REFUSED:  /* the footer already shows the reason */
+    case MENU_FX_REFUSED:  /* the footer shows fx.reason (ui_menu_refusal) */
     case MENU_FX_MOVED:
     case MENU_FX_ENTER:
     case MENU_FX_BACK:

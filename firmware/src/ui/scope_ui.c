@@ -1545,9 +1545,22 @@ static void draw_cursor_readouts(void)
  * Persistence overlay
  * ═══════════════════════════════════════════════════════════════════ */
 
+/* The persistence and math overlays below feed SYNTHETIC waveforms (a sine,
+ * a sine x square), not the capture. They are drawn only while there is no
+ * live capture — i.e. over the DEMO trace — and carry a DEMO tag there (UX
+ * proposal sections 0 and 7). Over a live trace they were a fake signal
+ * pasted onto a real one, untagged, flashing for one frame after each button
+ * press (the live compositor draws neither). The menu refuses switching them
+ * on while capture runs (menu_tree.c) and says why; a math setting restored
+ * from flash stays set but is not drawn, and its row's note says so. */
+static bool demo_overlays_allowed(void)
+{
+    return !scope_acquisition_ready();
+}
+
 static void draw_persistence_overlay(uint32_t frame)
 {
-    if (!persist_enabled) return;
+    if (!persist_enabled || !demo_overlays_allowed()) return;
     /* The pool may have gone to another tenant since it was switched on (a
      * spectrum view's FFT, say): re-claim it rather than draw nothing. */
     if (!persist_is_initialized()) {
@@ -1596,7 +1609,7 @@ static void draw_persistence_overlay(uint32_t frame)
 
 static void draw_math_waveform(uint32_t frame)
 {
-    if (!math_enabled) return;
+    if (!math_enabled || !demo_overlays_allowed()) return;
 
     const theme_t *th = theme_get();
 
@@ -1630,6 +1643,19 @@ static void draw_math_waveform(uint32_t frame)
     const char *name = math_channel_name((math_op_t)math_op);
     font_draw_string(130, SCOPE_TOP, "MATH:", th->warning, th->warning, &font_small);
     font_draw_string(170, SCOPE_TOP, name, th->warning, th->warning, &font_small);
+    /* Computed from a synthetic A and B, not from CH1/CH2. */
+    ui_draw_demo_tag((uint16_t)(170 + font_string_width(name, &font_small) + 40), SCOPE_TOP);
+}
+
+/* The persistence layer is drawn under the grid, so its DEMO tag is drawn
+ * here, on top, under the trigger-status badge (top right). */
+static void draw_persistence_tag(const theme_t *th)
+{
+    if (!persist_enabled || !demo_overlays_allowed()) return;
+    const uint16_t y = SCOPE_TOP + 18;
+    ui_draw_demo_tag(LCD_WIDTH - 2, y);
+    font_draw_string_right((uint16_t)(LCD_WIDTH - 2 - font_string_width("DEMO", &font_small) - 10),
+                           y, "Persist", th->warning, th->background, &font_small);
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -2180,8 +2206,9 @@ void draw_scope_screen(uint32_t frame)
             }
     }
 
-    /* Layer 6: Math channel overlay */
+    /* Layer 6: Math channel overlay (DEMO; no live capture only) */
     draw_math_waveform(frame);
+    draw_persistence_tag(th);
 
     /* Layer 7: Cursor lines */
     draw_cursors();

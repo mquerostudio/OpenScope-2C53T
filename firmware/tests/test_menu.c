@@ -29,6 +29,7 @@
 
 #include "../src/ui/menu.h"
 #include "../src/ui/menu_keys.h"
+#include "../src/ui/scope_view_pool.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -302,6 +303,107 @@ static void test_confirm(void)
           "OTHER with nothing armed changes nothing");
 }
 
+/* ── The DEMO overlay rows (Display > Persistence / Math) ───────────────
+ * A two-row page whose option_disabled is the device's own rule
+ * (scope_view_pool.h scope_overlay_refusal), under a settable state. */
+enum { ID_PERSIST = 40, ID_MATH = 41 };
+static const menu_row_t overlay_rows[] = {
+    { "Persistence", MENU_ROW_ENUM, ID_PERSIST, 0, NULL, NULL },
+    { "Math",        MENU_ROW_ENUM, ID_MATH,    0, NULL, NULL },
+};
+static const menu_page_t overlay_page = { "Display", overlay_rows, 2 };
+static uint8_t ov_value[2];          /* Persistence 0/1, Math 0..4 (0 = Off) */
+static bool    ov_live;
+static uint8_t ov_view;
+static int     ov_old_rule;          /* 1 = the rule before the review */
+
+static uint8_t ov_count(uint8_t id) { return id == ID_PERSIST ? 2u : 5u; }
+static uint8_t ov_get(uint8_t id)   { return ov_value[id - ID_PERSIST]; }
+static const char *ov_option_disabled(uint8_t id, uint8_t v)
+{
+    if (ov_old_rule)                 /* no live gate, no view gate */
+        return NULL;
+    return scope_overlay_refusal(id == ID_PERSIST, v, ov_live, ov_view);
+}
+static const menu_ops_t ov_ops = { NULL, ov_count, ov_get, ov_option_disabled };
+
+/* Feed `k` to the row `row` and apply a VALUE the way menu_tree.c does. */
+static menu_fx_t ov_press(uint8_t row, menu_key_t k)
+{
+    menu_nav_t n;
+    menu_open(&n, &overlay_page);
+    n.sel[0] = row;
+    menu_fx_t fx = menu_input(&n, &ov_ops, k);
+    if (fx.kind == MENU_FX_VALUE) ov_value[fx.id - ID_PERSIST] = fx.value;
+    return fx;
+}
+
+/* Can an overlay row be switched ON over a live trace, or persistence
+ * outside the time view? Returns how many such switches went through. */
+static int overlay_rule_breaches(void)
+{
+    int bad = 0;
+    for (uint8_t row = 0; row < 2; row++) {
+        ov_value[0] = ov_value[1] = 0;
+        ov_live = true;  ov_view = SVP_VIEW_TIME;
+        ov_press(row, MENU_KEY_RIGHT);
+        ov_press(row, MENU_KEY_LEFT);
+        ov_press(row, MENU_KEY_OK);
+        if (ov_value[row] != 0) bad++;
+    }
+    ov_value[0] = 0;
+    ov_live = false;
+    for (uint8_t v = 1; v < SVP_VIEW_COUNT; v++) {
+        ov_view = v;
+        ov_press(0, MENU_KEY_RIGHT);
+        if (ov_value[0] != 0) { bad++; ov_value[0] = 0; }
+    }
+    return bad;
+}
+
+static void test_demo_overlay_rows(void)
+{
+    ov_old_rule = 0;
+    CHECK(overlay_rule_breaches() == 0, "an overlay went ON over live capture or outside TIME");
+
+    /* The refusal names its reason (the footer shows it: ui_menu_refusal). */
+    ov_value[0] = ov_value[1] = 0;
+    ov_live = true;  ov_view = SVP_VIEW_TIME;
+    menu_fx_t fx = ov_press(1, MENU_KEY_RIGHT);
+    CHECK(fx.kind == MENU_FX_REFUSED && fx.reason != NULL && strstr(fx.reason, "DEMO"),
+          "Math ON over a live trace must be refused with the DEMO reason");
+    ov_live = false;  ov_view = SVP_VIEW_FFT;
+    fx = ov_press(0, MENU_KEY_RIGHT);
+    CHECK(fx.kind == MENU_FX_REFUSED && fx.reason != NULL && strstr(fx.reason, "Time view"),
+          "Persistence ON in a spectrum view must be refused with the view reason");
+
+    /* OFF is always reachable: math restored ON from flash, capture live. */
+    ov_live = true;  ov_view = SVP_VIEW_XY;
+    for (uint8_t start = 1; start < 5; start++) {
+        ov_value[1] = start;
+        ov_press(1, MENU_KEY_RIGHT);
+        CHECK(ov_value[1] == 0, "Math %u -> RIGHT over live capture must land on Off", start);
+        ov_value[1] = start;
+        ov_press(1, MENU_KEY_LEFT);
+        CHECK(ov_value[1] == 0, "Math %u -> LEFT over live capture must land on Off", start);
+    }
+    ov_value[0] = 1;
+    ov_press(0, MENU_KEY_OK);
+    CHECK(ov_value[0] == 0, "Persistence ON -> OK must reach Off in any state");
+
+    /* Not live, time view: both work as plain ENUM rows. */
+    ov_live = false;  ov_view = SVP_VIEW_TIME;
+    ov_value[0] = ov_value[1] = 0;
+    ov_press(0, MENU_KEY_RIGHT);
+    ov_press(1, MENU_KEY_RIGHT);
+    CHECK(ov_value[0] == 1 && ov_value[1] == 1, "with no capture, in TIME, both can go ON");
+
+    /* NEGATIVE CONTROL: the rule before the review lets them through. */
+    ov_old_rule = 1;
+    CHECK(overlay_rule_breaches() > 0, "negative control: the ungated rule must be caught");
+    ov_old_rule = 0;
+}
+
 /* The caller this replaced: menu_tree.c dropped every button that is not a
  * menu key BEFORE the navigator (`default: return UI_MENU_NO_REDRAW`). */
 static int old_caller_feeds(button_id_t b, menu_key_t *k)
@@ -489,6 +591,7 @@ int main(void)
     test_enum_left_right();
     test_confirm();
     test_button_map_is_total();
+    test_demo_overlay_rows();
     test_disabled_rows();
     test_submenu_and_back();
     test_open_at_shortcut();

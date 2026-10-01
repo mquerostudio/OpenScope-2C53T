@@ -128,6 +128,11 @@ static void draw_footer(const menu_nav_t *nav, const theme_t *th)
     if (menu_is_armed(nav)) {
         text = ui_menu_row_consequence(r);
         col  = th->warning;
+    } else if (ui_menu_refusal() != NULL) {
+        /* The key just pressed was refused: say why, in the warning colour,
+         * until the next key (an unavailable VALUE has no other place). */
+        text = ui_menu_refusal();
+        col  = th->warning;
     } else if (why != NULL) {
         text = why;
         col  = th->text_secondary;

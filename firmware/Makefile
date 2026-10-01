@@ -607,7 +607,7 @@ $(BUILD_DIR)/test_scope_timebase: tests/test_scope_timebase.c src/ui/scope_timeb
 test-scope-timebase: $(BUILD_DIR)/test_scope_timebase
 	$<
 
-$(BUILD_DIR)/test_menu: tests/test_menu.c src/ui/menu.c src/ui/menu.h src/ui/menu_keys.h src/ui/ui.h | $(BUILD_DIR)
+$(BUILD_DIR)/test_menu: tests/test_menu.c src/ui/menu.c src/ui/menu.h src/ui/menu_keys.h src/ui/ui.h src/ui/scope_view_pool.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/ui $< src/ui/menu.c -o $@
 
 # The single hierarchical menu's navigator (UX phase 1, piece 1): wrap and the
