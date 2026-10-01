@@ -30,8 +30,10 @@
  * something to do from the timer task.
  *
  * KNOWN GAP, stated rather than hidden: a change followed by no further button
- * press and no orderly power-off (battery pulled, auto power-off) is lost. The
- * settings are only ever as durable as the last press or the last flush point.
+ * press and no orderly power-off (battery pulled, the battery-critical
+ * shutdown) is lost. Auto power-off is orderly since 2026-10-02 — it runs the
+ * POWER hold's flush (tasks/system_ctl.c). The settings are only ever as
+ * durable as the last press or the last flush point.
  */
 
 #ifndef SETTINGS_STORE_H
