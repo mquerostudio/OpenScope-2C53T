@@ -23,6 +23,9 @@
 
 /* Usable width of a hint line: x = 2 .. 318. */
 #define HINT_MAX_PX  316u
+/* The spectrum views' hint shares the line with the FFT window name
+ * ("Hamm" is the widest, 36 px) right-aligned after a gap. */
+#define HINT_SPECTRUM_MAX_PX  (HINT_MAX_PX - 46u)
 
 enum { HINT_MODE_SCOPE = 0, HINT_MODE_METER, HINT_MODE_SIGGEN, HINT_MODE_MENU };
 enum { HINT_VIEW_TIME = 0, HINT_VIEW_FFT, HINT_VIEW_SPLIT, HINT_VIEW_WATERFALL, HINT_VIEW_XY };

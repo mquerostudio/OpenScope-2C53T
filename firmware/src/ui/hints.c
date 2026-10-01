@@ -15,7 +15,7 @@ enum {
     H_BASE_RUN, H_BASE_STOP, H_TRIG,
     H_CUR_V1, H_CUR_V2, H_CUR_H1, H_CUR_H2,
     /* scope, other views */
-    H_SPECTRUM_RUN, H_SPECTRUM_STOP, H_XY,
+    H_SPECTRUM, H_XY,
     /* menu list */
     H_M_OPEN_BACK, H_M_OPEN_CLOSE,
     H_M_ENUM_BACK, H_M_ENUM_CLOSE,
@@ -41,8 +41,10 @@ static const char *const k_hints[H_COUNT] = {
     [H_CUR_V2]     = "V2  L/R:Move  UP/DN:Fine  OK:Next  MOVE:Mode",
     [H_CUR_H1]     = "H1  UP/DN:Move  L/R:Fine  OK:Next  MOVE:Mode",
     [H_CUR_H2]     = "H2  UP/DN:Move  L/R:Fine  OK:Next  MOVE:Mode",
-    [H_SPECTRUM_RUN]  = "SEL:Window  L/R:Zoom  UP/DN:Ref  PRM:Disp  OK:Stop",
-    [H_SPECTRUM_STOP] = "SEL:Window  L/R:Zoom  UP/DN:Ref  PRM:Disp  OK:Run",
+    /* Shares its line with the FFT window name SEL cycles (status_bar.c), so
+     * it leaves HINT_SPECTRUM_MAX_PX free: OK (RUN/STOP, as printed on the
+     * key, in every scope view) is not repeated here. */
+    [H_SPECTRUM]   = "SEL:Window  L/R:Zoom  UP/DN:Ref  PRM:Disp",
     [H_XY]         = "PRM:Disp  OK:Run/Stop  (arrows, SEL, MOVE: none)",
 
     [H_M_OPEN_BACK]  = "UP/DN:Select  OK:Open  MENU:Back",
@@ -67,7 +69,7 @@ static const char *scope_hint(const hint_ctx_t *c)
     if (c->view == HINT_VIEW_XY)
         return k_hints[H_XY];
     if (c->view != HINT_VIEW_TIME)
-        return c->running ? k_hints[H_SPECTRUM_RUN] : k_hints[H_SPECTRUM_STOP];
+        return k_hints[H_SPECTRUM];
 
     if (c->focus == HINT_FOCUS_TRIGGER)
         return k_hints[H_TRIG];

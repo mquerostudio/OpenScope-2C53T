@@ -268,6 +268,8 @@ void draw_info_bar(void)
             font_draw_string(2, LCD_HEIGHT - 14, h, th->text_secondary, ib, &font_small);
 #ifdef FEATURE_FFT
         if (scope_view != SCOPE_VIEW_XY) {
+            /* The window SEL cycles: always drawn (it is SEL's only feedback;
+             * hints.h reserves its room). AVG / MH only when they also fit. */
             static const char *const win_names[] = { "Rect", "Hann", "Hamm", "BHar", "Flat" };
             const fft_config_t *cfg = fft_get_config();
             const uint16_t hw = h ? font_string_width(h, &font_small) : 0u;
@@ -276,9 +278,9 @@ void draw_info_bar(void)
                      (cfg && cfg->window < FFT_WINDOW_COUNT) ? win_names[cfg->window] : "?",
                      (cfg && cfg->avg_count > 0) ? " AVG" : "",
                      (cfg && cfg->max_hold) ? " MH" : "");
-            const uint16_t ww = font_string_width(wb, &font_small);
-            if (hw + ww + 10 <= LCD_WIDTH)
-                font_draw_string_right(LCD_WIDTH - 2, LCD_HEIGHT - 14, wb, th->success, ib, &font_small);
+            if (hw + font_string_width(wb, &font_small) + 10 > LCD_WIDTH)
+                wb[(cfg && cfg->window < FFT_WINDOW_COUNT) ? 4 : 1] = '\0';
+            font_draw_string_right(LCD_WIDTH - 2, LCD_HEIGHT - 14, wb, th->success, ib, &font_small);
         }
 #endif
         break;

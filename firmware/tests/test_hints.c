@@ -151,10 +151,13 @@ static void test_scope_other_views(void)
         const char *h = hint_text(&c);
         CHECK(has(h, "SEL:Window") && has(h, "L/R:Zoom") && has(h, "UP/DN:Ref"),
               "spectrum view %u: \"%s\"", spectral[i], h);
-        CHECK(has(h, "OK:Stop"), "running spectrum: OK stops");
-        c.running = 0;
-        CHECK(has(hint_text(&c), "OK:Run"), "stopped spectrum: OK runs");
-        c.running = 1;
+        /* The FFT window name shares this line, and SEL cycles it: if the
+         * hint grows into its room the name stops drawing and SEL loses its
+         * only feedback (a regression this test was written after). */
+        CHECK(width_px(h, &font_small) <= HINT_SPECTRUM_MAX_PX,
+              "spectrum hint is %u px, leaves no room for the window name",
+              width_px(h, &font_small));
+        CHECK(!has(h, "OK:"), "spectrum hint spends no room on OK");
     }
     c.view = HINT_VIEW_XY;
     CHECK(has(hint_text(&c), "PRM:Disp"), "XY names PRM");
