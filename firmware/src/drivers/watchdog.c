@@ -16,6 +16,7 @@
 
 #include "watchdog.h"
 #include "lcd.h"
+#include "fault.h"
 #include <string.h>
 #include <stdio.h>
 
@@ -189,6 +190,13 @@ void fault_assert(const char *file, int line)
 
     snprintf(detail, sizeof(detail), "%s:%d", base, line);
     fault_display("ASSERT FAIL", detail);
+#if FAULT_RESET_ON_FAULT
+    /* Guest builds: count this boot in the safe-boot streak, then reset —
+     * fault_stop_or_reset() does both and does not return, so a boot-time
+     * assert ends in safe mode after two boots instead of resetting into
+     * itself forever. The reset below stays the path for every other build. */
+    fault_stop_or_reset();
+#endif
 #ifndef EMULATOR_BUILD
     /* Reset rather than hang forever on the red screen (PR #13). The emulator
      * build has no CMSIS core header and therefore no NVIC_SystemReset; halting

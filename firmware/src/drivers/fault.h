@@ -73,4 +73,37 @@ bool fault_have_previous(void);
  * "BUS pc=0801eac8 cfsr=00008201 t=54780 idle". Empty if there is none. */
 const char *fault_previous_summary(void);
 
+/*
+ * FAULT_RESET_ON_FAULT — what every fatal path does once its evidence is safe
+ * (fault handler after g_fault.magic is written; configASSERT, stack-overflow
+ * and malloc-failed after their red screen).
+ *
+ *   1 (default when GUEST_BUILD is defined): count the crash in the safe-boot
+ *     streak (drivers/safe_mode.c), wait ~0.75 s, then request a system reset
+ *     (SCB->AIRCR SYSRESETREQ). Guest builds never arm the IWDG (main.c), so
+ *     before this a fault froze the unit until someone power-cycled it or did
+ *     a MENU+power IAP recovery. Two crashing boots in a row then come up as
+ *     the USB-only safe mode instead of looping. docs/ux-phase-1/safe-boot.md.
+ *   0 (default otherwise): exactly as before — the fault handler and the two
+ *     hooks halt (SWD sessions read the frozen core; the non-guest image arms
+ *     the IWDG, which resets it, and its HID bootloader keeps its own 3-strike
+ *     counter), and an assert still resets at once (PR #13). No streak, no
+ *     safe mode, no .noinit change.
+ *
+ * Override with -DFAULT_RESET_ON_FAULT=0 for a guest image that is going to be
+ * read over SWD after it faults.
+ */
+#ifndef FAULT_RESET_ON_FAULT
+#  ifdef GUEST_BUILD
+#    define FAULT_RESET_ON_FAULT 1
+#  else
+#    define FAULT_RESET_ON_FAULT 0
+#  endif
+#endif
+
+/* The end of every fatal path. FAULT_RESET_ON_FAULT=1: count the crash, wait
+ * ~0.75 s (bounded), SYSRESETREQ. =0: spin forever. Touches nothing but
+ * memory and core registers, so it is safe inside a fault handler. */
+void fault_stop_or_reset(void) __attribute__((noreturn));
+
 #endif /* FAULT_H */

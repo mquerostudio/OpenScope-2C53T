@@ -15,6 +15,13 @@ tests fail the suite if that binding rots:
      flagged SC_SPI3 (dispatcher parks the acquisition task, audit P0.1)
      or park internally with fpga_acq_pause(). Before the table existed,
      seven shell commands silently drove the bus under a running acq task.
+  5. SAFE MODE (docs/ux-phase-1/safe-boot.md): the dispatcher refuses every
+     row without SC_SAFE while only USB, the W25Q mutex and the shell task
+     exist. Every command scripts/cdc_flash.py sends must carry it — or safe
+     mode cannot reinstall firmware, which is its whole job — and no SC_SAFE
+     handler may reach the FPGA, SPI3, queues or meter state that safe mode
+     never created (a configASSERT there would count as a crash and throw the
+     unit out of safe mode).
 """
 import re
 import unittest
@@ -119,6 +126,72 @@ class ShellTableInvariants(unittest.TestCase):
         bad = [r["name"] for r in self.rows
                if "SC_NEEDARGS" in r["flags"] and r["kind"] != "A"]
         self.assertEqual(bad, [])
+
+    # ── 5. safe mode ────────────────────────────────────────────────────
+
+    CDC_FLASH = SRC.parents[3] / "scripts" / "cdc_flash.py"
+
+    def _cdc_flash_commands(self):
+        """Shell command words cdc_flash.py writes: s.write(f"fwload ...")."""
+        text = self.CDC_FLASH.read_text()
+        return set(re.findall(r'\.write\(\s*f?b?"([a-z][a-z]*)[ \\]', text))
+
+    def test_cdc_flash_parse_finds_its_commands(self):
+        # Negative control for the parser below: if it found nothing, the
+        # coverage test would pass vacuously.
+        found = self._cdc_flash_commands()
+        self.assertTrue({"fwload", "fwapply"} <= found, f"parsed {found!r}")
+
+    def test_safe_mode_covers_cdc_flash(self):
+        safe = {r["name"] for r in self.rows if "SC_SAFE" in r["flags"]}
+        missing = sorted(self._cdc_flash_commands() - safe)
+        self.assertEqual(missing, [],
+                         "commands scripts/cdc_flash.py sends that SAFE MODE refuses")
+
+    def test_safe_mode_set_is_the_documented_one(self):
+        # Pinned so a row added to safe mode is a decision, not a drive-by:
+        # update docs/ux-phase-1/safe-boot.md with it.
+        safe = {r["name"] for r in self.rows if "SC_SAFE" in r["flags"]}
+        self.assertEqual(safe, {
+            "help", "?", "version", "usbstat", "usbstat heal",
+            "fwload", "fwstat", "fwapply", "fwswap", "fwcrumb", "fwcrumb clear",
+        })
+
+    def test_safe_mode_text_avoids_cdc_flash_tokens(self):
+        # cdc_flash.py waits for "GO ", "fwload:", "STAGED", "recovery" and
+        # aborts a transfer on "ERROR" anywhere in what the device says. The
+        # safe-mode lines can reach it mid-wait (banner, refusals), so none
+        # of their literals may contain one.
+        bodies = self._bodies()
+        tokens = ("GO ", "fwload:", "STAGED", "ERROR", "recovery")
+        checked = 0
+        hits = []
+        for fn in ("usb_print_safe_boot", "dispatch_command", "cmd_help",
+                   "shell_send_banner"):
+            body = bodies.get(fn, "")
+            self.assertTrue(body, f"no body found for {fn}")
+            for lit in re.findall(r'"((?:[^"\\\n]|\\.)*)"', body):
+                checked += 1
+                hits += [(fn, lit) for t in tokens if t in lit]
+        self.assertGreater(checked, 5, "literal extraction broke")
+        self.assertEqual(hits, [])
+
+    def test_safe_rows_never_reach_uncreated_state(self):
+        bodies = self._bodies()
+        banned = ("fpga", "spi3_", "xQueue", "meter_", "button_", "scope_",
+                  "siggen", "uptime_seconds", "settings_store")
+        offenders = []
+        for r in self.rows:
+            if "SC_SAFE" not in r["flags"]:
+                continue
+            if "SC_SPI3" in r["flags"]:
+                offenders.append((r["name"], "SC_SPI3"))
+            body = bodies.get(r["fn"], "")
+            self.assertTrue(body, f"no body found for {r['fn']}")
+            for tok in banned:
+                if tok in body:
+                    offenders.append((r["name"], tok))
+        self.assertEqual(offenders, [])
 
 
 if __name__ == "__main__":
