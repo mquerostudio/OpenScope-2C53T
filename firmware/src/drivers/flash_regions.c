@@ -70,7 +70,31 @@
 
 const flash_region_t flash_region_table[FLASH_REGION_COUNT] = {
     [FLASH_REGION_SYSVOL]   = { "sysvol",   0x000000u, 0x200000u, FLASH_REGION_KIND_READONLY },
-    [FLASH_REGION_USERVOL]  = { "uservol",  0x200000u, 0xB00000u, FLASH_REGION_KIND_READONLY },
+    /* Volume "2:" (boot sector @0x200000, 4096 B sectors, FAT1 @0x201000 and
+     * FAT2 @0x203000 two sectors each, 512-entry root dir @0x205000, data
+     * @0x209000, cluster N at 0x209000 + (N-2)*0x1000) is split so that
+     * screenshot_store.c can create files in it (2026-10-02, UX piece 16)
+     * while everything stock ever wrote stays read-only BY ADDRESS:
+     *
+     *   - writable: FAT1 sector 1, FAT2 sector 1 and root-dir sector 0, i.e.
+     *     exactly the three metadata sectors a file in the scratch window
+     *     needs. Scratch clusters are 3481..3576, whose FAT12 entries sit at
+     *     FAT bytes 5221+ — sector 1. Stock's chains (clusters 2-8 on every
+     *     dump we hold) sit in sector 0, which stays read-only, as do the boot
+     *     sector, root-dir sectors 1-3 and every stock data cluster.
+     *   - the three writable sectors are only ever rewritten whole, through a
+     *     redo journal in the top of scratch (fat12.c), so a power cut leaves
+     *     either the old or the new sector, never a torn one.
+     *
+     * Both FAT sector-1 copies and root sectors 1-3 are 4096 zero bytes on
+     * unit #3's dump (dumps/unit_mquero_w25q128_full.bin, 2026-10-01); root
+     * sector 0 holds stock's four root entries, which the journal preserves. */
+    [FLASH_REGION_USERVOL]  = { "uservol",  0x200000u, 0x002000u, FLASH_REGION_KIND_READONLY },
+    [FLASH_REGION_UV_FAT1B] = { "uv_fat1b", 0x202000u, 0x001000u, FLASH_REGION_KIND_RW       },
+    [FLASH_REGION_UV_FAT2A] = { "uv_fat2a", 0x203000u, 0x001000u, FLASH_REGION_KIND_READONLY },
+    [FLASH_REGION_UV_FAT2B] = { "uv_fat2b", 0x204000u, 0x001000u, FLASH_REGION_KIND_RW       },
+    [FLASH_REGION_UV_ROOT0] = { "uv_root0", 0x205000u, 0x001000u, FLASH_REGION_KIND_RW       },
+    [FLASH_REGION_UV_DATA]  = { "uv_data",  0x206000u, 0xAFA000u, FLASH_REGION_KIND_READONLY },
     /* Carved out of uservol's tail 2026-08-22: two 1 MB firmware-image
      * cache slots (manifest sector + image each), shared with the 2C23T
      * port's fw_cache.c so either firmware can install what the other
@@ -85,6 +109,9 @@ const flash_region_t flash_region_table[FLASH_REGION_COUNT] = {
      * 0x05D000). 8 KB out of ~380 KB of general scratch is negligible; the
      * factory-cal mirror needs its own default-deny region so a screenshot
      * stream can never reach it. */
+    /* Since 2026-10-02 scratch is also volume "2:"'s screenshot store: its
+     * top three sectors are fat12.c's redo journal and the rest is the only
+     * place screenshot_store.c allocates clusters (90 clusters = 9 BMPs). */
     [FLASH_REGION_SCRATCH]  = { "scratch",  0xFA0000u, 0x05D000u, FLASH_REGION_KIND_RW       },
     /* Factory-cal backup — a 4 KB record (header + the MCU 0x08006000 page) in
      * 2 dedicated sectors abutting the RO tail. See src/util/cal_backup.c. */
@@ -410,6 +437,15 @@ flash_region_status_t flash_region_read(flash_region_id_t id, uint32_t offset,
     if (!range_fits(offset, len, r->length)) return FLASH_REGION_ERR_BOUNDS;
 
     return backend_read(r->start + offset, buf, len);
+}
+
+flash_region_status_t flash_regions_read_abs(uint32_t addr, void *buf, uint32_t len)
+{
+    if (!g_ready)             return FLASH_REGION_ERR_NOT_INIT;
+    if (buf == NULL || len == 0u) return FLASH_REGION_ERR_BAD_ARG;
+    if (!range_fits(addr, len, FLASH_REGION_CHIP_SIZE)) return FLASH_REGION_ERR_BOUNDS;
+
+    return backend_read(addr, buf, len);
 }
 
 flash_region_status_t flash_region_write(flash_region_id_t id, uint32_t offset,

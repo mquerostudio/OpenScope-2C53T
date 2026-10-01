@@ -94,7 +94,14 @@ typedef struct {
  * enforces that, so an id can never silently point at the wrong range. */
 typedef enum {
     FLASH_REGION_SYSVOL = 0,   /* RO: FatFS "3:" — UI assets + factory cal path */
-    FLASH_REGION_USERVOL,      /* RO: FatFS "2:" — stock screenshot volume      */
+    FLASH_REGION_USERVOL,      /* RO: FatFS "2:" boot sector + FAT1 sector 0 —
+                                * every chain stock (or a PC) ever wrote       */
+    FLASH_REGION_UV_FAT1B,     /* rw: FAT1 sector 1 of "2:" (screenshot_store)  */
+    FLASH_REGION_UV_FAT2A,     /* RO: FAT2 sector 0 of "2:"                     */
+    FLASH_REGION_UV_FAT2B,     /* rw: FAT2 sector 1 of "2:" (screenshot_store)  */
+    FLASH_REGION_UV_ROOT0,     /* rw: root-dir sector 0 of "2:" (entries 0-127) */
+    FLASH_REGION_UV_DATA,      /* RO: rest of "2:" — root-dir sectors 1-3 and
+                                * stock's data clusters, up to fwcache          */
     FLASH_REGION_FWCACHE,      /* rw: A/B firmware-image cache (fw_loader.c) —
                                 * MUST sit here: the table self-check requires
                                 * ascending start addresses, and the ids index
@@ -152,6 +159,12 @@ const flash_region_t *flash_region_find(uint32_t addr);
 /* Policy question, no I/O: may [addr, addr+len) be written/erased?
  * Returns OK, or UNMAPPED / READ_ONLY / BOUNDS (range spans two regions). */
 flash_region_status_t flash_regions_check_abs(uint32_t addr, uint32_t len);
+
+/* Read [addr, addr+len) anywhere on the chip. Reads are never policed — only
+ * writes and erases are — so this exists for callers that walk a structure
+ * spanning several regions (fat12.c reads volume "2:"'s boot sector, both FAT
+ * copies and the root directory, which sit in five different regions). */
+flash_region_status_t flash_regions_read_abs(uint32_t addr, void *buf, uint32_t len);
 
 /* ── Region-relative access (the preferred API) ──────────────────────
  * Offsets are relative to the region start, so a caller cannot even name an
