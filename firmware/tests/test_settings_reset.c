@@ -44,6 +44,7 @@
 #include "scope_state.h"
 #include "math_channel.h"
 #include "ui.h"
+#include "auto_shutdown.h"
 
 /* Globals that live in main.c on the device (see test_config_persist.c). */
 volatile bool     math_enabled  = false;
@@ -295,6 +296,7 @@ static void reset_ram_state(void)
     math_op = 0;
     meter_submode = 0;
     meter_layout = 0;
+    (void)auto_shutdown_set_minutes(0);   /* .bss after a reset: Off until applied */
 }
 
 /* A power cycle: the chip keeps its bits, RAM does not; then the boot path. */
@@ -745,6 +747,68 @@ static void test_result_names_are_distinct(void)
 }
 
 /* ═══════════════════════════════════════════════════════════════════
+ * 6. The System settings in the record (auto power-off, sound and light)
+ *
+ * These are v3 fields that existed before anything owned them, so every saved
+ * record already holds config_init_defaults()'s values. Wiring them up must
+ * not change the layout, must accept those values, and must read anything
+ * else as the safe state.
+ * ═══════════════════════════════════════════════════════════════════ */
+
+static void test_system_settings_survive_a_power_cycle_and_reset_to_defaults(void)
+{
+    fresh_device();
+    CHECK(auto_shutdown_get_minutes() == AUTO_SHUTDOWN_DEFAULT_MINUTES,
+          "a blank-log boot has auto-off %u, expected the default", auto_shutdown_get_minutes());
+
+    CHECK(auto_shutdown_set_minutes(5), "5 min refused");
+    CHECK(settings_store_flush(1000), "a System change was not flushed");
+    power_cycle_and_boot();
+    CHECK(auto_shutdown_get_minutes() == 5, "auto-off did not survive a power cycle (%u)",
+          auto_shutdown_get_minutes());
+
+    CHECK(auto_shutdown_set_minutes(0), "Off refused");
+    CHECK(settings_store_flush(2000), "Off was not flushed");
+    power_cycle_and_boot();
+    CHECK(auto_shutdown_get_minutes() == 0, "Off did not survive a power cycle");
+
+    CHECK(settings_factory_reset() == SETTINGS_RESET_OK, "reset failed");
+    CHECK(auto_shutdown_get_minutes() == AUTO_SHUTDOWN_DEFAULT_MINUTES,
+          "reset did not restore the auto-off default");
+}
+
+static void test_the_default_record_is_accepted_by_its_owners(void)
+{
+    /* A device updated in the field boots on a record written by an older
+     * build, whose System bytes are config_init_defaults()'s. Applying it and
+     * capturing again must give back the same bytes: anything else would mean
+     * the owner rejected the default, and every such device would write a
+     * "corrected" record on its first press. */
+    device_config_t def, back;
+    config_init_defaults(&def);
+    reset_ram_state();
+    settings_store_apply(&def);
+    back = def;
+    settings_store_capture(&back);
+    CHECK(back.auto_shutdown_mins == def.auto_shutdown_mins,
+          "auto-off default %u came back as %u", def.auto_shutdown_mins, back.auto_shutdown_mins);
+    CHECK(memcmp(&def, &back, sizeof def) == 0, "the default record does not round-trip");
+}
+
+static void test_a_stored_value_that_is_not_an_option_is_the_safe_state(void)
+{
+    fresh_device();
+    device_config_t cfg;
+    config_init_defaults(&cfg);
+    cfg.auto_shutdown_mins = 80;            /* not Off/5/15/30/60 */
+    CHECK(config_save(&cfg), "save failed");
+    power_cycle_and_boot();
+    CHECK(settings_store_get_status()->load_result == CONFIG_LOAD_OK, "record not loaded");
+    CHECK(auto_shutdown_get_minutes() == 0, "auto-off %u from a stored 80, expected Off",
+          auto_shutdown_get_minutes());
+}
+
+/* ═══════════════════════════════════════════════════════════════════
  * main
  * ═══════════════════════════════════════════════════════════════════ */
 
@@ -777,11 +841,18 @@ int main(void)
     run("a reset never leaves the settings region", test_a_reset_never_leaves_the_settings_region);
     run("a reset with no storage loads defaults and touches nothing",
         test_a_reset_with_no_storage_loads_defaults_and_touches_nothing);
+
+    run("System settings survive a power cycle and reset to defaults",
+        test_system_settings_survive_a_power_cycle_and_reset_to_defaults);
+    run("a stored value that is not an option is the safe state",
+        test_a_stored_value_that_is_not_an_option_is_the_safe_state);
 #else
     run("a reset with writes disabled touches nothing",
         test_a_reset_with_writes_disabled_touches_nothing);
 #endif
     run("result names are distinct", test_result_names_are_distinct);
+    run("the default record is accepted by its owners",
+        test_the_default_record_is_accepted_by_its_owners);
 
     printf("\n%d tests, %d failed\n", tests_run, tests_failed);
     if (tests_failed == 0) {

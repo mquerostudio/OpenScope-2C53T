@@ -26,6 +26,7 @@ extern void system_clock_config(void);
 #include "watchdog.h"
 #include "scope_state.h"
 #include "input_handler.h"
+#include "system_ctl.h"
 #include "theme.h"
 #include "math_channel.h"
 #include "component_test.h"
@@ -751,7 +752,11 @@ static void vInputTask(void *pvParameters)
         /* Block until TMR3 ISR confirms a debounced button press */
         if (xQueueReceive(xInputQueue, &pressed, pdMS_TO_TICKS(100)) == pdTRUE) {
             input_handle_button(pressed, xDisplayQueue);
+            system_note_activity();
         }
+
+        /* Auto power-off (never returns when it fires). */
+        system_idle_service();
 
         /* Check in with health monitor */
         health_checkin(health_slot_input);

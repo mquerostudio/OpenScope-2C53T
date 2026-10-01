@@ -8,7 +8,10 @@ WHAT IT RUNS
       config_erase_log) against a power-cut NOR model: the issue-#57 wedge,
       the reset as its way out, cuts inside the reset itself. Built twice:
       SETTINGS_PERSIST_WRITES=1 (the shipping default) and =0 (the build that
-      must not erase either).
+      must not erase either). Also the System fields in the record.
+  firmware/tests/test_auto_shutdown.c  The auto power-off idle timer (pure):
+      never early, once per idle, Off / unknown never fire, inhibitors hold it
+      off and restart the window, tick-counter wrap.
 
 WHY THE MUTATIONS
 -----------------
@@ -54,11 +57,13 @@ SETTINGS_RESET_SRCS = (
     "src/ui/scope_state.c",
     "src/ui/scope_cal.c",
     "src/ui/scope_timebase.c",
+    "src/util/auto_shutdown.c",
 )
 
 SUITES = {
     "settings_reset": Suite("tests/test_settings_reset.c", SETTINGS_RESET_SRCS,
                             ("-DSETTINGS_PERSIST_WRITES=1",)),
+    "auto_shutdown": Suite("tests/test_auto_shutdown.c", ("src/util/auto_shutdown.c",)),
     # The write-path tests (and their helpers) are compiled out of this build.
     "settings_reset_nowrite": Suite("tests/test_settings_reset.c", SETTINGS_RESET_SRCS,
                                     ("-DSETTINGS_PERSIST_WRITES=0", "-Wno-unused-function")),
@@ -139,6 +144,70 @@ MUTATIONS: tuple[Mutation, ...] = (
         old="        memset(&g_saved, 0, sizeof g_saved);\n        g_write_blocked = false;\n"
             "        return SETTINGS_RESET_ERASE_FAILED;",
         new="        g_write_blocked = false;\n        return SETTINGS_RESET_ERASE_FAILED;",
+    ),
+    Mutation(
+        name="a stored auto-off value is not applied at boot",
+        suite="settings_reset",
+        file="src/util/settings_store.c",
+        old="    (void)auto_shutdown_set_minutes(cfg->auto_shutdown_mins);",
+        new="",
+    ),
+    Mutation(
+        name="auto-off is not captured -> a change never reaches the record",
+        suite="settings_reset",
+        file="src/util/settings_store.c",
+        old="    cfg->auto_shutdown_mins = auto_shutdown_get_minutes();",
+        new="",
+    ),
+    Mutation(
+        name="inhibitor ignored -> powers off while a host holds the port open",
+        suite="auto_shutdown",
+        file="src/util/auto_shutdown.c",
+        old="    if (s_minutes == 0u || inhibited) {",
+        new="    if (s_minutes == 0u) {",
+    ),
+    Mutation(
+        name="Off / inhibited does not restart the window -> fires the instant an "
+             "inhibitor clears",
+        suite="auto_shutdown",
+        file="src/util/auto_shutdown.c",
+        old="        s_last_ms = now_ms;\n        return false;\n    }\n    if (s_fired) {",
+        new="        return false;\n    }\n    if (s_fired) {",
+    ),
+    Mutation(
+        name="fires on every tick after the timeout, not once",
+        suite="auto_shutdown",
+        file="src/util/auto_shutdown.c",
+        old="        s_fired = true;\n        return true;",
+        new="        return true;",
+    ),
+    Mutation(
+        name="an unknown stored value arms the timer",
+        suite="auto_shutdown",
+        file="src/util/auto_shutdown.c",
+        old="    if (option_index(minutes) < 0) {\n        s_minutes = 0u;",
+        new="    if (0) {\n        s_minutes = 0u;",
+    ),
+    Mutation(
+        name="fires one tick late (> instead of >=)",
+        suite="auto_shutdown",
+        file="src/util/auto_shutdown.c",
+        old="    if ((uint32_t)(now_ms - s_last_ms) >= timeout_ms()) {",
+        new="    if ((uint32_t)(now_ms - s_last_ms) > timeout_ms()) {",
+    ),
+    Mutation(
+        name="deadline compare is not wrap-safe",
+        suite="auto_shutdown",
+        file="src/util/auto_shutdown.c",
+        old="    if ((uint32_t)(now_ms - s_last_ms) >= timeout_ms()) {",
+        new="    if (now_ms >= s_last_ms + timeout_ms()) {",
+    ),
+    Mutation(
+        name="a press does not re-arm after firing",
+        suite="auto_shutdown",
+        file="src/util/auto_shutdown.c",
+        old="    s_last_ms = now_ms;\n    s_fired = false;",
+        new="    s_last_ms = now_ms;",
     ),
     Mutation(
         name="writes-disabled build erases anyway",

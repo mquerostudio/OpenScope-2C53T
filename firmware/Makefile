@@ -48,6 +48,7 @@ C_SOURCES += src/ui/scope_timebase.c
 C_SOURCES += src/ui/scope_cursor.c
 C_SOURCES += src/ui/scope_freq.c
 C_SOURCES += src/tasks/input_handler.c
+C_SOURCES += src/tasks/system_ctl.c
 C_SOURCES += src/drivers/flash_fs.c
 C_SOURCES += src/drivers/flash_regions.c
 C_SOURCES += src/drivers/flash_regions_w25q.c
@@ -89,6 +90,7 @@ C_SOURCES += src/util/cal_backup.c
 C_SOURCES += src/util/usb_evidence.c
 C_SOURCES += src/util/cal_reference.c
 C_SOURCES += src/util/settings_store.c
+C_SOURCES += src/util/auto_shutdown.c
 C_SOURCES += src/util/screenshot.c
 C_SOURCES += src/decode/decode_uart.c
 C_SOURCES += src/decode/decode_i2c.c
@@ -638,11 +640,13 @@ $(BUILD_DIR)/test_config_persist: tests/test_config_persist.c src/util/config.c 
                                   src/util/settings_store.c src/util/settings_store.h \
                                   src/drivers/flash_regions.c src/drivers/flash_regions.h \
                                   src/ui/theme.c src/ui/scope_state.c \
-                                  src/ui/scope_cal.c src/ui/scope_timebase.c | $(BUILD_DIR)
+                                  src/ui/scope_cal.c src/ui/scope_timebase.c \
+                                  src/util/auto_shutdown.c | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O1 -DSETTINGS_PERSIST_WRITES=1 \
 		-Isrc/util -Isrc/drivers -Isrc/ui -Isrc/dsp \
 		$< src/util/config.c src/util/settings_store.c src/drivers/flash_regions.c \
-		src/ui/theme.c src/ui/scope_state.c src/ui/scope_cal.c src/ui/scope_timebase.c -o $@
+		src/ui/theme.c src/ui/scope_state.c src/ui/scope_cal.c src/ui/scope_timebase.c \
+		src/util/auto_shutdown.c -o $@
 
 test-config-persist: $(BUILD_DIR)/test_config_persist
 	$<
@@ -652,7 +656,8 @@ test-config-persist: $(BUILD_DIR)/test_config_persist
 # saves back; also cuts the reset itself. scripts/test_system_settings.py builds
 # it in both SETTINGS_PERSIST_WRITES modes and mutates the guards.
 SETTINGS_RESET_SRCS = src/util/config.c src/util/settings_store.c src/drivers/flash_regions.c \
-                      src/ui/theme.c src/ui/scope_state.c src/ui/scope_cal.c src/ui/scope_timebase.c
+                      src/ui/theme.c src/ui/scope_state.c src/ui/scope_cal.c src/ui/scope_timebase.c \
+                      src/util/auto_shutdown.c
 $(BUILD_DIR)/test_settings_reset: tests/test_settings_reset.c $(SETTINGS_RESET_SRCS) \
                                   src/util/config.h src/util/settings_store.h | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O1 -DSETTINGS_PERSIST_WRITES=1 \
@@ -660,6 +665,16 @@ $(BUILD_DIR)/test_settings_reset: tests/test_settings_reset.c $(SETTINGS_RESET_S
 
 .PHONY: test-settings-reset
 test-settings-reset: $(BUILD_DIR)/test_settings_reset
+	$<
+
+# Auto power-off idle timer (pure): never early, once per idle, Off and unknown
+# values never fire, inhibitors hold it off and restart the window, tick wrap.
+$(BUILD_DIR)/test_auto_shutdown: tests/test_auto_shutdown.c src/util/auto_shutdown.c \
+                                 src/util/auto_shutdown.h | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O1 -Isrc/util $< src/util/auto_shutdown.c -o $@
+
+.PHONY: test-auto-shutdown
+test-auto-shutdown: $(BUILD_DIR)/test_auto_shutdown
 	$<
 
 test-stock-meter-literals:

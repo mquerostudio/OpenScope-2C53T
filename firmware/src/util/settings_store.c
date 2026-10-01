@@ -17,6 +17,7 @@
 #include "scope_state.h"
 #include "math_channel.h"
 #include "ui.h"
+#include "auto_shutdown.h"
 
 #include <string.h>
 
@@ -59,9 +60,9 @@ static void stamp(device_config_t *cfg)
  * The two functions must stay symmetric: a field captured but not applied is a
  * setting that silently does not restore, which is the exact failure this
  * whole task was fixing. Fields NOT listed here (fft_*, siggen_*, brightness,
- * language, auto-shutdown, sound) are carried through untouched — they are
- * stored and round-tripped but nothing in the firmware owns them yet, and
- * config.h says so.
+ * language, sound) are carried through untouched — they are stored and
+ * round-tripped but nothing in the firmware owns them yet, and config.h says
+ * so. auto_shutdown_mins is owned by auto_shutdown.c (2026-10-02).
  * ═══════════════════════════════════════════════════════════════════ */
 
 void settings_store_capture(device_config_t *cfg)
@@ -94,6 +95,8 @@ void settings_store_capture(device_config_t *cfg)
 
     cfg->meter_submode = meter_submode;
     cfg->meter_layout  = meter_layout;
+
+    cfg->auto_shutdown_mins = auto_shutdown_get_minutes();
 
     stamp(cfg);
 }
@@ -131,6 +134,10 @@ void settings_store_apply(const device_config_t *cfg)
 
     meter_submode = clamp_idx(cfg->meter_submode, METER_SUBMODE_COUNT, 0);
     meter_layout  = clamp_idx(cfg->meter_layout, METER_LAYOUT_COUNT, METER_LAYOUT_FULL);
+
+    /* Not one of Off/5/15/30/60 -> Off: an unknown value must never switch
+     * the device off. Every v3 record so far holds the default, 30. */
+    (void)auto_shutdown_set_minutes(cfg->auto_shutdown_mins);
 
     /* Deliberately NOT restored: ss->running (a scope always boots running),
      * the cursor state, and channel position — session state, not settings.

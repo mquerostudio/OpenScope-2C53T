@@ -33,6 +33,7 @@
 #include "at32f403a_407.h"
 #include "button_scan.h"
 #include "settings_store.h"
+#include "system_ctl.h"
 #include "task.h"
 #include <stdio.h>
 
@@ -916,23 +917,9 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
                 }
             }
 
-            /* Still held after 3 seconds — power off */
-            lcd_fill_rect(60, 80, 200, 80, bg);
-            font_draw_string_center(160, 110, "Goodbye!",
-                                    th->success, bg, &font_large);
-            vTaskDelay(pdMS_TO_TICKS(500));
-
-            /* Last chance to persist: an orderly power-off is the one place we
-             * KNOW the settings are about to stop existing in RAM. Runs behind
-             * the "Goodbye!" frame so its SPI2 traffic is invisible to the
-             * user, and before the rail drops. */
-            (void)settings_store_flush(settings_now_ms());
-
-            /* Drop PC9 LOW — device powers off */
-            GPIOC->clr = (1U << 9);
-
-            /* Should never reach here */
-            while (1);
+            /* Still held after 3 seconds — power off: "Goodbye!", settings
+             * flush, PC9 LOW. Shared with auto power-off (system_ctl.c). */
+            system_power_off();
         }
         power_done:
         break;

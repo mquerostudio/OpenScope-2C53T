@@ -61,13 +61,24 @@
 /* All user-configurable settings.
  *
  * WHICH FIELDS ARE LIVE: settings_store.c captures and re-applies the scope
- * block, the theme, the math block and the meter block. The FFT, signal
- * generator, brightness, language, auto-shutdown and sound fields are stored
- * and round-tripped but NOT yet applied at boot — nothing in the firmware
- * currently owns them (there is no backlight PWM, and siggen is initialised
+ * block, the theme, the math block, the meter block and auto_shutdown_mins
+ * (auto_shutdown.c, since 2026-10-02). The FFT, signal generator, brightness,
+ * language and sound fields are stored and round-tripped but NOT yet applied
+ * at boot — nothing in the firmware currently owns them (siggen is initialised
  * before this layer runs). They are listed here rather than deleted so a v3
  * record stays forward-compatible when those get wired up; do not read them
- * back expecting them to mean anything on hardware yet. */
+ * back expecting them to mean anything on hardware yet.
+ *
+ * WIRING A STORED FIELD UP (as auto_shutdown_mins was) changes no byte of the
+ * layout, so CONFIG_VERSION stays 3 and every saved record keeps loading. What
+ * changes is that the value already in those records — whatever
+ * config_init_defaults() put there, since nothing else ever wrote it — starts
+ * to mean something on the device. The owning module must therefore treat any
+ * value outside its own set as its safe state, and the default below must be
+ * one the owner accepts. Growing or reordering the struct is different: the
+ * size check in config_load() rejects every old record (CONFIG_LOAD_BAD_SIZE)
+ * and the device boots on defaults, so a layout change must bump
+ * CONFIG_VERSION and say so. */
 typedef struct {
     uint32_t magic;              /* CONFIG_MAGIC for validation */
     uint16_t version;            /* CONFIG_VERSION */
@@ -97,7 +108,8 @@ typedef struct {
     uint8_t  language;           /* 0=English */
     uint8_t  startup_mode;       /* CONFIG_MODE_* */
     /* System */
-    uint8_t  auto_shutdown_mins; /* 0=disabled, 5/10/15/30/60 */
+    uint8_t  auto_shutdown_mins; /* 0=Off, 5/15/30/60 (auto_shutdown.h); any
+                                  * other value reads as Off */
     uint8_t  sound_enabled;
     /* v3 block */
     uint8_t  theme;              /* theme_id_t */

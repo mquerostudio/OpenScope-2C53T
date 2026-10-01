@@ -1,0 +1,73 @@
+/*
+ * auto_shutdown.h — the idle timer behind "Auto power-off" (System menu).
+ *
+ * Pure: no FreeRTOS, no GPIO, no flash. The caller passes the time and says
+ * whether something forbids a power-off right now; this module only answers
+ * "is it time". tasks/system_ctl.c owns the device side: it ticks this from the
+ * input task, computes the inhibitors (host has the port open, firmware install
+ * running, debugger attached, a modal on screen), and on "yes" runs the same
+ * orderly power-off as holding POWER (settings flush first, then PC9 LOW).
+ *
+ * PERSISTED in device_config_t.auto_shutdown_mins (a v3 field that existed,
+ * defaulted to 30 and was round-tripped but never applied before this module),
+ * through settings_store capture/apply — so no record layout change.
+ *
+ * The timeout is minutes, one of AUTO_SHUTDOWN_OPTIONS (0 = Off). A stored
+ * value that is not an option reads as Off: an unknown number must never make
+ * the device switch itself off.
+ *
+ * ACTIVITY is any button press, physical or a remote BUTTON (both arrive
+ * through the input queue). While inhibited, the idle window keeps restarting,
+ * so the full timeout runs again from the moment the inhibitor clears — a host
+ * closing the port after two hours does not get the device switched off under
+ * it a second later.
+ *
+ * Time is milliseconds from a free-running counter (the FreeRTOS tick), and
+ * every comparison is an unsigned difference, so the counter wrapping (49.7
+ * days) costs nothing.
+ */
+#ifndef AUTO_SHUTDOWN_H
+#define AUTO_SHUTDOWN_H
+
+#include <stdint.h>
+#include <stdbool.h>
+
+/* The menu's choices, in order: Off, 5, 15, 30, 60 minutes. */
+#define AUTO_SHUTDOWN_OPTION_COUNT    5u
+#define AUTO_SHUTDOWN_DEFAULT_MINUTES 30u   /* config_init_defaults() — and what
+                                             * every saved v3 record already holds */
+
+/* The current timeout in minutes, 0 = Off. */
+uint8_t auto_shutdown_get_minutes(void);
+
+/* Set the timeout. Returns false — and sets Off — when `minutes` is not one of
+ * the options. Does not touch the idle window (every caller is a button press,
+ * which is activity of its own). */
+bool auto_shutdown_set_minutes(uint8_t minutes);
+
+/* Menu LEFT/RIGHT: the previous (dir < 0) or next (dir > 0) option, wrapping
+ * (60 -> Off -> 5). Applies it and returns the new value. */
+uint8_t auto_shutdown_step(int dir);
+
+/* Option i (0..AUTO_SHUTDOWN_OPTION_COUNT-1) in minutes, or 0 out of range. */
+uint8_t auto_shutdown_option(uint8_t i);
+
+/* Short label for a value: "Off", "5 min", "15 min", "30 min", "60 min"
+ * ("Off" for anything that is not an option). Static strings. */
+const char *auto_shutdown_label(uint8_t minutes);
+
+/* A button press (physical or remote) at now_ms. */
+void auto_shutdown_activity(uint32_t now_ms);
+
+/* Call periodically (the input task calls it every <= 100 ms). Returns true
+ * exactly once when the device has been idle for the timeout and nothing
+ * inhibits it; the caller then powers off. Off, or `inhibited`, restarts the
+ * idle window and returns false. After firing it stays quiet until the next
+ * activity. */
+bool auto_shutdown_tick(uint32_t now_ms, bool inhibited);
+
+/* Milliseconds until it would fire if nothing happens, 0 if due or fired,
+ * UINT32_MAX when Off. For a status line or a "powering off in" warning. */
+uint32_t auto_shutdown_remaining_ms(uint32_t now_ms);
+
+#endif /* AUTO_SHUTDOWN_H */
