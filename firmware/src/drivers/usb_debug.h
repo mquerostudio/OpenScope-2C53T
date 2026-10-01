@@ -55,12 +55,4 @@ int usb_debug_printf(const char *fmt, ...) __attribute__((format(printf, 1, 2)))
  */
 bool usb_debug_connected(void);
 
-/*
- * True while a host holds the CDC port open: configured, and the last
- * SET_CONTROL_LINE_STATE raised DTR. A host that never raises DTR (CDC does
- * not require it; .NET SerialPort defaults it off) reads as not holding it.
- * Auto power-off uses it as an inhibitor (tasks/system_ctl.c).
- */
-bool usb_debug_host_port_open(void);
-
 #endif /* USB_DEBUG_H */

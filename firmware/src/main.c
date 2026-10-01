@@ -755,8 +755,8 @@ static void vInputTask(void *pvParameters)
             system_note_activity();
         }
 
-        /* Auto power-off (never returns when it fires). */
-        system_idle_service();
+        /* Backlight level, scope push after a reset, auto power-off. */
+        system_idle_service(xDisplayQueue);
 
         /* Check in with health monitor */
         health_checkin(health_slot_input);

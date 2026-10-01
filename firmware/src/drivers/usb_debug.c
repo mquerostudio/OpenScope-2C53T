@@ -282,11 +282,6 @@ bool usb_debug_connected(void)
 #endif
 }
 
-bool usb_debug_host_port_open(void)
-{
-    return usb_debug_connected() && s_usb.dtr != 0u;
-}
-
 /* USB CDC half of the console output (also the remote protocol's writer). */
 static void cdc_send_bytes(const uint8_t *data, uint16_t len)
 {

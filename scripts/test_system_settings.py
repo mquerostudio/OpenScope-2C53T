@@ -14,6 +14,17 @@ WHAT IT RUNS
       off and restart the window, tick-counter wrap.
   firmware/tests/test_sound_light.c  Sound and light (pure half): buzzer
       on/off, backlight levels, unknown values never dim, PWM compare mapping.
+  firmware/tests/test_power_off.c  The orderly power-off's decisions (pure):
+      external power and a USB host hold auto power-off off; after PC9 LOW
+      the tail never resets while POWER is held, resets after a POWER hold on
+      external power, resumes after an auto power-off.
+
+  firmware/src/tasks/system_ctl.c is device glue (FreeRTOS, PC8/PC9) and is not
+  linked on the host, so its power-off tail and its holds are checked as TEXT
+  (power_off_glue_problems), with text mutations that must be caught. The
+  failure that check exists for shipped once: `GPIOC->clr = (1U << 9);` then a
+  bare `while (1) { }` on the priority-4 input task, which in GUEST_BUILD (no
+  watchdog armed) left a unit on USB on "Goodbye!" with its console dead.
 
 WHY THE MUTATIONS
 -----------------
@@ -27,6 +38,7 @@ does not compile: a build failure proves nothing about the guard.
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
@@ -68,6 +80,7 @@ SUITES = {
                             ("-DSETTINGS_PERSIST_WRITES=1",)),
     "auto_shutdown": Suite("tests/test_auto_shutdown.c", ("src/util/auto_shutdown.c",)),
     "sound_light": Suite("tests/test_sound_light.c", ("src/util/sound_light.c",)),
+    "power_off": Suite("tests/test_power_off.c", ("src/util/power_off.c",)),
     # The write-path tests (and their helpers) are compiled out of this build.
     "settings_reset_nowrite": Suite("tests/test_settings_reset.c", SETTINGS_RESET_SRCS,
                                     ("-DSETTINGS_PERSIST_WRITES=0", "-Wno-unused-function")),
@@ -164,7 +177,7 @@ MUTATIONS: tuple[Mutation, ...] = (
         new="",
     ),
     Mutation(
-        name="inhibitor ignored -> powers off while a host holds the port open",
+        name="inhibitor ignored -> powers off on external power / with a USB host attached",
         suite="auto_shutdown",
         file="src/util/auto_shutdown.c",
         old="    if (s_minutes == 0u || inhibited) {",
@@ -263,6 +276,57 @@ MUTATIONS: tuple[Mutation, ...] = (
         new="static bool    s_muted = true;",
     ),
     Mutation(
+        name="the tail resets while POWER is still held -> on battery the unit boots back on "
+             "under the finger",
+        suite="power_off",
+        file="src/util/power_off.c",
+        old="        if (power_key_down && (uint32_t)(now_ms - t->since_ms) < POWER_OFF_KEY_WAIT_MAX_MS) {",
+        new="        if (0) {",
+    ),
+    Mutation(
+        name="a stuck POWER key holds the tail for ever (the wedge again)",
+        suite="power_off",
+        file="src/util/power_off.c",
+        old="        if (power_key_down && (uint32_t)(now_ms - t->since_ms) < POWER_OFF_KEY_WAIT_MAX_MS) {",
+        new="        if (power_key_down) {",
+    ),
+    Mutation(
+        name="the rail grace runs from PC9 LOW, not from the POWER release",
+        suite="power_off",
+        file="src/util/power_off.c",
+        old="        t->since_ms = now_ms;            /* the grace runs from the release */",
+        new="",
+    ),
+    Mutation(
+        name="no rail grace -> decides before a battery rail has had time to go",
+        suite="power_off",
+        file="src/util/power_off.c",
+        old="    if ((uint32_t)(now_ms - t->since_ms) < POWER_OFF_RAIL_GRACE_MS) {\n"
+            "        return POWER_OFF_WAIT;\n    }\n",
+        new="",
+    ),
+    Mutation(
+        name="auto power-off on external power resets instead of resuming",
+        suite="power_off",
+        file="src/util/power_off.c",
+        old="    return (t->cause == (uint8_t)POWER_OFF_BY_KEY) ? POWER_OFF_RESET : POWER_OFF_RESUME;",
+        new="    return POWER_OFF_RESET;",
+    ),
+    Mutation(
+        name="charging does not hold auto power-off",
+        suite="power_off",
+        file="src/util/power_off.c",
+        old="    return h->external_power || h->usb_host ||",
+        new="    return h->usb_host ||",
+    ),
+    Mutation(
+        name="an enumerated USB host does not hold auto power-off",
+        suite="power_off",
+        file="src/util/power_off.c",
+        old="    return h->external_power || h->usb_host ||",
+        new="    return h->external_power ||",
+    ),
+    Mutation(
         name="writes-disabled build erases anyway",
         suite="settings_reset_nowrite",
         file="src/util/settings_store.c",
@@ -270,6 +334,87 @@ MUTATIONS: tuple[Mutation, ...] = (
             "        result = SETTINGS_RESET_WRITES_DISABLED;\n    } else if",
         new="    if",
     ),
+)
+
+
+SYSTEM_CTL = "src/tasks/system_ctl.c"
+PC9_LOW = "GPIOC->clr = (1U << 9);"
+EMPTY_SPIN_RE = re.compile(r"(?:while\s*\(\s*1\s*\)|for\s*\(\s*;\s*;\s*\))\s*(?:\{\s*\}|;)")
+
+
+def function_body(text: str, signature: str) -> str | None:
+    """The body of the function whose definition starts with `signature`
+    (this file's style: the closing brace sits alone in column 0)."""
+    at = text.find(signature)
+    if at < 0:
+        return None
+    end = text.find("\n}\n", at)
+    return text[at:end + 2] if end >= 0 else None
+
+
+def power_off_glue_problems(text: str) -> list[str]:
+    """What is wrong with system_ctl.c's power-off tail and holds, as text.
+
+    The tail after PC9 LOW must poll (vTaskDelay, so lower-priority tasks
+    keep running), check in with the health monitor, ask power_off_tail_step,
+    end a POWER hold in NVIC_SystemReset, and re-raise PC9 when it resumes. Its
+    only empty spins are the ones right after NVIC_SystemReset(). The holds
+    must include charging and an enumerated USB host."""
+    problems = []
+    if text.count(PC9_LOW) != 1:
+        return [f"expected exactly one `{PC9_LOW}` in {SYSTEM_CTL}, found {text.count(PC9_LOW)}"]
+    seq = function_body(text, "static void power_off_sequence(")
+    if seq is None or PC9_LOW not in seq:
+        return ["power_off_sequence() not found, or PC9 LOW is not in it"]
+    tail = seq[seq.index(PC9_LOW) + len(PC9_LOW):]
+    for needle, why in (
+        ("vTaskDelay(", "the tail must poll with vTaskDelay, not spin"),
+        ("health_checkin_self();", "the tail must keep checking in (non-GUEST watchdog)"),
+        ("power_off_tail_step(", "the tail must ask power_off_tail_step() what to do"),
+        ("NVIC_SystemReset();", "the tail must end a POWER hold in NVIC_SystemReset()"),
+        ("GPIOC->scr = (1U << 9);", "a resumed auto power-off must raise PC9 again"),
+    ):
+        if needle not in tail:
+            problems.append(f"after PC9 LOW: missing `{needle}` ({why})")
+    for m in EMPTY_SPIN_RE.finditer(tail):
+        before = tail[:m.start()].rstrip().splitlines()
+        if not before or before[-1].strip() != "NVIC_SystemReset();":
+            problems.append(f"after PC9 LOW: an empty spin `{m.group(0)}` that does not follow "
+                            "NVIC_SystemReset() (in GUEST_BUILD nothing ever ends it)")
+    spo = function_body(text, "void system_power_off(void)")
+    if spo is None or "NVIC_SystemReset();" not in spo:
+        problems.append("system_power_off() must end in NVIC_SystemReset(), it is noreturn")
+    holds = function_body(text, "static bool power_off_inhibited(void)")
+    if holds is None:
+        problems.append("power_off_inhibited() not found")
+    else:
+        for needle in ("battery_is_charging()", "usb_debug_connected()", "power_off_auto_held("):
+            if needle not in holds:
+                problems.append(f"power_off_inhibited(): missing `{needle}`")
+    return problems
+
+
+@dataclass(frozen=True)
+class TextMutation:
+    name: str
+    old: str
+    new: str
+
+
+GLUE_MUTATIONS: tuple[TextMutation, ...] = (
+    TextMutation("the shipped wedge: a bare spin right after PC9 LOW",
+                 PC9_LOW + "\n", PC9_LOW + "\n    while (1) { }\n"),
+    TextMutation("the tail never resets",
+                 "            NVIC_SystemReset();\n            for (;;) { }",
+                 "            for (;;) { }"),
+    TextMutation("a resumed auto power-off leaves PC9 LOW (an unplug later cuts the unit)",
+                 "            GPIOC->scr = (1U << 9);\n", ""),
+    TextMutation("no health check-in in the tail",
+                 "        health_checkin_self();\n", ""),
+    TextMutation("charging is not a hold",
+                 "battery_is_charging() != 0u", "false"),
+    TextMutation("an enumerated USB host is not a hold",
+                 ".usb_host       = usb_debug_connected(),", ".usb_host       = false,"),
 )
 
 
@@ -330,6 +475,31 @@ class TestSystemSettings(unittest.TestCase):
                     proc.returncode, 0,
                     f"mutation '{m.name}' did NOT make {m.suite} fail - the guard is not "
                     f"tested.\n{proc.stdout}")
+
+
+class TestPowerOffGlue(unittest.TestCase):
+    """system_ctl.c's tail and holds, checked as text (see the module docstring)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = (FW / SYSTEM_CTL).read_text()
+
+    def test_glue_is_sound(self):
+        self.assertEqual(power_off_glue_problems(self.text), [])
+
+    def test_glue_mutations_are_caught(self):
+        for m in GLUE_MUTATIONS:
+            with self.subTest(mutation=m.name):
+                self.assertEqual(self.text.count(m.old), 1,
+                                 f"mutation string not found exactly once (refactor?): {m.name}")
+                mutated = self.text.replace(m.old, m.new, 1)
+                self.assertNotEqual(power_off_glue_problems(mutated), [],
+                                    f"text mutation '{m.name}' was NOT caught")
+
+    def test_input_task_hands_the_display_queue_over(self):
+        main = (FW / "src/main.c").read_text()
+        self.assertIn("system_idle_service(xDisplayQueue);", main,
+                      "a resumed auto power-off needs the display queue to hand the screen back")
 
 
 if __name__ == "__main__":

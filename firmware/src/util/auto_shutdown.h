@@ -4,9 +4,10 @@
  * Pure: no FreeRTOS, no GPIO, no flash. The caller passes the time and says
  * whether something forbids a power-off right now; this module only answers
  * "is it time". tasks/system_ctl.c owns the device side: it ticks this from the
- * input task, computes the inhibitors (host has the port open, firmware install
- * running, debugger attached, a modal on screen), and on "yes" runs the same
- * orderly power-off as holding POWER (settings flush first, then PC9 LOW).
+ * input task, computes the inhibitors (util/power_off.h: charging, a USB host
+ * enumerated, firmware install running, debugger attached, a modal on screen),
+ * and on "yes" runs the same orderly power-off as holding POWER (settings flush
+ * first, then PC9 LOW).
  *
  * PERSISTED in device_config_t.auto_shutdown_mins (a v3 field that existed,
  * defaulted to 30 and was round-tripped but never applied before this module),
@@ -18,9 +19,8 @@
  *
  * ACTIVITY is any button press, physical or a remote BUTTON (both arrive
  * through the input queue). While inhibited, the idle window keeps restarting,
- * so the full timeout runs again from the moment the inhibitor clears — a host
- * closing the port after two hours does not get the device switched off under
- * it a second later.
+ * so the full timeout runs again from the moment the inhibitor clears — a unit
+ * unplugged after two hours on USB does not switch itself off a second later.
  *
  * Time is milliseconds from a free-running counter (the FreeRTOS tick), and
  * every comparison is an unsigned difference, so the counter wrapping (49.7

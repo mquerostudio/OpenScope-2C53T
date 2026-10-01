@@ -18,11 +18,15 @@
 #include "fw_loader.h"
 #include "rtt.h"
 #include "fpga.h"
+#include "battery.h"
+#include "watchdog.h"
+#include "power_off.h"
 #include "scope_state.h"
 #include "at32f403a_407.h"
 
 #include "FreeRTOS.h"
 #include "task.h"
+#include "queue.h"
 
 /* The FreeRTOS tick is 1 kHz (configTICK_RATE_HZ), so ticks are milliseconds;
  * same clock the settings store's settle window runs on. */
@@ -31,7 +35,33 @@ static uint32_t now_ms(void)
     return (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
 }
 
-void system_power_off(void)
+/* PC8 is the POWER key, active LOW (input_handler.c's countdown reads it the
+ * same way). */
+static bool power_key_down(void)
+{
+    return (GPIOC->idt & (1U << 8)) == 0u;
+}
+
+/* The tail below runs for seconds without passing the input task's loop, where
+ * it normally checks in. Where a watchdog is armed (non-GUEST builds) the
+ * health monitor would starve it and reset the MCU mid-tail — while POWER may
+ * still be held, which boots the unit straight back on. The input task's slot
+ * is static in main.c, so find it by task handle. */
+static void health_checkin_self(void)
+{
+    const TaskHandle_t me = xTaskGetCurrentTaskHandle();
+    const task_health_t *t = health_get_tasks();
+    for (int i = 0; i < health_get_count(); i++) {
+        if (t[i].handle == me) {
+            health_checkin(i);
+            return;
+        }
+    }
+}
+
+/* The orderly power-off, both causes. Returns only for POWER_OFF_BY_IDLE when
+ * external power kept the unit running (power_off.h, question 2). */
+static void power_off_sequence(power_off_cause_t cause, QueueHandle_t dq)
 {
     const theme_t *th = theme_get();
     const uint16_t bg = 0x0010;          /* the POWER overlay's dark background */
@@ -56,11 +86,48 @@ void system_power_off(void)
      * before the rail drops. */
     (void)settings_store_flush(now_ms());
 
-    /* Drop PC9 LOW — device powers off */
+    /* Drop PC9 LOW. On battery the rail collapses — at once, or at the POWER
+     * release while the key is held (power_off.h). */
     GPIOC->clr = (1U << 9);
 
-    /* Reached only with USB attached (the rail stays up). */
-    while (1) { }
+    /* Still running: the key or external power holds the rail. Poll with
+     * vTaskDelay, so the USB, FPGA and display tasks keep running (the old
+     * bare spin here starved every lower-priority task for good). */
+    power_off_tail_t tail;
+    power_off_tail_begin(&tail, cause, now_ms());
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(50));
+        health_checkin_self();
+        switch (power_off_tail_step(&tail, now_ms(), power_key_down())) {
+        case POWER_OFF_WAIT:
+            break;
+        case POWER_OFF_RESET:
+            /* A POWER hold on external power: restart, the nearest thing to
+             * "off" the rail allows. The settings were flushed above. */
+            __DSB();
+            NVIC_SystemReset();
+            for (;;) { }
+        case POWER_OFF_RESUME:
+            /* Auto power-off on external power: undo it. PC9 HIGH again
+             * first, so a later unplug does not cut the unit. */
+            GPIOC->scr = (1U << 9);
+            ui_modal_active = false;
+            if (dq != NULL) {
+                const uint8_t cmd = DCMD_REDRAW_ALL;
+                (void)xQueueSend(dq, &cmd, 0);
+            }
+            return;
+        }
+    }
+}
+
+void system_power_off(void)
+{
+    power_off_sequence(POWER_OFF_BY_KEY, NULL);
+    /* Not reached: after a POWER hold the tail only ever resets. */
+    __DSB();
+    NVIC_SystemReset();
+    for (;;) { }
 }
 
 void system_note_activity(void)
@@ -122,15 +189,21 @@ settings_reset_result_t system_settings_reset(void)
 
 static bool power_off_inhibited(void)
 {
-    return usb_debug_host_port_open() || fw_loader_active() || rtt_host_attached() ||
-           ui_modal_active;
+    const power_off_holds_t holds = {
+        .external_power = battery_is_charging() != 0u,
+        .usb_host       = usb_debug_connected(),
+        .fw_install     = fw_loader_active(),
+        .debugger       = rtt_host_attached(),
+        .modal          = ui_modal_active,
+    };
+    return power_off_auto_held(&holds);
 }
 
-void system_idle_service(void)
+void system_idle_service(QueueHandle_t dq)
 {
     sync_hw();
 
     if (auto_shutdown_tick(now_ms(), power_off_inhibited())) {
-        system_power_off();
+        power_off_sequence(POWER_OFF_BY_IDLE, dq);
     }
 }

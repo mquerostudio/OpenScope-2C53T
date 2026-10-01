@@ -91,6 +91,7 @@ C_SOURCES += src/util/usb_evidence.c
 C_SOURCES += src/util/cal_reference.c
 C_SOURCES += src/util/settings_store.c
 C_SOURCES += src/util/auto_shutdown.c
+C_SOURCES += src/util/power_off.c
 C_SOURCES += src/util/sound_light.c
 C_SOURCES += src/drivers/backlight.c
 C_SOURCES += src/util/screenshot.c
@@ -677,6 +678,17 @@ $(BUILD_DIR)/test_auto_shutdown: tests/test_auto_shutdown.c src/util/auto_shutdo
 
 .PHONY: test-auto-shutdown
 test-auto-shutdown: $(BUILD_DIR)/test_auto_shutdown
+	$<
+
+# Orderly power-off (pure): what holds auto power-off off (external power, a
+# USB host, ...), and the tail after PC9 LOW — never reset while POWER is held,
+# reset after a POWER hold on external power, resume after an auto power-off.
+$(BUILD_DIR)/test_power_off: tests/test_power_off.c src/util/power_off.c \
+                             src/util/power_off.h | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O1 -Isrc/util $< src/util/power_off.c -o $@
+
+.PHONY: test-power-off
+test-power-off: $(BUILD_DIR)/test_power_off
 	$<
 
 # Sound and light (pure half): buzzer on/off, the backlight levels, unknown

@@ -10,7 +10,7 @@
  *   - it never fires early (one millisecond before the timeout is "no");
  *   - it fires once, and a press re-arms it;
  *   - Off never fires, and an unknown stored value is Off;
- *   - an inhibitor (host port open, install running) holds it off, and the
+ *   - an inhibitor (external power, a USB host, an install) holds it off, and the
  *     FULL timeout runs again after the inhibitor clears;
  *   - the tick counter wrapping does not stall it or fire it.
  */
@@ -179,7 +179,7 @@ static void test_an_inhibitor_holds_it_off_and_the_window_restarts_after(void)
     start(5, 0);
     CHECK(tick_until(0, 1u * MIN_MS, false) == UINT32_MAX, "fired before the host came");
     CHECK(tick_until(1u * MIN_MS, 121u * MIN_MS, true) == UINT32_MAX,
-          "fired while a host held the port open");
+          "fired while inhibited (a USB host attached)");
     /* Released at 121 min: the full 5 minutes run from there. */
     uint32_t fired = tick_until(121u * MIN_MS + 100u, 200u * MIN_MS, false);
     CHECK(fired >= 126u * MIN_MS && fired <= 126u * MIN_MS + 100u,
