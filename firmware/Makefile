@@ -70,6 +70,9 @@ C_SOURCES += src/drivers/usb_debug.c
 C_SOURCES += src/drivers/fw_loader.c
 C_SOURCES += src/drivers/rtt.c
 C_SOURCES += src/drivers/fault.c
+# safe_mode.c must stay AFTER fault.c: link order is .noinit order, and its
+# streak record then lands after g_usb_ev and g_fault instead of between them.
+C_SOURCES += src/drivers/safe_mode.c
 C_SOURCES += src/dsp/signal_gen.c
 C_SOURCES += src/dsp/shared_mem.c
 C_SOURCES += src/ui/persistence.c

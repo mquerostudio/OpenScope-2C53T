@@ -24,6 +24,8 @@
 #include "esp_comm.h"
 #include "battery.h"
 #include "button_scan.h"
+#include "fault.h"
+#include "safe_mode.h"
 
 /* On the bench unit USB CDC never enumerates (error -71, unsolved), yet
  * usbd_connect_state_get() still reports CONFIGURED — so usb_send_bytes()
@@ -50,6 +52,7 @@
 #include "../ui/scope_state.h"
 #include "../util/settings_store.h"
 #include "../util/usb_evidence.h"
+#include "../util/safe_boot.h"
 #include "../ui/scope_cal.h"
 #include "../ui/scope_freq.h"
 #include "../ui/scope_measure.h"
@@ -760,6 +763,39 @@ static uint16_t count_post_h2_non_ff_snapshot(
     return count;
 }
 
+/* Safe boot (drivers/safe_mode.c, docs/ux-phase-1/safe-boot.md): one block
+ * for the banner, `version` and `usbstat`. The wording avoids every token
+ * scripts/cdc_flash.py waits or aborts on ("GO ", "fwload:", "STAGED",
+ * "ERROR", "recovery"): in safe mode this can reach the host while the
+ * script is waiting for one of them. */
+static void usb_print_safe_boot(void)
+{
+#if FAULT_RESET_ON_FAULT
+    if (safe_mode_active()) {
+        usb_debug_printf(
+            "SAFE MODE: %lu crashing boots in a row (each < %u s up). USB shell only:\r\n"
+            "  app, FPGA, buttons, battery monitor NOT running. 'help' lists what works.\r\n",
+            (unsigned long)safe_mode_entry_streak(), (unsigned)SAFE_BOOT_HEALTHY_S);
+        usb_debug_printf(
+            "  way out: reinstall (scripts/cdc_flash.py, or fwswap a|b), or pinhole\r\n"
+            "  reset / power cycle to try a normal boot. up %lu s in safe mode.\r\n",
+            (unsigned long)(xTaskGetTickCount() / configTICK_RATE_HZ));
+        if (fault_have_previous()) {
+            usb_debug_printf("  last recorded fault (may be older): %s\r\n",
+                             fault_previous_summary());
+        } else {
+            usb_send_str("  no fault record: an assert, stack overflow or heap failure writes none\r\n");
+        }
+    } else {
+        usb_debug_printf("safe boot: armed; crash streak %lu of %u (cleared after %u s up)\r\n",
+                         (unsigned long)safe_mode_streak_now(), (unsigned)SAFE_BOOT_THRESHOLD,
+                         (unsigned)SAFE_BOOT_HEALTHY_S);
+    }
+#else
+    usb_send_str("safe boot: not in this build (fatal paths halt, for SWD)\r\n");
+#endif
+}
+
 static void cmd_version(void)
 {
     usb_debug_printf(
@@ -772,6 +808,7 @@ static void cmd_version(void)
         "SRAM: 224KB (EOPB0=0xFE)\r\n",
         system_core_clock / 1000000
     );
+    usb_print_safe_boot();
 }
 
 /* fwcrumb — read the RAM installer's breadcrumbs (fw_loader.c, BPR DT11..16).
@@ -901,6 +938,7 @@ static void cmd_usbstat(void)
         (unsigned long)rx.bad_length, (unsigned long)rx.gap_timeouts);
     usb_print_heal_line("this session", &g_usb_ev);
     usb_print_prev_session(true);
+    usb_print_safe_boot();
 }
 
 static void cmd_usbstat_heal(const char *args)
@@ -7834,35 +7872,43 @@ typedef struct {
 #define SC_EXACT    0x01u
 #define SC_NEEDARGS 0x02u
 #define SC_SPI3     0x04u
+/* Available in SAFE MODE (drivers/safe_mode.c), where only the clock tree,
+ * the W25Q mutex, USB and this task exist: no FPGA, no queues, no acq task.
+ * A row without it would reach state that was never created — at best a
+ * wrong answer, at worst a configASSERT, which counts as one more crashing
+ * boot and throws the unit out of safe mode into the image that crashes.
+ * The set is what scripts/cdc_flash.py sends plus read-only status;
+ * scripts/test_shell_table.py enforces both halves. */
+#define SC_SAFE     0x08u
 
 #define CMD_A(name, fn, flags, help)  { name, fn, NULL, flags, help }
 #define CMD_V(name, fn, flags, help)  { name, NULL, fn, flags, help }
 
 static const shell_cmd_t shell_cmds[] = {
-    CMD_V("help", cmd_help, SC_EXACT,
+    CMD_V("help", cmd_help, SC_EXACT | SC_SAFE,
           "help                            Show this help\r\n"),
-    CMD_V("?", cmd_help, SC_EXACT,
+    CMD_V("?", cmd_help, SC_EXACT | SC_SAFE,
           NULL /* alias */),
-    CMD_V("version", cmd_version, SC_EXACT,
+    CMD_V("version", cmd_version, SC_EXACT | SC_SAFE,
           "version                         Firmware info\r\n"),
     CMD_V("status", cmd_status, SC_EXACT,
           "status                          FPGA & system status\r\n"),
-    CMD_V("usbstat", cmd_usbstat, SC_EXACT,
+    CMD_V("usbstat", cmd_usbstat, SC_EXACT | SC_SAFE,
           "usbstat                         USB CDC health + remote protocol counters (#39)\r\n"),
-    CMD_A("usbstat heal", cmd_usbstat_heal, SC_NEEDARGS,
+    CMD_A("usbstat heal", cmd_usbstat_heal, SC_NEEDARGS | SC_SAFE,
           "usbstat heal on|off             Self-heal a wedged CDC IN endpoint (soft reconnect)\r\n"),
-    CMD_A("fwload", cmd_fwload, SC_NEEDARGS,
+    CMD_A("fwload", cmd_fwload, SC_NEEDARGS | SC_SAFE,
           "fwload <size> <crc32hex> [a|b]  Stage an image into W25Q cache slot a/b\r\n"
           "  then stream exactly <size> raw bytes (scripts/cdc_flash.py does both)\r\n"),
-    CMD_V("fwstat", cmd_fwstat, SC_EXACT,
+    CMD_V("fwstat", cmd_fwstat, SC_EXACT | SC_SAFE,
           "fwstat                          Staging state / byte count / verdict\r\n"),
-    CMD_V("fwcrumb", cmd_fwcrumb, SC_EXACT,
+    CMD_V("fwcrumb", cmd_fwcrumb, SC_EXACT | SC_SAFE,
           "fwcrumb                         Where the last fwapply/fwswap install stopped (BPR trail)\r\n"),
-    CMD_V("fwcrumb clear", cmd_fwcrumb_clear, SC_EXACT,
+    CMD_V("fwcrumb clear", cmd_fwcrumb_clear, SC_EXACT | SC_SAFE,
           "fwcrumb clear                   Erase the install trail\r\n"),
-    CMD_V("fwapply", cmd_fwapply, SC_EXACT,
+    CMD_V("fwapply", cmd_fwapply, SC_EXACT | SC_SAFE,
           "fwapply                         Install the staged image over the app slot\r\n"),
-    CMD_A("fwswap", cmd_fwswap, SC_NEEDARGS,
+    CMD_A("fwswap", cmd_fwswap, SC_NEEDARGS | SC_SAFE,
           "fwswap a|b                      Install a cached image (no transfer needed)\r\n"),
     CMD_A("usart raw", cmd_usart_raw, SC_NEEDARGS,
           "usart raw <10 hex bytes>       Send raw 10-byte USART frame\r\n" "  e.g.: usart raw 00 00 00 0B 01 00 00 00 00 0B\r\n"),
@@ -8117,9 +8163,12 @@ static const shell_cmd_t shell_cmds[] = {
 
 static void cmd_help(void)
 {
+    const bool safe = safe_mode_active();
     usb_send_str("\r\n=== OpenScope 2C53T Debug Shell ===\r\n");
+    if (safe)
+        usb_send_str("SAFE MODE: only these commands are available\r\n");
     for (const shell_cmd_t *c = shell_cmds; c->name != NULL; c++) {
-        if (c->help != NULL)
+        if (c->help != NULL && (!safe || (c->flags & SC_SAFE)))
             usb_send_str(c->help);
     }
     usb_send_str("\r\n");
@@ -8154,6 +8203,12 @@ static void dispatch_command(char *line)
 
     if (best == NULL) {
         usb_debug_printf("Unknown command: '%s'  (type 'help')\r\n", line);
+        return;
+    }
+
+    if (safe_mode_active() && !(best->flags & SC_SAFE)) {
+        usb_debug_printf("'%s' is off in SAFE MODE: only the USB shell is running "
+                         "(type 'help')\r\n", best->name);
         return;
     }
 
@@ -8233,6 +8288,11 @@ static const char shell_banner[] =
 static void shell_send_banner(void)
 {
     usb_print_prev_session(false);
+    /* Safe mode says so first. Only then: each extra write to a port the host
+     * has not opened costs a 1 s stall (above), and `version`/`usbstat` repeat
+     * it for a banner that was lost. */
+    if (safe_mode_active())
+        usb_print_safe_boot();
     usb_send_str(shell_banner);
 }
 
@@ -8491,7 +8551,11 @@ static void vUsbDebugTask(void *pvParameters)
          *
          * udf #0 is the permanently-undefined encoding: guaranteed UNDEFINSTR
          * -> UsageFault, no memory access involved, nothing ambiguous. */
-        if (dbg_shell_loops == 1000u) {
+        /* Not in safe mode: this task is the one safe mode keeps, so the
+         * self-test would otherwise fault safe mode too and `make
+         * guest-faulttest` could never land there (docs/ux-phase-1/
+         * safe-boot.md uses it to provoke the crash loop on the bench). */
+        if (dbg_shell_loops == 1000u && !safe_mode_active()) {
             __asm volatile ("udf #0");
         }
 #endif

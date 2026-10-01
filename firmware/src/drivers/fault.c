@@ -3,6 +3,7 @@
  */
 
 #include "fault.h"
+#include "safe_mode.h"
 #include "at32f403a_407.h"
 /* Deliberately NOT including FreeRTOS headers: nothing in the fault path
  * may call a FreeRTOS API. See the note in fault_capture(). */
@@ -89,8 +90,71 @@ void fault_init(void)
 bool fault_have_previous(void)      { return prev_valid; }
 const char *fault_previous_summary(void) { return prev_summary; }
 
+#if FAULT_RESET_ON_FAULT
+/* The pause between "evidence written" and the reset: long enough that a
+ * crash loop cannot spin the core hot, short next to a boot, so two crashing
+ * boots still reach safe mode quickly.
+ *
+ * Clock: DWT->CYCCNT counts core cycles; 180 M cycles is 0.75 s at the
+ * 240 MHz system_clock_config() sets. A fault before that call (only the end
+ * of fault_init() and the clock switch itself run first) still has the 8 MHz
+ * HICK, and the same count is then ~22 s: bounded, just slow.
+ *
+ * CYCCNT is used only when fault_init() left it running (DEMCR.TRCENA and
+ * DWT_CTRL.CYCCNTENA both set). A debugger can stop or disable it at any
+ * time, so it is only an EARLY EXIT: the loop's own iteration count is the
+ * bound. Each iteration is a NOP, a decrement and a branch, plus a PPB read
+ * when CYCCNT is in use: at least 3 cycles, so 60 M iterations is at least
+ * 180 M cycles and the CYCCNT exit always comes first when it is counting.
+ * Without CYCCNT the same 60 M iterations are the whole wait, ~0.75-1.5 s at
+ * 240 MHz depending on flash wait states — not calibrated on hardware. */
+#define FAULT_RESET_WAIT_CYCLES 180000000u
+#define FAULT_RESET_WAIT_ITERS   60000000u
+
+static void fault_reset_wait(void)
+{
+    const bool cyccnt = (CoreDebug->DEMCR & CoreDebug_DEMCR_TRCENA_Msk) != 0u &&
+                        (DWT->CTRL & DWT_CTRL_CYCCNTENA_Msk) != 0u;
+    const uint32_t start = cyccnt ? DWT->CYCCNT : 0u;
+
+    for (uint32_t n = FAULT_RESET_WAIT_ITERS; n != 0u; n--) {
+        if (cyccnt && (uint32_t)(DWT->CYCCNT - start) >= FAULT_RESET_WAIT_CYCLES) {
+            break;
+        }
+        __NOP();
+    }
+}
+#endif
+
+void fault_stop_or_reset(void)
+{
+#if FAULT_RESET_ON_FAULT
+    /* Count FIRST: if the rail drops during the wait (battery, PC9 already
+     * low), the streak is in SRAM — or SRAM is gone, which a power cycle is
+     * meant to do anyway. A plain memory write; see safe_mode_note_crash(). */
+    safe_mode_note_crash();
+    __DSB();
+
+    fault_reset_wait();
+
+    /* SYSRESETREQ, as CMSIS NVIC_SystemReset() does it: VECTKEY must
+     * accompany every AIRCR write, PRIGROUP is preserved, and the DSBs make
+     * sure every store above (g_fault, the streak) has completed before the
+     * reset is requested and that nothing after it executes first. The reset
+     * runs the factory IAP, which leaves .noinit alone (EXP-65: the
+     * installer's identical SYSRESETREQ preserved g_usb_ev). */
+    __DSB();
+    SCB->AIRCR = (uint32_t)((0x5FAu << SCB_AIRCR_VECTKEY_Pos) |
+                            (SCB->AIRCR & SCB_AIRCR_PRIGROUP_Msk) |
+                            SCB_AIRCR_SYSRESETREQ_Msk);
+    __DSB();
+#endif
+    for (;;) { }
+}
+
 /*
- * Record and stop. Deliberately minimal and allocation-free: the record is
+ * Record, then stop or reset (FAULT_RESET_ON_FAULT, fault.h). Deliberately
+ * minimal and allocation-free: the record is
  * written FIRST, so if anything later in this function faults again (which is
  * how the core ends up in LOCKUP with pc=0xFFFFFFFE) the evidence is already
  * safe in .noinit.
@@ -146,10 +210,12 @@ static void fault_capture(uint32_t *frame, uint32_t exc_return, uint32_t kind)
     g_fault.magic = FAULT_MAGIC;
     __DMB();
 
-    /* Stop here rather than resetting: the frozen state is what we have been
-     * reading over SWD, and the record is in .noinit either way. If the IWDG is
-     * running it will reset us and the record still survives. */
-    for (;;) { }
+    /* The record is complete. Non-guest builds (FAULT_RESET_ON_FAULT=0) stop
+     * here: the frozen state is what we have been reading over SWD, the record
+     * is in .noinit either way, and their IWDG resets the core. Guest builds
+     * arm no IWDG, so stopping meant a unit nobody could reach over USB again
+     * until a human intervened; they count the crash and reset instead. */
+    fault_stop_or_reset();
 }
 
 /*

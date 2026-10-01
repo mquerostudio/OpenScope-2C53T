@@ -44,6 +44,7 @@ extern void system_clock_config(void);
 #include "usb_debug.h"
 #include "rtt.h"
 #include "fault.h"
+#include "safe_mode.h"
 #include "redraw_gate.h"
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -765,6 +766,7 @@ static void vOneSecondTimerCallback(TimerHandle_t xTimer)
 {
     (void)xTimer;
     uptime_seconds++;
+    safe_mode_healthy_tick(uptime_seconds);   /* 20 s up ends a crash streak */
     battery_update();
     uint8_t cmd = DCMD_DRAW_STATUS_BAR;
     /* Zero timeout is intentional: timer service task is highest priority,
@@ -843,6 +845,13 @@ int main(void)
     system_clock_config();
 
     wdt_counter_reload();
+
+    /* Crash-loop breaker (guest builds; docs/ux-phase-1/safe-boot.md): if the
+     * last two boots each crashed within 20 s, run the USB-shell-only safe
+     * mode instead of the application. Does not return in that case. Placed
+     * here because the USB shell needs the clock tree above and nothing that
+     * follows. */
+    safe_mode_boot_gate();
 
     /* Enable peripheral clocks */
     crm_periph_clock_enable(CRM_GPIOA_PERIPH_CLOCK, TRUE);
@@ -1143,16 +1152,17 @@ void vApplicationStackOverflowHook(TaskHandle_t xTask, char *pcTaskName)
     (void)xTask;
     taskDISABLE_INTERRUPTS();
     fault_display("STACK OVERFLOW", pcTaskName);
-    /* Watchdog will reset us */
-    for (;;) {}
+    /* Halt for the IWDG (non-guest) or count the crash and reset (guest,
+     * which arms no IWDG): fault.h FAULT_RESET_ON_FAULT. */
+    fault_stop_or_reset();
 }
 
 void vApplicationMallocFailedHook(void)
 {
     taskDISABLE_INTERRUPTS();
     fault_display("HEAP EXHAUSTED", "pvPortMalloc returned NULL");
-    /* Watchdog will reset us */
-    for (;;) {}
+    /* As above: halt for the IWDG, or count and reset (FAULT_RESET_ON_FAULT). */
+    fault_stop_or_reset();
 }
 
 /* ═══════════════════════════════════════════════════════════════════
