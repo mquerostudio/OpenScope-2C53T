@@ -68,6 +68,7 @@ SHELL_LEVELS = ("readonly", "bench", "unsafe")
 BENCH_SHELL = (
     # scope settings, through the same entry points the UI uses
     "fpga scope timebase", "fpga scope range", "fpga scope center", "fpga scope vdiv",
+    "fpga scope coupling",   # AC/DC relay PD12/PD13 (same class as the range relays)
     "fpga scope trigmode", "fpga scope level", "fpga scope edge", "fpga scope hpos",
     "fpga scope softtrig", "fpga scope graticule", "trig", "trig2", "mode",
     # acquisition knobs of the seam/poll experiments (EXP-29..54)
