@@ -152,6 +152,7 @@ const char *screenshot_status_text(screenshot_status_t st)
     case SCREENSHOT_BUSY:             return "Busy";
     case SCREENSHOT_WRITE_FAILED:     return "Write failed";
     case SCREENSHOT_NOT_FOUND:        return "Not found";
+    case SCREENSHOT_PENDING:          return "Interrupted save pending";
     }
     return "Write failed";
 }
@@ -182,6 +183,7 @@ static screenshot_status_t from_fat(fat12_status_t st)
     case FAT12_ERR_NO_SPACE:     return SCREENSHOT_NO_SPACE;
     case FAT12_ERR_NOT_WRITABLE: return SCREENSHOT_FAT_NOT_WRITABLE;
     case FAT12_ERR_NOT_FOUND:    return SCREENSHOT_NOT_FOUND;
+    case FAT12_ERR_PENDING:      return SCREENSHOT_PENDING;
     case FAT12_ERR_IO:
     case FAT12_ERR_EXISTS:
     case FAT12_ERR_BAD_ARG:      break;
@@ -202,6 +204,16 @@ void screenshot_store_cfg(fat12_cfg_t *cfg)
     cfg->win_lo   = sc->start;
     cfg->win_hi   = cfg->journal;
     cfg->yield    = NULL;
+    cfg->no_recover = false;
+}
+
+bool screenshot_store_owns(uint32_t addr, uint32_t len)
+{
+    const flash_region_t *sc = &flash_region_table[FLASH_REGION_SCRATCH];
+    uint32_t end = addr + len;
+    if (len == 0u) return false;
+    if (end < addr) return true;          /* wraps the address space: refuse */
+    return addr < sc->start + sc->length && sc->start < end;
 }
 
 typedef struct {
@@ -315,7 +327,9 @@ screenshot_status_t screenshot_store_list(const fat12_cfg_t *cfg, screenshot_lis
                                           void *ctx, uint32_t *free_files)
 {
     fat12_vol_t v;
-    fat12_status_t st = fat12_mount(&v, cfg);
+    fat12_cfg_t ro = *cfg;
+    ro.no_recover = true;          /* a listing never writes */
+    fat12_status_t st = fat12_mount(&v, &ro);
     if (st == FAT12_OK && fn != NULL) {
         list_ctx_t l = { &v, fn, ctx };
         st = fat12_scan_root(&v, list_cb, &l);
@@ -327,6 +341,50 @@ screenshot_status_t screenshot_store_list(const fat12_cfg_t *cfg, screenshot_lis
         *free_files = clusters / per;
     }
     return st == FAT12_OK ? SCREENSHOT_SAVED : from_fat(st);
+}
+
+screenshot_status_t screenshot_store_recover(const fat12_cfg_t *cfg)
+{
+    fat12_journal_info_t ji;
+    fat12_status_t st = fat12_journal_read(cfg, &ji);
+    if (st == FAT12_OK && ji.state != FAT12_JNL_BLANK) {
+        fat12_vol_t v;
+        fat12_cfg_t rw = *cfg;
+        rw.no_recover = false;
+        st = fat12_mount(&v, &rw);
+    }
+    return st == FAT12_OK ? SCREENSHOT_SAVED : from_fat(st);
+}
+
+/* ── state byte ── */
+
+bool screenshot_gate_request(volatile uint8_t *g)
+{
+    if (*g & (SCREENSHOT_GATE_BUSY | SCREENSHOT_GATE_QUEUED)) return false;
+    *g = (uint8_t)(*g | SCREENSHOT_GATE_QUEUED);
+    return true;
+}
+
+void screenshot_gate_cancel(volatile uint8_t *g)
+{
+    *g = (uint8_t)(*g & ~SCREENSHOT_GATE_QUEUED);
+}
+
+bool screenshot_gate_begin(volatile uint8_t *g, volatile uint8_t *modal, bool freeze, bool consume)
+{
+    if (*g & SCREENSHOT_GATE_BUSY) return false;
+    if (freeze && *modal != 0u) return false;      /* someone else is painting */
+    uint8_t v = (uint8_t)(*g | SCREENSHOT_GATE_BUSY);
+    if (consume) v = (uint8_t)(v & ~SCREENSHOT_GATE_QUEUED);
+    *g = v;
+    if (freeze) *modal = (uint8_t)(*modal + 1u);
+    return true;
+}
+
+void screenshot_gate_end(volatile uint8_t *g, volatile uint8_t *modal, bool freeze)
+{
+    *g = (uint8_t)(*g & ~SCREENSHOT_GATE_BUSY);
+    if (freeze && *modal != 0u) *modal = (uint8_t)(*modal - 1u);
 }
 
 screenshot_status_t screenshot_store_delete(const fat12_cfg_t *cfg, const char *name)
@@ -358,22 +416,43 @@ _Static_assert(LCD_WIDTH == SCREENSHOT_W && LCD_HEIGHT == SCREENSHOT_H,
 _Static_assert(LCD_SHADOW_STRIDE == SCREENSHOT_ROW_BYTES && LCD_SHADOW_HEIGHT == SCREENSHOT_H,
                "BMP rows are streamed straight from lcd_shadow");
 
-static volatile bool s_busy;   /* the only static this feature adds */
+static volatile uint8_t s_state;   /* SCREENSHOT_GATE_*: the only static this feature adds */
 
-static bool take_busy(void)
+static bool begin(bool freeze, bool consume)
 {
     bool ok;
     taskENTER_CRITICAL();
-    ok = !s_busy;
-    if (ok) s_busy = true;
+    ok = screenshot_gate_begin(&s_state, &ui_modal_active, freeze, consume);
     taskEXIT_CRITICAL();
     return ok;
 }
 
+static void end(bool freeze)
+{
+    taskENTER_CRITICAL();
+    screenshot_gate_end(&s_state, &ui_modal_active, freeze);
+    taskEXIT_CRITICAL();
+}
+
+bool screenshot_request(void)
+{
+    bool ok;
+    taskENTER_CRITICAL();
+    ok = screenshot_gate_request(&s_state);
+    taskEXIT_CRITICAL();
+    return ok;
+}
+
+void screenshot_request_cancel(void)
+{
+    taskENTER_CRITICAL();
+    screenshot_gate_cancel(&s_state);
+    taskEXIT_CRITICAL();
+}
+
 /* Between sector-sized steps: keep the calling task's watchdog slot fresh and
- * let lower-priority tasks (the display task's own check-in) run. A save is
- * ~16 erases; at the W25Q's 400 ms worst case per erase it would otherwise
- * outlast HEALTH_DEADLINE_MS on the input task. */
+ * let lower-priority tasks run. A save is ~17 erases; at the W25Q's 400 ms
+ * worst case per erase it would otherwise outlast HEALTH_DEADLINE_MS. */
 static void save_yield(void)
 {
     health_checkin_current();
@@ -390,55 +469,120 @@ static bool storage_ready(fat12_cfg_t *cfg)
     return true;
 }
 
-screenshot_status_t screenshot_save(screenshot_result_t *out)
+static screenshot_status_t save(screenshot_result_t *out, bool consume)
 {
     fat12_cfg_t cfg;
     memset(out, 0, sizeof *out);
-    if (!take_busy()) {
+    /* Freeze: holding a modal reference makes the display task draw nothing,
+     * so the shadow cannot change under the writer (which streams it by
+     * pointer and verifies every byte against it). Refused while another
+     * modal owner paints — the POWER overlay draws from the input task. */
+    if (!begin(true, consume)) {
+        if (consume) screenshot_request_cancel();
         out->status = SCREENSHOT_BUSY;
         return out->status;
     }
     if (!storage_ready(&cfg)) {
         out->status = SCREENSHOT_FAT_NOT_WRITABLE;
-        s_busy = false;
-        return out->status;
+    } else {
+        /* A frame already in flight (shell caller) finishes first — the same
+         * 120 ms the POWER overlay uses. */
+        vTaskDelay(pdMS_TO_TICKS(120));
+        (void)screenshot_store_write(&cfg, lcd_shadow_bits(), lcd_shadow_palette565(), out);
     }
-
-    /* Freeze: with ui_modal_active set the display task draws nothing, so the
-     * shadow cannot change under the writer (which streams it by pointer and
-     * verifies every byte against it). The pause lets a frame already in
-     * flight finish first — the same 120 ms the POWER overlay uses. */
-    bool was_modal = ui_modal_active;
-    ui_modal_active = true;
-    vTaskDelay(pdMS_TO_TICKS(120));
-
-    (void)screenshot_store_write(&cfg, lcd_shadow_bits(), lcd_shadow_palette565(), out);
-
-    ui_modal_active = was_modal;
-    s_busy = false;
+    end(true);
     return out->status;
+}
+
+screenshot_status_t screenshot_save(screenshot_result_t *out)
+{
+    return save(out, false);
+}
+
+screenshot_status_t screenshot_save_request(screenshot_result_t *out)
+{
+    return save(out, true);
 }
 
 screenshot_status_t screenshot_list(screenshot_list_fn fn, void *ctx, uint32_t *free_files)
 {
     fat12_cfg_t cfg;
-    if (!take_busy()) return SCREENSHOT_BUSY;
+    if (!begin(false, false)) return SCREENSHOT_BUSY;
     screenshot_status_t st = storage_ready(&cfg)
         ? screenshot_store_list(&cfg, fn, ctx, free_files)
         : SCREENSHOT_FAT_NOT_WRITABLE;
-    s_busy = false;
+    end(false);
     return st;
 }
 
 screenshot_status_t screenshot_delete(const char *name)
 {
     fat12_cfg_t cfg;
-    if (!take_busy()) return SCREENSHOT_BUSY;
+    if (!begin(false, false)) return SCREENSHOT_BUSY;
     screenshot_status_t st = storage_ready(&cfg)
         ? screenshot_store_delete(&cfg, name)
         : SCREENSHOT_FAT_NOT_WRITABLE;
-    s_busy = false;
+    end(false);
     return st;
+}
+
+screenshot_status_t screenshot_journal_info(fat12_journal_info_t *out)
+{
+    fat12_cfg_t cfg;
+    if (!begin(false, false)) return SCREENSHOT_BUSY;
+    screenshot_status_t st = SCREENSHOT_FAT_NOT_WRITABLE;
+    if (storage_ready(&cfg)) {
+        fat12_status_t fs = fat12_journal_read(&cfg, out);
+        st = (fs == FAT12_OK) ? SCREENSHOT_SAVED : from_fat(fs);
+    }
+    end(false);
+    return st;
+}
+
+screenshot_status_t screenshot_journal_discard(void)
+{
+    fat12_cfg_t cfg;
+    if (!begin(false, false)) return SCREENSHOT_BUSY;
+    screenshot_status_t st = SCREENSHOT_FAT_NOT_WRITABLE;
+    if (storage_ready(&cfg)) {
+        fat12_status_t fs = fat12_journal_discard(&cfg);
+        st = (fs == FAT12_OK) ? SCREENSHOT_SAVED : from_fat(fs);
+    }
+    end(false);
+    return st;
+}
+
+void screenshot_boot_recover(void)
+{
+    fat12_cfg_t cfg;
+    /* Wait, do not skip: a shell `screen ls` that got there first is
+     * read-only and would leave a cut transaction where it is. */
+    if (!screenshot_store_lock(SCREENSHOT_LOCK_TIMEOUT_MS)) return;
+    if (storage_ready(&cfg)) {
+        (void)screenshot_store_recover(&cfg);
+    }
+    screenshot_store_unlock();
+}
+
+bool screenshot_store_lock(uint32_t timeout_ms)
+{
+    TickType_t t0 = xTaskGetTickCount();
+    for (;;) {
+        bool ok;
+        taskENTER_CRITICAL();
+        ok = (s_state & SCREENSHOT_GATE_BUSY) == 0u;
+        if (ok) s_state = (uint8_t)(s_state | SCREENSHOT_GATE_BUSY);
+        taskEXIT_CRITICAL();
+        if (ok) return true;
+        if ((xTaskGetTickCount() - t0) >= pdMS_TO_TICKS(timeout_ms)) return false;
+        health_checkin_current();
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+
+void screenshot_store_unlock(void)
+{
+    end(false);
 }
 
 #endif /* SCREENSHOT_STORE_HOST_TEST */

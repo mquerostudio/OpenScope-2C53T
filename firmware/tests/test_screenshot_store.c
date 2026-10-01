@@ -17,6 +17,14 @@
  * operation is torn — half a sector erased, or half a page programmed — and
  * every later backend call fails, until reboot() rebinds the layer as a cold
  * boot would. Negative results are asserted as ZERO erases and ZERO programs.
+ * A one-shot hook runs right after the program that covers a given address
+ * ("something else disturbed the chip at this moment"), and reads are counted
+ * so boot recovery can be held to reading only the journal header.
+ *
+ * Recovery after a cut goes through screenshot_store_recover(), the function
+ * the display task runs at boot. "Stock" writes between the cut and that boot
+ * (a root file, with or without a cluster in FAT sector 0) check that a
+ * replay never overwrites somebody else's write (fat12.h, rule 5).
  *
  * The volume is a synthetic copy of what unit #3's dump holds in "2:" (boot
  * sector, 2 FATs x 2 sectors, 512-entry root with stock's four directories and
@@ -89,9 +97,14 @@ static void run(const char *name, void (*fn)(void))
 static struct {
     uint8_t *mem;
     uint32_t erases, programs;
+    uint32_t read_bytes;
     long     ops;        /* erases + programs since the last counter reset */
     long     cut_at;     /* -1 = never */
     bool     dead;
+    /* One-shot hook: runs right after the first successful program that
+     * covers hook_addr — "something else touched the chip at this moment". */
+    uint32_t hook_addr;
+    void   (*hook)(void);
 } m;
 
 static int m_read(void *ctx, uint32_t a, void *buf, uint32_t len)
@@ -100,6 +113,7 @@ static int m_read(void *ctx, uint32_t a, void *buf, uint32_t len)
     if (m.dead) return -1;
     if (a >= CHIP || len > CHIP - a) { printf("MODEL VIOLATION: read 0x%X+%u\n", a, len); exit(3); }
     memcpy(buf, m.mem + a, len);
+    m.read_bytes += len;
     return 0;
 }
 
@@ -139,6 +153,11 @@ static int m_program(void *ctx, uint32_t a, const void *data, uint32_t len)
     m.ops++;
     if (m.dead) return -1;
     m.programs++;
+    if (m.hook && m.hook_addr >= a && m.hook_addr < a + len) {
+        void (*fn)(void) = m.hook;
+        m.hook = NULL;
+        fn();
+    }
     return 0;
 }
 
@@ -146,7 +165,10 @@ static const flash_region_backend_t backend = {
     .read = m_read, .erase_sector = m_erase, .program = m_program, .ctx = NULL,
 };
 
-static void counters_reset(void) { m.erases = m.programs = 0; m.ops = 0; m.cut_at = -1; m.dead = false; }
+static void counters_reset(void)
+{
+    m.erases = m.programs = m.read_bytes = 0; m.ops = 0; m.cut_at = -1; m.dead = false; m.hook = NULL;
+}
 
 /* Cold boot: flash survives, RAM state does not. */
 static void reboot(void)
@@ -625,32 +647,144 @@ static void test_window_spanning_two_fat_sectors_is_refused(void)
     CHECK(m.erases == 0 && m.programs == 0, "refusal wrote");
 }
 
+/* CRC-32 (IEEE, reflected) — the journal's, written out independently. */
+static uint32_t crc32_of(const uint8_t *d, uint32_t n)
+{
+    uint32_t crc = 0xFFFFFFFFu;
+    for (uint32_t i = 0; i < n; i++) {
+        crc ^= d[i];
+        for (int b = 0; b < 8; b++) crc = (crc >> 1) ^ (0xEDB88320u & (uint32_t)-(int32_t)(crc & 1u));
+    }
+    return ~crc;
+}
+
+#define JNL_MAGIC_W  0x4C4E4A46u
+#define MARK(i)      (JOURNAL + 64u + 4u * (i))     /* begin FAT2/FAT1/dir, done */
+
+/* Program a version-2 header (11 words, CRC over the first 10) at JOURNAL. */
+static void forge_header(const uint32_t w[10])
+{
+    uint8_t h[44];
+    for (int i = 0; i < 10; i++) le32(h + 4 * i, w[i]);
+    le32(h + 40, crc32_of(h, 40));
+    memcpy(m.mem + JOURNAL, h, 44);
+}
+
+/* CRC-32 over the concatenation of whole sectors at the given addresses. */
+static uint32_t crc32_sectors(const uint32_t *addr, int n)
+{
+    uint32_t crc = 0xFFFFFFFFu;
+    for (int k = 0; k < n; k++) {
+        const uint8_t *d = m.mem + addr[k];
+        for (uint32_t i = 0; i < SEC; i++) {
+            crc ^= d[i];
+            for (int b = 0; b < 8; b++) crc = (crc >> 1) ^ (0xEDB88320u & (uint32_t)-(int32_t)(crc & 1u));
+        }
+    }
+    return ~crc;
+}
+
 static void test_forged_journal_is_not_replayed(void)
 {
     /* A header that is valid in every other respect — magic, version, its
-     * own CRC and the CRCs of both (blank) payload sectors — but names a
-     * sector outside the volume's writable metadata (stock's FAT sector 0)
-     * must not be applied, and the evidence must stay where it is. */
+     * own CRC, the CRCs of both (blank) payload sectors, old-image CRCs that
+     * match what the named sectors hold, and the CRC of the metadata around
+     * them — but names sectors outside the volume's writable metadata
+     * (stock's FAT sector 0 of both copies) must not be applied, and the
+     * evidence must stay where it is. Only the target check stands between
+     * this header and two erased FAT sector 0s. */
     fresh(false);
-    uint32_t blank = 0xFFFFFFFFu;
-    for (uint32_t i = 0; i < SEC; i++) {
-        blank ^= 0xFFu;
-        for (int b = 0; b < 8; b++) blank = (blank >> 1) ^ (0xEDB88320u & (uint32_t)-(int32_t)(blank & 1u));
-    }
-    blank = ~blank;
-    uint8_t h[32];
-    uint32_t w[7] = { 0x4C4E4A46u, 1u, FAT1, FAT2, ROOT, blank, blank };
-    for (int i = 0; i < 7; i++) le32(h + 4 * i, w[i]);
-    uint32_t crc = 0xFFFFFFFFu;
-    for (int i = 0; i < 28; i++) {
-        crc ^= h[i];
-        for (int b = 0; b < 8; b++) crc = (crc >> 1) ^ (0xEDB88320u & (uint32_t)-(int32_t)(crc & 1u));
-    }
-    le32(h + 28, ~crc);
-    memcpy(m.mem + JOURNAL, h, 32);
+    uint8_t ff[SEC];
+    memset(ff, 0xFF, sizeof ff);
+    uint32_t blank = crc32_of(ff, SEC);
+    const uint32_t fat_old[1] = { FAT1 }, dir_old[1] = { ROOT };
+    /* what fat12.c would cover for dir target ROOT: every metadata sector
+     * but FAT1 sector 1, FAT2 sector 1 and ROOT, in address order */
+    const uint32_t others[5] = { FAT1, FAT2, ROOT + SEC, ROOT + 2 * SEC, ROOT + 3 * SEC };
+    uint32_t w[10] = { JNL_MAGIC_W, 2u, FAT1, FAT2, ROOT, blank, blank,
+                       crc32_sectors(fat_old, 1), crc32_sectors(dir_old, 1),
+                       crc32_sectors(others, 5) };
+    forge_header(w);
+    uint8_t keep[44];
+    memcpy(keep, m.mem + JOURNAL, 44);
     reboot();
     expect_refusal(SCREENSHOT_FAT_NOT_WRITABLE, "forged journal header");
-    CHECK(memcmp(m.mem + JOURNAL, h, 32) == 0, "forged header was erased");
+    CHECK(memcmp(m.mem + JOURNAL, keep, 44) == 0, "forged header was erased");
+
+    /* A version-1 header (pre-release layout) is not a commitment: a mount
+     * discards it and the save goes ahead. */
+    fresh(false);
+    uint8_t v1[32];
+    uint32_t w1[7] = { JNL_MAGIC_W, 1u, FAT1 + SEC, FAT2 + SEC, ROOT, blank, blank };
+    for (int i = 0; i < 7; i++) le32(v1 + 4 * i, w1[i]);
+    le32(v1 + 28, crc32_of(v1, 28));
+    memcpy(m.mem + JOURNAL, v1, 32);
+    reboot();
+    uint8_t shadow[38400];
+    make_shadow(shadow, 6);
+    screenshot_result_t r;
+    CHECK(save(shadow, &r) == SCREENSHOT_SAVED, "v1 header blocked the save (%d)", r.status);
+    CHECK(file_matches("SCRN0001BMP", shadow), "save after discarding v1");
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+ * 4b. A staged payload that changes after the commit (finding: apply_one
+ *     erased the target before checking the payload)
+ * ═══════════════════════════════════════════════════════════════════ */
+
+/* Clear the lowest set bit of the first non-zero byte of the staged dir
+ * image — what a stray read-modify-write of the scratch sector, or a bit
+ * error, would do. */
+static void disturb_dir_payload(void)
+{
+    uint8_t *p = m.mem + JOURNAL + 2u * SEC;
+    for (uint32_t i = 0; i < SEC; i++) {
+        if (p[i]) { p[i] &= (uint8_t)(p[i] - 1u); return; }
+    }
+}
+
+static void test_payload_disturbed_after_commit(void)
+{
+    uint8_t s1[38400], s2[38400];
+    make_shadow(s1, 61); make_shadow(s2, 62);
+    screenshot_result_t r;
+
+    /* (a) right after the header is programmed: nothing may be applied */
+    fresh(false);
+    CHECK(save(s1, &r) == SCREENSHOT_SAVED, "setup");
+    uint8_t *snap = snapshot();
+    m.hook_addr = JOURNAL;
+    m.hook = disturb_dir_payload;
+    CHECK(save(s2, &r) != SCREENSHOT_SAVED, "(a) save reported success");
+    CHECK(memcmp(m.mem + FAT1, snap + FAT1, DATA - FAT1) == 0,
+          "(a) metadata changed although a payload no longer matched its CRC");
+    CHECK(g32(m.mem + JOURNAL) == JNL_MAGIC_W, "(a) the evidence (header) was erased");
+    /* every later mount refuses and writes nothing... */
+    reboot();
+    uint8_t *snap2 = snapshot();
+    fat12_cfg_t c = cfg();
+    fat12_vol_t v;
+    CHECK(fat12_mount(&v, &c) == FAT12_ERR_NOT_WRITABLE, "(a) mount accepted a bad payload");
+    CHECK(m.erases == 0 && m.programs == 0 && memcmp(snap2, m.mem, CHIP) == 0, "(a) refusal wrote");
+    /* ...until the maintainer discards the journal; the volume is intact */
+    CHECK(fat12_journal_discard(&c) == FAT12_OK, "(a) discard");
+    CHECK(fat12_mount(&v, &c) == FAT12_OK, "(a) mount after discard");
+    CHECK(save(s2, &r) == SCREENSHOT_SAVED && file_matches("SCRN0002BMP", s2), "(a) save after discard");
+    CHECK(file_matches("SCRN0001BMP", s1), "(a) existing file damaged");
+    free(snap); free(snap2);
+
+    /* (b) after both FATs are applied, before the directory: the root sector
+     *     (stock's entries) must not be erased */
+    fresh(false);
+    CHECK(save(s1, &r) == SCREENSHOT_SAVED, "setup b");
+    snap = snapshot();
+    m.hook_addr = MARK(2);                 /* begin-dir mark */
+    m.hook = disturb_dir_payload;
+    CHECK(save(s2, &r) != SCREENSHOT_SAVED, "(b) save reported success");
+    CHECK(m.hook == NULL, "(b) hook never ran: begin-dir mark not programmed");
+    CHECK(memcmp(m.mem + ROOT, snap + ROOT, SEC) == 0,
+          "(b) root sector 0 rewritten from a payload that no longer matched its CRC");
+    free(snap);
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -690,7 +824,12 @@ static void test_power_cut_at_every_step(void)
         reboot();                                  /* power back on */
         fat12_cfg_t c = cfg();
         fat12_vol_t v;
-        fat12_status_t ms = fat12_mount(&v, &c);   /* recovery runs here */
+        /* recovery runs at boot (screenshot_boot_recover -> this) */
+        screenshot_status_t rs = screenshot_store_recover(&c);
+        if (rs != SCREENSHOT_SAVED) { CHECK(false, "cut at op %ld: boot recovery -> %d", k, rs); break; }
+        if (g32(m.mem + JOURNAL) != 0xFFFFFFFFu) { CHECK(false, "cut at %ld: boot left the journal", k); break; }
+        c.no_recover = true;                       /* nothing may be left for a mount */
+        fat12_status_t ms = fat12_mount(&v, &c);
         if (ms != FAT12_OK) { CHECK(false, "cut at op %ld: mount -> %s", k, fat12_strerror(ms)); break; }
 
         bool has2 = ref_find("SCRN0002BMP") != NULL;
@@ -774,6 +913,293 @@ static void test_power_cut_during_delete(void)
     printf("      %ld cut points: file kept %d, file deleted %d\n", total, kept, gone);
     CHECK(kept > 0 && gone > 0, "both sides of the commit point must be exercised");
     free(before);
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+ * 5b. A replay never overwrites somebody else's write (fat12.h, rule 5)
+ * ═══════════════════════════════════════════════════════════════════ */
+
+/* What stock (or a PC through stock's USB drive) does to the volume: a new
+ * root file in the first free slot of the root — FatFS takes the first entry
+ * whose first byte is 0x00 or 0xE5, so a torn (0xFF) sector 0 pushes it into
+ * sector 1. `alloc` also gives it cluster 9 in both FATs — sector 0, where
+ * stock allocates — otherwise it is a zero-length file (directory only).
+ * Returns the slot, or -1. */
+static int foreign_root_file(const char *name11, bool alloc)
+{
+    for (uint32_t slot = 0; slot < 512; slot++) {
+        uint8_t b0 = m.mem[ROOT + slot * 32u];
+        if (b0 == 0x00 || b0 == 0xE5) {
+            dirent_at(slot, name11, 0x20, alloc ? 9 : 0, alloc ? 100 : 0);
+            if (alloc) {
+                fat_set_both(9, 0xFFF);
+                memset(m.mem + CLUSTER_ADDR(9), 0x42, 100);
+            }
+            return (int)slot;
+        }
+    }
+    return -1;
+}
+
+static bool foreign_intact(const char *name11, bool alloc)
+{
+    const uint8_t *e = ref_find(name11);
+    if (e == NULL) return false;
+    return !alloc || (ref_fat(FAT1, 9) == 0xFFF && g16(e + 26) == 9);
+}
+
+static void test_stale_header_after_completion_is_not_replayed(void)
+{
+    /* The review's repro (stale.c): a save whose three targets were applied
+     * and verified, cut during the retire erase so the committed header
+     * survives; stock then adds a root file; OpenScope boots. Replaying the
+     * old payload would erase stock's entry. The foreign file here touches
+     * root sector 0 only (zero-length), so neither the other-metadata CRC
+     * nor the old/new classification can see it: the DONE mark has to. */
+    uint8_t s1[38400], s2[38400];
+    make_shadow(s1, 71); make_shadow(s2, 72);
+    screenshot_result_t r;
+    fresh(false);
+    CHECK(save(s1, &r) == SCREENSHOT_SAVED, "setup");
+    uint8_t *before = snapshot();
+    counters_reset();
+    CHECK(save(s2, &r) == SCREENSHOT_SAVED, "dry run");
+    long total = m.ops;
+    int found = 0;
+    for (long k = total - 1; k >= total - 2 && !found; k--) {
+        restore(before);
+        reboot();
+        m.cut_at = k;
+        (void)save(s2, &r);
+        if (g32(m.mem + JOURNAL) == JNL_MAGIC_W && ref_find("SCRN0002BMP")) found = 1;
+    }
+    CHECK(found, "could not leave a committed, fully applied header behind");
+    CHECK(g32(m.mem + MARK(3)) != 0xFFFFFFFFu, "the surviving header has no DONE mark");
+    int slot = foreign_root_file("EMPTY   TXT", false);
+    CHECK(slot >= 0, "no free slot for the foreign file");
+    reboot();
+    fat12_cfg_t c = cfg();
+    CHECK(screenshot_store_recover(&c) == SCREENSHOT_SAVED, "boot recovery refused a DONE header");
+    CHECK(foreign_intact("EMPTY   TXT", false), "stale replay erased stock's root entry (slot %d)", slot);
+    CHECK(file_matches("SCRN0002BMP", s2) && file_matches("SCRN0001BMP", s1), "files damaged");
+    CHECK(g32(m.mem + JOURNAL) == 0xFFFFFFFFu, "header not retired");
+    free(before);
+}
+
+/* Cut a save at every operation, let "stock" write the volume, then boot
+ * OpenScope. The foreign write must survive whenever it can: always when it
+ * allocates in FAT sector 0 (other-metadata CRC), and whenever the root
+ * sector was not the target being rewritten at the cut when it touches
+ * root sector 0 only (old/new classification). In the one case nothing can
+ * tell apart — stock wrote into the very sector the cut left torn — it is
+ * counted, not asserted. A refusal must write nothing. */
+static void foreign_sweep(bool alloc, const char *label)
+{
+    uint8_t s1[38400], s2[38400];
+    make_shadow(s1, 81); make_shadow(s2, 82);
+    screenshot_result_t r;
+    fresh(false);
+    CHECK(save(s1, &r) == SCREENSHOT_SAVED, "%s: setup", label);
+    uint8_t *before = snapshot();
+    counters_reset();
+    CHECK(save(s2, &r) == SCREENSHOT_SAVED, "%s: dry run", label);
+    long total = m.ops;
+
+    int survived = 0, refused = 0, torn_target = 0;
+    for (long k = 0; k < total; k++) {
+        restore(before);
+        reboot();
+        m.cut_at = k;
+        (void)save(s2, &r);
+        bool committed = g32(m.mem + JOURNAL) == JNL_MAGIC_W;
+        bool dir_in_flight = committed && g32(m.mem + MARK(2)) != 0xFFFFFFFFu &&
+                             g32(m.mem + MARK(3)) == 0xFFFFFFFFu;
+        int fslot = foreign_root_file("FOREIGN TXT", alloc);
+        if (fslot < 0) { CHECK(false, "%s: no slot", label); break; }
+        uint32_t fent = ROOT + (uint32_t)fslot * 32u;
+
+        reboot();
+        fat12_cfg_t c = cfg();
+        screenshot_status_t rs = screenshot_store_recover(&c);
+        if (rs != SCREENSHOT_SAVED) {
+            refused++;
+            /* every change goes through m_erase/m_program: none = untouched */
+            if (m.erases != 0 || m.programs != 0) {
+                CHECK(false, "%s: cut at %ld: refusal wrote (%u erases, %u programs)",
+                      label, k, m.erases, m.programs);
+                break;
+            }
+        }
+        if (foreign_intact("FOREIGN TXT", alloc)) {
+            survived++;
+        } else if (!alloc && dir_in_flight) {
+            torn_target++;
+        } else {
+            CHECK(false, "%s: cut at %ld/%ld: recovery overwrote the foreign file "
+                  "(committed %d, dir in flight %d)", label, k, total, committed, dir_in_flight);
+            break;
+        }
+        /* Outside the store's sectors, only the foreign write itself may
+         * have changed anything: its directory entry (root sector 1 when a
+         * torn sector 0 pushed it there) and, with `alloc`, FAT entry 9 and
+         * cluster 9. Checked byte by byte against `before`. */
+        bool stray = false;
+        for (uint32_t blk = 0; blk < CHIP && !stray; blk += SEC) {
+            if (memcmp(m.mem + blk, before + blk, SEC) == 0) continue;
+            for (uint32_t a = blk; a < blk + SEC && !stray; a++) {
+                if (m.mem[a] == before[a]) continue;
+                bool ok = (a >= 0x202000u && a < 0x203000u) || (a >= 0x204000u && a < 0x206000u) ||
+                          (a >= SCRATCH && a < SCR_END) || (a >= fent && a < fent + 32u);
+                if (alloc) {
+                    ok = ok || (a >= FAT1 && a < FAT1 + 16u) || (a >= FAT2 && a < FAT2 + 16u) ||
+                         (a >= CLUSTER_ADDR(9) && a < CLUSTER_ADDR(10));
+                }
+                if (!ok) {
+                    CHECK(false, "%s: cut at %ld: byte 0x%06X outside the allowed sectors", label, k, a);
+                    stray = true;
+                }
+            }
+        }
+        if (stray) break;
+    }
+    printf("      %s: %ld cut points: foreign file kept %d (recovery refused %d), "
+           "lost only in the torn-target window %d\n", label, total, survived, refused, torn_target);
+    CHECK(refused > 0, "%s: no cut point exercised a refusal", label);
+    if (alloc) CHECK(torn_target == 0, "%s: an allocating foreign write was lost", label);
+    free(before);
+}
+
+static void test_foreign_alloc_after_cut_is_never_overwritten(void)
+{
+    foreign_sweep(true, "alloc in FAT sector 0");
+}
+
+static void test_foreign_root_write_after_cut(void)
+{
+    foreign_sweep(false, "root sector 0 only");
+}
+
+static void test_boot_recovery_reads_only_the_header(void)
+{
+    fresh(false);
+    uint8_t s[38400];
+    make_shadow(s, 91);
+    screenshot_result_t r;
+    CHECK(save(s, &r) == SCREENSHOT_SAVED, "setup");
+    reboot();
+    fat12_cfg_t c = cfg();
+    CHECK(screenshot_store_recover(&c) == SCREENSHOT_SAVED, "recover on a blank journal");
+    CHECK(m.erases == 0 && m.programs == 0, "recover with nothing pending wrote");
+    CHECK(m.read_bytes <= 128u, "recover with nothing pending read %u bytes", m.read_bytes);
+}
+
+static void test_list_is_read_only(void)
+{
+    /* Leave a committed transaction pending (cut right after the header). */
+    uint8_t s1[38400], s2[38400];
+    make_shadow(s1, 92); make_shadow(s2, 93);
+    screenshot_result_t r;
+    fresh(false);
+    CHECK(save(s1, &r) == SCREENSHOT_SAVED, "setup");
+    /* the first cut point that leaves a whole header and no DONE mark */
+    long k;
+    uint8_t *base = snapshot();
+    for (k = 0; k < 2000; k++) {
+        restore(base); reboot(); m.cut_at = k;
+        (void)save(s2, &r);
+        if (g32(m.mem + JOURNAL) == JNL_MAGIC_W && g32(m.mem + JOURNAL + 40) != 0xFFFFFFFFu &&
+            g32(m.mem + MARK(3)) == 0xFFFFFFFFu) break;
+    }
+    CHECK(k < 2000, "could not leave a pending header");
+    reboot();
+    uint8_t *snap = snapshot();
+    fat12_cfg_t c = cfg();
+    uint32_t room = 0;
+    CHECK(screenshot_store_list(&c, NULL, NULL, &room) == SCREENSHOT_PENDING, "ls did not report pending");
+    CHECK(m.erases == 0 && m.programs == 0 && memcmp(snap, m.mem, CHIP) == 0, "ls wrote");
+    CHECK(screenshot_store_recover(&c) == SCREENSHOT_SAVED, "boot recovery");
+    CHECK(screenshot_store_list(&c, NULL, NULL, &room) == SCREENSHOT_SAVED, "ls after recovery");
+    CHECK(file_matches("SCRN0002BMP", s2), "the pending save was not finished by recovery");
+    free(snap); free(base);
+}
+
+static void test_journal_info(void)
+{
+    fresh(false);
+    fat12_cfg_t c = cfg();
+    fat12_journal_info_t ji;
+    CHECK(fat12_journal_read(&c, &ji) == FAT12_OK && ji.state == FAT12_JNL_BLANK, "blank");
+    memset(m.mem + JOURNAL, 0x00, 8);
+    CHECK(fat12_journal_read(&c, &ji) == FAT12_OK && ji.state == FAT12_JNL_UNCOMMITTED, "garbage");
+    uint32_t w[10] = { JNL_MAGIC_W, 2u, FAT1 + SEC, FAT2 + SEC, ROOT, 1, 2, 3, 4, 5 };
+    memset(m.mem + JOURNAL, 0xFF, SEC);
+    forge_header(w);
+    CHECK(fat12_journal_read(&c, &ji) == FAT12_OK && ji.state == FAT12_JNL_COMMITTED, "committed");
+    CHECK(ji.hdr[2] == FAT1 + SEC && ji.mark[0] == 0xFFFFFFFFu, "fields");
+    memset(m.mem + MARK(3), 0, 4);
+    CHECK(fat12_journal_read(&c, &ji) == FAT12_OK && ji.state == FAT12_JNL_DONE, "done");
+    counters_reset();
+    CHECK(fat12_journal_discard(&c) == FAT12_OK && m.erases == 1, "discard erases one sector");
+    CHECK(fat12_journal_read(&c, &ji) == FAT12_OK && ji.state == FAT12_JNL_BLANK, "blank after discard");
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+ * 5c. The store's state byte: one queued SAVE, no save under another
+ *     modal owner, a modal COUNT (findings 7 and 8)
+ * ═══════════════════════════════════════════════════════════════════ */
+
+static void test_gate(void)
+{
+    volatile uint8_t g = 0, modal = 0;
+
+    /* a double press is one request */
+    CHECK(screenshot_gate_request(&g), "first press");
+    CHECK(!screenshot_gate_request(&g), "second press while queued accepted");
+    /* the display task consumes it */
+    CHECK(screenshot_gate_begin(&g, &modal, true, true), "queued save could not begin");
+    CHECK(g == SCREENSHOT_GATE_BUSY && modal == 1, "begin: g=%u modal=%u", g, modal);
+    CHECK(!screenshot_gate_request(&g), "press while saving accepted");
+    CHECK(!screenshot_gate_begin(&g, &modal, false, false), "second operation while busy");
+    screenshot_gate_end(&g, &modal, true);
+    CHECK(g == 0 && modal == 0, "end: g=%u modal=%u", g, modal);
+
+    /* a request the queue refused is given back */
+    CHECK(screenshot_gate_request(&g), "press");
+    screenshot_gate_cancel(&g);
+    CHECK(g == 0 && screenshot_gate_request(&g), "cancelled request still claimed");
+    screenshot_gate_cancel(&g);
+
+    /* POWER overlay owns the screen: a save is refused and touches nothing */
+    modal = 1;
+    CHECK(!screenshot_gate_begin(&g, &modal, true, false), "save under the POWER overlay");
+    CHECK(g == 0 && modal == 1, "refused save changed state: g=%u modal=%u", g, modal);
+    /* ...a listing (no screen) is not */
+    CHECK(screenshot_gate_begin(&g, &modal, false, false), "ls under a modal refused");
+    screenshot_gate_end(&g, &modal, false);
+    CHECK(modal == 1, "ls changed the modal count");
+
+    /* A save gives back exactly its own reference — never a snapshot taken
+     * at its start. The old bool code restored `false` here while another
+     * owner still held the screen (and `true` after one had let go, which
+     * froze the display for good). */
+    modal = 0;
+    CHECK(screenshot_gate_begin(&g, &modal, true, false), "save");
+    modal = (uint8_t)(modal + 1u);           /* another owner takes the screen */
+    screenshot_gate_end(&g, &modal, true);
+    CHECK(modal == 1, "save end left modal %u while another owner holds it", modal);
+    modal = (uint8_t)(modal - 1u);           /* ...which then releases it      */
+    CHECK(modal == 0, "modal count %u after both owners released", modal);
+}
+
+static void test_store_owns_scratch(void)
+{
+    CHECK(screenshot_store_owns(SCRATCH, SEC), "first window cluster");
+    CHECK(screenshot_store_owns(JOURNAL, SEC), "journal header");
+    CHECK(screenshot_store_owns(SCR_END - SEC, SEC), "last journal sector");
+    CHECK(!screenshot_store_owns(SCRATCH - SEC, SEC), "modules (below scratch)");
+    CHECK(!screenshot_store_owns(SCR_END, SEC), "calbackup (above scratch)");
+    CHECK(screenshot_store_owns(SCRATCH - SEC, 2u * SEC), "range straddling into scratch");
+    CHECK(!screenshot_store_owns(0x200000u, SEC), "volume boot sector is not the store's");
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -902,8 +1328,17 @@ int main(int argc, char **argv)
     run("read-only metadata in the table: refused", test_readonly_metadata_is_not_writable);
     run("window across two FAT sectors: refused", test_window_spanning_two_fat_sectors_is_refused);
     run("forged journal header is not replayed", test_forged_journal_is_not_replayed);
-    run("power cut at every erase/program recovers", test_power_cut_at_every_step);
+    run("payload changed after commit: no target erased", test_payload_disturbed_after_commit);
+    run("power cut at every erase/program recovers at boot", test_power_cut_at_every_step);
     run("power cut at every step of a delete recovers", test_power_cut_during_delete);
+    run("stale DONE header + stock root write: no replay", test_stale_header_after_completion_is_not_replayed);
+    run("cut + stock allocation: never overwritten", test_foreign_alloc_after_cut_is_never_overwritten);
+    run("cut + stock root-only write: kept unless torn", test_foreign_root_write_after_cut);
+    run("boot recovery reads only the header", test_boot_recovery_reads_only_the_header);
+    run("screen ls is read-only, reports pending", test_list_is_read_only);
+    run("journal info / discard", test_journal_info);
+    run("state byte: one request, no save under a modal", test_gate);
+    run("wtest guard: scratch belongs to the store", test_store_owns_scratch);
     run("delete frees chain, refuses foreign chains", test_delete);
     run("list + room", test_list);
     run("popup text", test_popup_text);

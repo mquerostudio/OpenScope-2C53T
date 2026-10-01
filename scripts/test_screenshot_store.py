@@ -18,6 +18,10 @@ WHAT THIS ADDS TO firmware/tests/test_screenshot_store.c
    guard, rebuild, and REQUIRE the C suite to go red. A mutant that still
    passes, a substitution string that is no longer found, and a mutant that
    does not compile are all failures here.
+4. Every deliberate reset or power-off in firmware/src (MENU+POWER, the POWER
+   countdown, Settings > Firmware Update, low-battery shutdown, fwapply,
+   fwswap, reboot bootloader) takes screenshot_store_lock() first, so none
+   can cut a save mid-apply; dropping any one lock call must turn it red.
 """
 
 from __future__ import annotations
@@ -173,11 +177,71 @@ MUTATIONS: tuple[Mutation, ...] = (
              "(void)v0; (void)v1;"),
     Mutation("replay no longer checks the header's target sectors",
              "fat12.c",
-             "        if (h[2] != v->fat_addr[0] + v->fat_sec || h[3] != v->fat_addr[1] + v->fat_sec ||\n"
-             "            !dir_target_ok(v, h[4])) {\n"
+             "        if (s.h[H_FAT1] != v->fat_addr[0] + v->fat_sec ||\n"
+             "            s.h[H_FAT2] != v->fat_addr[1] + v->fat_sec ||\n"
+             "            !dir_target_ok(v, s.h[H_DIR])) {\n"
              "            return FAT12_ERR_NOT_WRITABLE;\n"
              "        }\n",
              ""),
+    # ── review 2026-10-02 ──
+    Mutation("apply_one erases the target before checking its payload",
+             "fat12.c",
+             "    st = sector_crc(payload, &have);\n"
+             "    if (st != FAT12_OK) return st;\n"
+             "    if (have != crc) return FAT12_ERR_IO;\n",
+             ""),
+    Mutation("payloads not checked before the first target is touched",
+             "fat12.c",
+             "        if (c != tgt_new(h, i)) return FAT12_ERR_IO;\n",
+             ""),
+    Mutation("DONE mark ignored: a finished transaction is replayed",
+             "fat12.c",
+             "    if (s.committed && mark_is_set(s.mark[JNL_DONE])) {\n"
+             "        return erase(j);      /* applied and verified: only the retire was cut */\n"
+             "    }\n",
+             ""),
+    Mutation("other-metadata CRC not compared before a replay",
+             "fat12.c",
+             "        if (c != s.h[H_OTHERS]) return FAT12_ERR_NOT_WRITABLE;\n",
+             ""),
+    Mutation("old/new classification of the targets dropped",
+             "fat12.c",
+             "            if (c != (((int)i < torn) ? tgt_new(s.h, i) : tgt_old(s.h, i))) {\n"
+             "                return FAT12_ERR_NOT_WRITABLE;\n"
+             "            }\n",
+             ""),
+    Mutation("BEGIN marks not written",
+             "fat12.c",
+             "        st = set_mark(j, i);\n        if (st != FAT12_OK) return st;\n",
+             ""),
+    Mutation("read-only mount recovers anyway",
+             "fat12.c",
+             "    if (v->cfg.no_recover) return FAT12_ERR_PENDING;\n",
+             ""),
+    Mutation("screen ls mounts read-write",
+             "screenshot_store.c",
+             "    ro.no_recover = true;          /* a listing never writes */\n",
+             ""),
+    Mutation("boot recovery does nothing",
+             "screenshot_store.c",
+             "    if (st == FAT12_OK && ji.state != FAT12_JNL_BLANK) {",
+             "    if (st == FAT12_OK && ji.state != FAT12_JNL_BLANK && 0) {"),
+    Mutation("a save may begin while another modal owner paints",
+             "screenshot_store.c",
+             "    if (freeze && *modal != 0u) return false;      /* someone else is painting */\n",
+             ""),
+    Mutation("a save gives back a snapshot instead of its reference",
+             "screenshot_store.c",
+             "    if (freeze && *modal != 0u) *modal = (uint8_t)(*modal - 1u);",
+             "    if (freeze) *modal = 0u;"),
+    Mutation("a double SAVE press queues two saves",
+             "screenshot_store.c",
+             "    if (*g & (SCREENSHOT_GATE_BUSY | SCREENSHOT_GATE_QUEUED)) return false;",
+             "    if (*g & SCREENSHOT_GATE_BUSY) return false;"),
+    Mutation("the wtest guard leaves the journal sectors out",
+             "screenshot_store.c",
+             "    return addr < sc->start + sc->length && sc->start < end;",
+             "    return addr < sc->start + sc->length - 3u * 4096u && sc->start < end;"),
     Mutation("BMP rows written top-down under a bottom-up header",
              "screenshot_store.c",
              "return s->shadow + (SCREENSHOT_H - 1u - row) * SCREENSHOT_ROW_BYTES + col;",
@@ -195,6 +259,61 @@ MUTATIONS: tuple[Mutation, ...] = (
              "*p = (k == 0u) ? (uint8_t)((*p & 0x0Fu) | ((val & 0x0Fu) << 4))",
              "*p = (k == 0u) ? (uint8_t)(((val & 0x0Fu) << 4))"),
 )
+
+
+# ── every deliberate reset / power-off waits for the store ──────────────────
+#
+# A reset or a power-off while a save rewrites FAT1/FAT2 sector 1 or root
+# sector 0 tears stock's volume "2:"; if the next firmware to boot is not
+# OpenScope (MENU+POWER is how the owner goes back to stock), nothing repairs
+# it. So every call site below must take screenshot_store_lock() first —
+# after any previous reset site in the same function, so one lock cannot
+# vouch for two paths. Review 2026-10-02 (findings 3 and 6a).
+RESET_CALL = re.compile(
+    r"NVIC_SystemReset\(\)|dfu_request_reboot\(\)|fw_loader_apply\(\)|"
+    r"fw_loader_install_slot\(|GPIOC->clr = \(1U << 9\)")
+LOCK_CALL = "screenshot_store_lock("
+RESET_EXEMPT = {
+    "drivers/watchdog.c": "the deadline reset: the system is already wedged, nothing can wait",
+    "drivers/dfu_boot.c": "defines dfu_request_reboot(); its callers lock",
+    "drivers/fw_loader.c": "the installer itself; its callers (fwapply/fwswap) lock",
+}
+
+
+def strip_comments(text: str) -> str:
+    """C comments to spaces, offsets preserved (string literals are left as
+    they are: no reset call is spelled inside one)."""
+    def blank(m: re.Match) -> str:
+        return re.sub(r"[^\n]", " ", m.group(0))
+    return re.sub(r"/\*.*?\*/|//[^\n]*", blank, text, flags=re.S)
+
+
+def reset_site_texts() -> dict[str, str]:
+    src = FW / "src"
+    out = {}
+    for f in sorted(src.rglob("*.c")):
+        rel = f.relative_to(src).as_posix()
+        if rel.startswith("attic/") or rel in RESET_EXEMPT:
+            continue
+        text = f.read_text(errors="replace")
+        if RESET_CALL.search(strip_comments(text)):
+            out[rel] = text
+    return out
+
+
+def reset_sites_without_lock(texts: dict[str, str]) -> list[str]:
+    bad = []
+    for rel, text in texts.items():
+        code = strip_comments(text)
+        for m in RESET_CALL.finditer(code):
+            fn_start = code.rfind("\n}", 0, m.start())
+            seg = code[fn_start + 1 if fn_start >= 0 else 0:m.start()]
+            prev_reset = max((x.end() for x in RESET_CALL.finditer(seg)), default=-1)
+            lock = seg.rfind(LOCK_CALL)
+            if lock < 0 or lock < prev_reset:
+                line = code.count("\n", 0, m.start()) + 1
+                bad.append(f"{rel}:{line}: {m.group(0)} without screenshot_store_lock() before it")
+    return bad
 
 
 class ScreenshotStoreTests(unittest.TestCase):
@@ -240,6 +359,30 @@ class ScreenshotStoreTests(unittest.TestCase):
     def test_makefile_target_exists(self):
         mk = (FW / "Makefile").read_text()
         self.assertIn("test-screenshot-store:", mk)
+
+    def test_every_reset_site_locks_the_store(self):
+        texts = reset_site_texts()
+        # the paths the review named, so a refactor cannot hide them
+        for rel in ("tasks/input_handler.c", "drivers/usb_debug.c", "ui/status_bar.c"):
+            self.assertIn(rel, texts, f"{rel}: no reset/power-off call found (pattern drift?)")
+        sites = sum(len(RESET_CALL.findall(strip_comments(t))) for t in texts.values())
+        self.assertGreaterEqual(sites, 7, "fewer reset/power-off sites than reviewed")
+        self.assertEqual(reset_sites_without_lock(texts), [])
+
+    def test_reset_site_check_catches_a_missing_lock(self):
+        """Mutation sweep for the check above: drop each lock call in turn;
+        the check must then name a site."""
+        texts = reset_site_texts()
+        mutated = 0
+        for rel, text in texts.items():
+            code = strip_comments(text)
+            for m in re.finditer(re.escape(LOCK_CALL), code):
+                close = code.index(")", m.end())
+                bad_text = text[:m.start()] + "1" + text[close + 1:]
+                mutated += 1
+                found = reset_sites_without_lock({**texts, rel: bad_text})
+                self.assertTrue(found, f"{rel}: removing the lock at offset {m.start()} went unnoticed")
+        self.assertGreaterEqual(mutated, 7)
 
     def test_mutations_are_caught(self):
         failures = []

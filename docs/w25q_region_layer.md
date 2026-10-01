@@ -67,11 +67,24 @@ root-dir sector 0 — exactly the three `uv_*` RW rows above, one sector each.
 The boot sector, both FAT sector 0s (stock's chains), root sectors 1–3 and
 every stock data cluster stay read-only by address. The three metadata sectors
 cannot be programmed in place (free entries are `0x00`), so each save rewrites
-them whole through a redo journal in the top three sectors of `scratch`: a
-power cut leaves the old or the new volume, never a torn sector
-(`tests/test_screenshot_store.c` cuts power at every one of a save's ~735
-erases and programs and checks both outcomes). Files written there are now
-visible to FatFS — and so to stock or a PC, which may delete them.
+them whole through a redo journal in the top three sectors of `scratch`. After
+a power cut, OpenScope's next boot (the display task, before its first frame)
+finishes or discards the transaction, leaving the old or the new volume, never
+a torn sector (`tests/test_screenshot_store.c` cuts power at every one of a
+save's ~739 erases and programs, recovers through the boot path, and checks
+both outcomes). What the journal cannot cover: a cut while a target sector is
+being rewritten (~0.2–1.2 s per save) followed by booting **stock** before
+OpenScope runs again — stock then reads a torn FAT or root sector. Every
+deliberate reset and power-off (MENU+POWER to stock, the POWER countdown,
+Firmware Update, low-battery shutdown, `fwapply`/`fwswap`, `reboot
+bootloader`) waits for a save in flight first, so only a real power loss or a
+hard reset opens that window. A replay never overwrites somebody else's write:
+the journal carries DONE/BEGIN marks, the old images' CRCs and a CRC of the
+metadata around the targets, and recovery refuses (keeping the evidence for
+`screen journal`) when stock or a PC has written the volume since — except in
+the torn sector itself, which no journal without the old image can judge.
+Files written there are visible to FatFS — and so to stock or a PC, which may
+delete them.
 
 **Stated trade-off:** that window is unallocated free space *inside* FAT volume
 `2:`. Raw records there are invisible to FatFS, so a stock firmware writing

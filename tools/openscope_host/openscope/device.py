@@ -120,6 +120,9 @@ NEVER_SHELL_ROWS = {
                    "rewrites its FAT and root-directory sectors); the front-panel SAVE "
                    "press does the same and is not filtered by level",
     "screen rm": "deletes a SCRNnnnn.BMP file (rewrites the W25Q FAT and root-directory sectors)",
+    "screen journal": "`discard CONFIRM` erases the screenshot store's journal header (the "
+                      "maintainer's way out of a refused transaction); the read-only form "
+                      "is maintainer-only too",
     "mem write": "writes any address (flash controller, GPIO, clocks, ...)",
     "mode startup": "erases and rewrites the MCU flash sector that sets what the scope boots into",
     "reboot": "reboots the scope (`reboot bootloader` = into the USB updater)",

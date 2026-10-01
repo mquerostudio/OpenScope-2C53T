@@ -29,8 +29,16 @@
  *   PC hold the volume mounted read-write while this code writes it (expose
  *   it read-only, and report a media change after each save).
  *
- * RAM: zero bytes of new static state except one busy flag; the pixels are
- * streamed straight from the shadow into flash (fat12.c's 128-byte chunk).
+ * RAM: zero bytes of new static state except one state byte (busy +
+ * queued); the pixels are streamed straight from the shadow into flash
+ * (fat12.c's 64-byte chunk).
+ *
+ * WHO RUNS IT (stack: the write chain is ~1.1 KB plus a 104 B exception
+ * frame, -fstack-usage 2026-10-02)
+ *   SAVE          the display task (3 KB), via DCMD_SCREENSHOT
+ *   screen ...    the usb_dbg shell task (768 words = 3 KB)
+ *   boot recovery the display task, before its first frame
+ * NEVER the input task: it has 384 words (1,536 B) in all.
  */
 #ifndef SCREENSHOT_STORE_H
 #define SCREENSHOT_STORE_H
@@ -54,6 +62,8 @@ typedef enum {
     SCREENSHOT_BUSY,              /* "Busy"             */
     SCREENSHOT_WRITE_FAILED,      /* "Write failed"     */
     SCREENSHOT_NOT_FOUND,         /* `screen rm` only   */
+    SCREENSHOT_PENDING,           /* `screen ls` only: an interrupted save
+                                     waits in the journal (ls never writes) */
 } screenshot_status_t;
 
 typedef struct {
@@ -82,10 +92,20 @@ screenshot_status_t screenshot_store_write(const fat12_cfg_t *cfg, const uint8_t
                                            const uint16_t pal565[16], screenshot_result_t *out);
 
 /* Listing: calls fn once per SCRNnnnn.BMP in the root (number order is the
- * directory order). *free_files gets how many more screenshots fit. */
+ * directory order). *free_files gets how many more screenshots fit.
+ * READ-ONLY: it mounts with no_recover, so a pending journal transaction is
+ * reported as SCREENSHOT_PENDING and left for SAVE / the next boot. */
 typedef void (*screenshot_list_fn)(void *ctx, const screenshot_result_t *file);
 screenshot_status_t screenshot_store_list(const fat12_cfg_t *cfg, screenshot_list_fn fn,
                                           void *ctx, uint32_t *free_files);
+
+/* Boot: finish (or discard, or refuse) whatever a cut left in the journal.
+ * Reads only the journal header when nothing is pending — the common case. */
+screenshot_status_t screenshot_store_recover(const fat12_cfg_t *cfg);
+
+/* `flash wtest` and friends: true when [addr, addr+len) touches the store's
+ * sectors (the scratch region: screenshot clusters + journal). */
+bool screenshot_store_owns(uint32_t addr, uint32_t len);
 
 /* Delete "SCRNnnnn.BMP" (case-insensitive). Only files in the screenshot
  * window can be deleted; anything else is FAT_NOT_WRITABLE. */
@@ -100,14 +120,61 @@ const char *screenshot_status_text(screenshot_status_t st);
  * "Saved" without a file. */
 void screenshot_popup_text(const screenshot_result_t *r, char *buf, size_t n);
 
+/* ── The store's state byte (pure, so the tests drive it) ──────────
+ * BUSY: a save, list, delete, recovery — or a lock holder (a reset or
+ * power-off path) — owns the store. QUEUED: SAVE was pressed and its
+ * DCMD_SCREENSHOT is in the display queue. A save also needs the screen:
+ * it is refused while any other modal owner (the POWER overlay) paints, and
+ * it holds one modal reference itself — a counter, never a snapshot that is
+ * written back (review 2026-10-02: restoring a stale `true` froze the
+ * display for good). Device callers wrap these in a critical section. */
+#define SCREENSHOT_GATE_BUSY    0x01u
+#define SCREENSHOT_GATE_QUEUED  0x02u
+
+/* SAVE pressed: claim the one queued request. False while a request is
+ * queued or the store is busy (a double press is one save, not two). */
+bool screenshot_gate_request(volatile uint8_t *g);
+/* The queued request will not run (queue full, dropped under a modal). */
+void screenshot_gate_cancel(volatile uint8_t *g);
+/* Start an operation. `freeze`: it streams the screen, so it needs
+ * *modal == 0 and takes a modal reference. `consume`: it is the queued
+ * request (clears QUEUED). False = busy, nothing changed. */
+bool screenshot_gate_begin(volatile uint8_t *g, volatile uint8_t *modal, bool freeze, bool consume);
+void screenshot_gate_end(volatile uint8_t *g, volatile uint8_t *modal, bool freeze);
+
 /* ── Device part (FreeRTOS; not built in host tests) ──────────────── */
 
-/* Freeze the display (ui_modal_active), write the shadow, unfreeze. Safe to
- * call from the input task (SAVE) and the shell task (`screen save`); a
- * second caller while one save runs gets SCREENSHOT_BUSY. The caller owns the
- * repaint afterwards (DCMD_REDRAW_ALL), as every ui_modal_active owner does. */
+/* Freeze the display (one ui_modal_active reference), write the shadow,
+ * release. Runs on the display task (SAVE, via DCMD_SCREENSHOT) or the shell
+ * task (`screen save`) — never the input task (stack, see the top of this
+ * file). SCREENSHOT_BUSY when another store operation runs or another modal
+ * owner is painting. The caller owns the repaint afterwards. */
 screenshot_status_t screenshot_save(screenshot_result_t *out);
+/* The display task's half of SAVE: screenshot_save() that consumes the
+ * queued request (and cancels it when the store is busy). */
+screenshot_status_t screenshot_save_request(screenshot_result_t *out);
+/* The input task's half: false = "Busy" (already queued or running). */
+bool screenshot_request(void);
+void screenshot_request_cancel(void);
+
 screenshot_status_t screenshot_list(screenshot_list_fn fn, void *ctx, uint32_t *free_files);
 screenshot_status_t screenshot_delete(const char *name);
+screenshot_status_t screenshot_journal_info(fat12_journal_info_t *out);
+screenshot_status_t screenshot_journal_discard(void);
+
+/* First thing the display task does (3 KB stack; main() runs on a 1 KB MSP,
+ * too small for the mount chain): screenshot_store_recover() under the busy
+ * flag, so a cut save is finished before anything else can touch "2:" and
+ * before the user can switch to another firmware from this one. */
+void screenshot_boot_recover(void);
+
+/* Every deliberate reset or power-off calls this first: wait (polling, up to
+ * timeout_ms, checking in with the watchdog) until no store operation runs,
+ * then hold the store so none can start. A reset never gives it back;
+ * a path that turns out not to reset (POWER released, fwapply refused) calls
+ * screenshot_store_unlock(). False = timed out (a save still running). */
+bool screenshot_store_lock(uint32_t timeout_ms);
+void screenshot_store_unlock(void);
+#define SCREENSHOT_LOCK_TIMEOUT_MS  10000u   /* > the ~8 s worst-case save */
 
 #endif /* SCREENSHOT_STORE_H */

@@ -42,11 +42,13 @@ typedef enum {
 #ifdef FEATURE_FFT
     DCMD_DRAW_FFT,
 #endif
-    /* SAVE: the display task writes the LCD shadow as SCRNnnnn.BMP
-     * (screenshot_store.h), shows the result popup and repaints. Run by the
-     * display task because it is the shadow's only writer (so the frame is
-     * complete by construction) and because the write chain needs ~1.1 KB of
-     * stack plus a 104 B exception frame — the input task has 1,536 B in all. */
+    /* SAVE (scope mode): the display task writes the LCD shadow as
+     * SCRNnnnn.BMP (screenshot_store.h), shows the result popup and repaints.
+     * Run by the display task because it normally draws the shadow (a save is
+     * refused while another modal owner, the POWER overlay, paints) and
+     * because the write chain needs ~1.1 KB of stack plus a 104 B exception
+     * frame — the input task has 1,536 B in all. Sent only after
+     * screenshot_request() claimed the one queued request. */
     DCMD_SCREENSHOT,
     /* Not a real command: what the display task rewrites a received command
      * to while ui_modal_active, so it falls through to `default:` untouched.
@@ -119,10 +121,16 @@ extern volatile uint8_t       fuse_rating_idx;     /* Index into fuse table for 
 extern volatile uint8_t       fuse_view;           /* FUSE_VIEW_DETAIL/MULTI/SCAN */
 extern volatile float         fuse_scan_threshold_mv; /* Pass/fail threshold in mV */
 
-/* Modal overlay lock (defined in main.c) — while true the display task
- * renders nothing, so an overlay drawn from another task survives. Owner
- * must clear it and send DCMD_REDRAW_ALL to hand the screen back. */
-extern volatile bool          ui_modal_active;
+/* Modal overlay lock (defined in main.c): the NUMBER of modal owners. While
+ * non-zero the display task renders nothing, so an overlay drawn from another
+ * task survives. Take and release it only through ui_modal_take() /
+ * ui_modal_release() (or screenshot_gate_*, inside a critical section) —
+ * never assign it: a counter cannot be clobbered by a stale snapshot the way
+ * a bool was (review 2026-10-02). The last owner to release hands the screen
+ * back with DCMD_REDRAW_ALL (or a direct repaint on the display task). */
+extern volatile uint8_t       ui_modal_active;
+void ui_modal_take(void);
+void ui_modal_release(void);
 
 /* Scope feature toggles (defined in main.c) */
 extern volatile bool          math_enabled;

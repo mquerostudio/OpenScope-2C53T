@@ -78,13 +78,31 @@ volatile uint8_t       fuse_rating_idx = 4;          /* Default to 10A (index 4 
 volatile uint8_t       fuse_view = 0;                /* FUSE_VIEW_DETAIL */
 volatile float         fuse_scan_threshold_mv = 0.5f; /* Pass/fail threshold */
 
-/* Modal overlay lock. While true, the display task suppresses ALL rendering
- * (queue commands are drained and dropped, periodic repaints skipped) so an
- * overlay painted from another task — currently only the BTN_POWER shutdown
- * countdown in input_handler.c — stays on screen instead of being overdrawn
- * by the next scope frame. The overlay owner clears the flag and sends
+/* Modal overlay lock: how many owners hold the screen. While non-zero, the
+ * display task suppresses ALL rendering (queue commands are drained and
+ * dropped, periodic repaints skipped) so an overlay painted from another task
+ * — the BTN_POWER shutdown countdown in input_handler.c — stays on screen
+ * instead of being overdrawn by the next scope frame, and a screenshot sees a
+ * still shadow. A counter, not a bool: two owners can overlap (a shell
+ * `screen save` and the POWER overlay used to), and an owner that saved and
+ * restored a bool could write a stale `true` back and freeze the display for
+ * good (review 2026-10-02). The overlay owner releases and sends
  * DCMD_REDRAW_ALL to hand the screen back. */
-volatile bool          ui_modal_active = false;
+volatile uint8_t       ui_modal_active = 0;
+
+void ui_modal_take(void)
+{
+    taskENTER_CRITICAL();
+    ui_modal_active = (uint8_t)(ui_modal_active + 1u);
+    taskEXIT_CRITICAL();
+}
+
+void ui_modal_release(void)
+{
+    taskENTER_CRITICAL();
+    if (ui_modal_active != 0u) ui_modal_active = (uint8_t)(ui_modal_active - 1u);
+    taskEXIT_CRITICAL();
+}
 
 /* Scope feature toggles */
 volatile bool          math_enabled = false;
@@ -434,6 +452,36 @@ static void scope_render(uint32_t frame, redraw_action_t action)
  * FreeRTOS Tasks
  * ═══════════════════════════════════════════════════════════════════ */
 
+/* The full repaint (DCMD_REDRAW_ALL). Also called directly after a SAVE:
+ * the display task cannot drain its queue for the 1.5-8 s a save takes, so a
+ * REDRAW_ALL queued with timeout 0 behind it could be dropped on a full
+ * queue and leave the popup over a stale frame. */
+static void display_redraw_all(uint32_t frame)
+{
+    lcd_clear(COLOR_BLACK);
+    status_bar_invalidate();
+    draw_status_bar();
+    draw_info_bar();
+    g_info_bar_epoch = info_bar_epoch();
+    /* Draw current mode's screen */
+    if (current_mode == MODE_OSCILLOSCOPE) {
+        scope_render(frame, REDRAW_FULL);
+        redraw_gate_mark(&scope_gate,
+                         scope_ui_epoch(scope_state_get()),
+                         frame, REDRAW_FULL);
+    } else if (current_mode == MODE_MULTIMETER) {
+        meter_screen_invalidate();
+        draw_meter_screen();
+    } else if (current_mode == MODE_SIGNAL_GEN) {
+        ui_siggen_full_draws++;
+        draw_siggen_screen(frame);
+        redraw_gate_mark(&siggen_gate, siggen_ui_epoch(),
+                         frame, REDRAW_FULL);
+    } else if (current_mode == MODE_SETTINGS) {
+        draw_settings_screen();
+    }
+}
+
 /*
  * Display Task (Priority 1 — lowest, matches original firmware)
  *
@@ -445,6 +493,14 @@ static void vDisplayTask(void *pvParameters)
     (void)pvParameters;
     uint8_t cmd;
     uint32_t frame = 0;
+
+    /* Finish (or discard) a screenshot transaction a cut left in the W25Q
+     * journal, before anything else can touch volume "2:" and before the
+     * user can hand the unit to another firmware (MENU+POWER). Here and not
+     * in main(): the mount chain needs ~1 KB of stack and main() runs on the
+     * 1 KB MSP; this task has 3 KB (util/screenshot_store.h). Reads only the
+     * journal header when nothing is pending. */
+    screenshot_boot_recover();
 
     /* The splash is already on screen — main() paints it before the backlight
      * comes up and before the FPGA config sequence, so by the time this task
@@ -493,8 +549,16 @@ static void vDisplayTask(void *pvParameters)
          * The overlay owner ends with DCMD_REDRAW_ALL, which repaints
          * everything a dropped command would have. */
         if (xQueueReceive(xDisplayQueue, &cmd, pdMS_TO_TICKS(50)) == pdTRUE) {
-            if (ui_modal_active)
+            if (ui_modal_active) {
+                /* A dropped SAVE must not stay claimed (the next press would
+                 * read "Busy" forever) and must not vanish silently: the
+                 * popup shows once the screen is handed back. */
+                if (cmd == DCMD_SCREENSHOT) {
+                    screenshot_request_cancel();
+                    scope_show_popup("Busy");
+                }
                 cmd = DCMD_NONE_MODAL_DROP;
+            }
             switch (cmd) {
             case DCMD_DRAW_SPLASH:
                 draw_splash();
@@ -508,28 +572,7 @@ static void vDisplayTask(void *pvParameters)
                  * comparison cannot see that, so gating here would strand
                  * the overlay on screen. Screens that want cheap,
                  * gate-able repaints send their own DCMD_DRAW_* instead. */
-                lcd_clear(COLOR_BLACK);
-                status_bar_invalidate();
-                draw_status_bar();
-                draw_info_bar();
-                g_info_bar_epoch = info_bar_epoch();
-                /* Draw current mode's screen */
-                if (current_mode == MODE_OSCILLOSCOPE) {
-                    scope_render(frame, REDRAW_FULL);
-                    redraw_gate_mark(&scope_gate,
-                                     scope_ui_epoch(scope_state_get()),
-                                     frame, REDRAW_FULL);
-                } else if (current_mode == MODE_MULTIMETER) {
-                    meter_screen_invalidate();
-                    draw_meter_screen();
-                } else if (current_mode == MODE_SIGNAL_GEN) {
-                    ui_siggen_full_draws++;
-                    draw_siggen_screen(frame);
-                    redraw_gate_mark(&siggen_gate, siggen_ui_epoch(),
-                                     frame, REDRAW_FULL);
-                } else if (current_mode == MODE_SETTINGS) {
-                    draw_settings_screen();
-                }
+                display_redraw_all(frame);
                 break;
             case DCMD_DRAW_SCOPE:
                 /* Always honoured: the sender changed scope state or
@@ -576,16 +619,16 @@ static void vDisplayTask(void *pvParameters)
                 break;
 #endif
             case DCMD_SCREENSHOT: {
-                /* SAVE (input_handler.c). The popup says what happened and
-                 * is never "Saved" without a file; the repaint is queued
-                 * like any other so it goes through REDRAW_ALL unchanged. */
+                /* SAVE (input_handler.c, scope mode only: the popup is drawn
+                 * by the scope renderer). It says what happened and is never
+                 * "Saved" without a file. The repaint is direct, not queued
+                 * (see display_redraw_all). */
                 screenshot_result_t sr;
                 char sb[32];
-                uint8_t redraw = DCMD_REDRAW_ALL;
-                (void)screenshot_save(&sr);
+                (void)screenshot_save_request(&sr);
                 screenshot_popup_text(&sr, sb, sizeof(sb));
                 scope_show_popup(sb);
-                xQueueSend(xDisplayQueue, &redraw, 0);
+                display_redraw_all(frame);
                 break;
             }
             default:

@@ -21,8 +21,18 @@
 #define FAT12_MAX_CLUSTERS 4084u
 #define EOC              0xFFFu
 #define JNL_MAGIC        0x4C4E4A46u   /* "FJNL" */
-#define JNL_VERSION      1u
-#define JNL_WORDS        8u
+#define JNL_VERSION      2u
+#define JNL_WORDS        FAT12_JNL_WORDS
+#define JNL_MARK_OFF     64u           /* marks: begin FAT2, begin FAT1, begin dir, done */
+#define JNL_DONE         3u
+
+/* Header word indices (fat12.h, THE JOURNAL). */
+enum {
+    H_MAGIC, H_VERSION, H_FAT1, H_FAT2, H_DIR,
+    H_FAT_NEW, H_DIR_NEW, H_FAT_OLD, H_DIR_OLD, H_OTHERS, H_CRC
+};
+_Static_assert(H_CRC + 1 == JNL_WORDS, "header layout");
+_Static_assert(JNL_WORDS * 4u <= JNL_MARK_OFF, "marks overlap the header");
 
 /* ═══════════════════════════════════════════════════════════════════
  * Small helpers
@@ -112,6 +122,7 @@ const char *fat12_strerror(fat12_status_t st)
     case FAT12_ERR_NOT_FOUND:    return "not found";
     case FAT12_ERR_EXISTS:       return "already exists";
     case FAT12_ERR_BAD_ARG:      return "bad argument";
+    case FAT12_ERR_PENDING:      return "interrupted save pending";
     }
     return "unknown";
 }
@@ -170,24 +181,27 @@ static void patch_dir(const txn_t *t, uint8_t *buf, uint32_t sec_off, uint32_t l
  * ═══════════════════════════════════════════════════════════════════ */
 
 /* Stream `src` sector through a patch into the (erased) payload sector `dst`.
- * Returns the CRC of what was written. kind 0 = FAT image, 1 = dir image. */
+ * Returns the CRC of what was written (*crc_new) and of what was read before
+ * patching (*crc_old). kind 0 = FAT image, 1 = dir image. */
 static fat12_status_t stage(const fat12_vol_t *v, const txn_t *t, int kind,
-                            uint32_t src, uint32_t dst, uint32_t *crc_out)
+                            uint32_t src, uint32_t dst, uint32_t *crc_new, uint32_t *crc_old)
 {
     uint8_t buf[CHUNK];
-    uint32_t crc = 0xFFFFFFFFu;
+    uint32_t crc = 0xFFFFFFFFu, old = 0xFFFFFFFFu;
     fat12_status_t st = erase(dst);
     if (st != FAT12_OK) return st;
     for (uint32_t off = 0; off < FAT12_SECTOR; off += CHUNK) {
         st = rd(src + off, buf, CHUNK);
         if (st != FAT12_OK) return st;
+        old = crc32_update(old, buf, CHUNK);
         if (kind == 0) patch_fat(t, buf, v->fat_sec + off, CHUNK);
         else           patch_dir(t, buf, off, CHUNK);
         crc = crc32_update(crc, buf, CHUNK);
         st = wr(dst + off, buf, CHUNK);
         if (st != FAT12_OK) return st;
     }
-    *crc_out = ~crc;
+    *crc_new = ~crc;
+    *crc_old = ~old;
     return FAT12_OK;
 }
 
@@ -204,9 +218,38 @@ static fat12_status_t sector_crc(uint32_t addr, uint32_t *crc_out)
     return FAT12_OK;
 }
 
+/* The three targets in apply order: FAT2 first, then FAT1, then the
+ * directory — if anything outside this code ever reads a half-applied state,
+ * the copy hosts actually use (FAT1) and the entry that makes the file
+ * visible are the last to change. FAT2 and FAT1 share one payload. */
+static uint32_t tgt_addr(const uint32_t h[JNL_WORDS], uint32_t i)
+{
+    return i == 0u ? h[H_FAT2] : i == 1u ? h[H_FAT1] : h[H_DIR];
+}
+static uint32_t tgt_payload(uint32_t j, uint32_t i)
+{
+    return j + (i < 2u ? 1u : 2u) * FAT12_SECTOR;
+}
+static uint32_t tgt_new(const uint32_t h[JNL_WORDS], uint32_t i)
+{
+    return i < 2u ? h[H_FAT_NEW] : h[H_DIR_NEW];
+}
+static uint32_t tgt_old(const uint32_t h[JNL_WORDS], uint32_t i)
+{
+    return i < 2u ? h[H_FAT_OLD] : h[H_DIR_OLD];
+}
+
 /* Make `target` equal to `payload` (whose CRC is `crc`). Skips the erase when
  * the target already matches, so a replay after a cut mid-apply only redoes
- * the sectors that are not finished. */
+ * the sectors that are not finished.
+ *
+ * The payload is checked against `crc` BEFORE the target is erased (review
+ * 2026-10-02): checking only while streaming it would have erased stock's
+ * root entries and then written whatever the payload had become — a
+ * disturbed scratch sector, or a NOR bit error since staging — with the
+ * header still committed. A payload that no longer matches leaves the target
+ * untouched and the transaction stuck (FAT12_ERR_IO here, NOT_WRITABLE at
+ * every later mount) until `screen journal discard CONFIRM`. */
 static fat12_status_t apply_one(uint32_t target, uint32_t payload, uint32_t crc)
 {
     uint8_t a[CHUNK];
@@ -216,6 +259,9 @@ static fat12_status_t apply_one(uint32_t target, uint32_t payload, uint32_t crc)
     if (have == crc) {
         return FAT12_OK;      /* already applied (CRC-32 identity, 2^-32) */
     }
+    st = sector_crc(payload, &have);
+    if (st != FAT12_OK) return st;
+    if (have != crc) return FAT12_ERR_IO;
     st = erase(target);
     if (st != FAT12_OK) return st;
     uint32_t c = 0xFFFFFFFFu;
@@ -229,25 +275,41 @@ static fat12_status_t apply_one(uint32_t target, uint32_t payload, uint32_t crc)
     return (~c == crc) ? FAT12_OK : FAT12_ERR_IO;
 }
 
-static fat12_status_t apply_journal(const fat12_vol_t *v, const uint8_t raw[JNL_WORDS * 4u])
+static bool mark_is_set(uint32_t w) { return w != 0xFFFFFFFFu; }
+
+/* Program mark `i` (0..2 begin target i, JNL_DONE done) unless it is already
+ * set. A torn program of a mark clears some bits, which reads as set. */
+static fat12_status_t set_mark(uint32_t j, uint32_t i)
 {
-    uint32_t j = v->cfg.journal;
-    uint32_t h[JNL_WORDS];
+    uint8_t b[4];
+    fat12_status_t st = rd(j + JNL_MARK_OFF + 4u * i, b, 4);
+    if (st != FAT12_OK) return st;
+    if (mark_is_set(rd32(b))) return FAT12_OK;
+    memset(b, 0, sizeof b);
+    return wr(j + JNL_MARK_OFF + 4u * i, b, 4);
+}
+
+/* Apply a committed transaction: BEGIN mark, then target, for each target in
+ * order; DONE once all three are verified. Both payloads are checked before
+ * the first target is touched, so a payload that changed after the header
+ * was programmed leaves every target as it was. */
+static fat12_status_t apply_journal(const fat12_vol_t *v, const uint32_t h[JNL_WORDS])
+{
+    uint32_t j = v->cfg.journal, c;
     fat12_status_t st;
-    for (uint32_t i = 0; i < JNL_WORDS; i++) h[i] = rd32(raw + 4u * i);
-    /* FAT2 first, then FAT1, then the directory: if anything outside this code
-     * ever reads a half-applied state, the copy hosts actually use (FAT1) and
-     * the entry that makes the file visible are the last to change. */
-    st = apply_one(h[3], j + FAT12_SECTOR, h[5]);
-    if (st != FAT12_OK) return st;
-    yield(v);
-    st = apply_one(h[2], j + FAT12_SECTOR, h[5]);
-    if (st != FAT12_OK) return st;
-    yield(v);
-    st = apply_one(h[4], j + 2u * FAT12_SECTOR, h[6]);
-    if (st != FAT12_OK) return st;
-    yield(v);
-    return FAT12_OK;
+    for (uint32_t i = 1u; i <= 2u; i++) {
+        st = sector_crc(tgt_payload(j, i), &c);
+        if (st != FAT12_OK) return st;
+        if (c != tgt_new(h, i)) return FAT12_ERR_IO;
+    }
+    for (uint32_t i = 0; i < 3u; i++) {
+        st = set_mark(j, i);
+        if (st != FAT12_OK) return st;
+        st = apply_one(tgt_addr(h, i), tgt_payload(j, i), tgt_new(h, i));
+        if (st != FAT12_OK) return st;
+        yield(v);
+    }
+    return set_mark(j, JNL_DONE);
 }
 
 static bool dir_target_ok(const fat12_vol_t *v, uint32_t a)
@@ -255,41 +317,105 @@ static bool dir_target_ok(const fat12_vol_t *v, uint32_t a)
     return a >= v->root_addr && a < v->data_addr && ((a - v->root_addr) % FAT12_SECTOR) == 0u;
 }
 
-/* Called by mount. A valid header means a committed transaction that may not
- * have been applied: finish it. Anything else in the header sector is a
- * transaction that never committed: discard it. */
-static fat12_status_t journal_recover(const fat12_vol_t *v)
+/* CRC of every metadata sector a transaction on `dir_target` depends on but
+ * does not rewrite: both FAT copies and the whole root directory, minus FAT1
+ * sector fat_sec, FAT2 sector fat_sec and the dir target. Stock's and a PC's
+ * allocations and frees land here (stock allocates from cluster 2 upwards,
+ * FAT sector 0), so a change means somebody else wrote the volume. */
+static fat12_status_t others_crc(const fat12_vol_t *v, uint32_t dir_target, uint32_t *out)
+{
+    uint8_t buf[CHUNK];
+    uint32_t crc = 0xFFFFFFFFu;
+    for (uint32_t a = v->fat_addr[0]; a < v->data_addr; a += FAT12_SECTOR) {
+        if (a == v->fat_addr[0] + v->fat_sec || a == v->fat_addr[1] + v->fat_sec ||
+            a == dir_target) {
+            continue;
+        }
+        for (uint32_t off = 0; off < FAT12_SECTOR; off += CHUNK) {
+            fat12_status_t st = rd(a + off, buf, CHUNK);
+            if (st != FAT12_OK) return st;
+            crc = crc32_update(crc, buf, CHUNK);
+        }
+    }
+    *out = ~crc;
+    return FAT12_OK;
+}
+
+/* Header + marks as they sit on flash. */
+typedef struct {
+    uint32_t h[JNL_WORDS];
+    uint32_t mark[FAT12_JNL_MARKS];
+    bool     blank;       /* header and marks all 0xFF */
+    bool     committed;   /* magic, version and header CRC all good */
+} jnl_t;
+
+static fat12_status_t jnl_read(uint32_t j, jnl_t *s)
 {
     uint8_t raw[JNL_WORDS * 4u];
-    uint32_t h[JNL_WORDS];
-    uint32_t j = v->cfg.journal;
+    uint8_t mk[FAT12_JNL_MARKS * 4u];
     fat12_status_t st = rd(j, raw, sizeof raw);
+    if (st == FAT12_OK) st = rd(j + JNL_MARK_OFF, mk, sizeof mk);
     if (st != FAT12_OK) return st;
-    for (uint32_t i = 0; i < JNL_WORDS; i++) h[i] = rd32(raw + 4u * i);
+    s->blank = true;
+    for (uint32_t i = 0; i < sizeof raw; i++) if (raw[i] != 0xFFu) s->blank = false;
+    for (uint32_t i = 0; i < sizeof mk; i++)  if (mk[i] != 0xFFu)  s->blank = false;
+    for (uint32_t i = 0; i < JNL_WORDS; i++) s->h[i] = rd32(raw + 4u * i);
+    for (uint32_t i = 0; i < FAT12_JNL_MARKS; i++) s->mark[i] = rd32(mk + 4u * i);
+    s->committed = s->h[H_MAGIC] == JNL_MAGIC && s->h[H_VERSION] == JNL_VERSION &&
+                   ~crc32_update(0xFFFFFFFFu, raw, 4u * H_CRC) == s->h[H_CRC];
+    return FAT12_OK;
+}
 
-    bool committed = (h[0] == JNL_MAGIC) && (h[1] == JNL_VERSION) &&
-                     (~crc32_update(0xFFFFFFFFu, raw, 28u) == h[7]);
-    if (committed) {
+/* Called by mount. A valid header means a committed transaction that may not
+ * have been applied: finish it — unless the evidence says somebody else has
+ * written the volume since (fat12.h, rule 5). Anything else in the header
+ * sector is a transaction that never committed: discard it. */
+static fat12_status_t journal_recover(const fat12_vol_t *v)
+{
+    jnl_t s;
+    uint32_t j = v->cfg.journal, c;
+    fat12_status_t st = jnl_read(j, &s);
+    if (st != FAT12_OK) return st;
+    if (s.blank) return FAT12_OK;
+    if (v->cfg.no_recover) return FAT12_ERR_PENDING;
+
+    if (s.committed && mark_is_set(s.mark[JNL_DONE])) {
+        return erase(j);      /* applied and verified: only the retire was cut */
+    }
+    if (s.committed) {
         /* A committed header must name exactly the sectors this volume's
          * geometry says, and its payloads must still carry their CRCs. If not,
          * refuse rather than guess: the evidence stays where it is. */
-        uint32_t c1, c2;
-        if (h[2] != v->fat_addr[0] + v->fat_sec || h[3] != v->fat_addr[1] + v->fat_sec ||
-            !dir_target_ok(v, h[4])) {
+        if (s.h[H_FAT1] != v->fat_addr[0] + v->fat_sec ||
+            s.h[H_FAT2] != v->fat_addr[1] + v->fat_sec ||
+            !dir_target_ok(v, s.h[H_DIR])) {
             return FAT12_ERR_NOT_WRITABLE;
         }
-        if (sector_crc(j + FAT12_SECTOR, &c1) != FAT12_OK ||
-            sector_crc(j + 2u * FAT12_SECTOR, &c2) != FAT12_OK) {
-            return FAT12_ERR_IO;
+        for (uint32_t i = 1u; i <= 2u; i++) {
+            if (sector_crc(tgt_payload(j, i), &c) != FAT12_OK) return FAT12_ERR_IO;
+            if (c != tgt_new(s.h, i)) return FAT12_ERR_NOT_WRITABLE;
         }
-        if (c1 != h[5] || c2 != h[6]) {
-            return FAT12_ERR_NOT_WRITABLE;
+        /* Nobody else wrote the metadata around the targets... */
+        if (others_crc(v, s.h[H_DIR], &c) != FAT12_OK) return FAT12_ERR_IO;
+        if (c != s.h[H_OTHERS]) return FAT12_ERR_NOT_WRITABLE;
+        /* ...nor the targets themselves: the last BEGUN target may be torn
+         * (anything goes); every target before it must be the new image,
+         * every target after it still the old one. */
+        int torn = -1;
+        for (uint32_t i = 0; i < 3u; i++) {
+            if (mark_is_set(s.mark[i])) torn = (int)i;
         }
-        st = apply_journal(v, raw);
+        for (uint32_t i = 0; i < 3u; i++) {
+            if ((int)i == torn) continue;
+            if (sector_crc(tgt_addr(s.h, i), &c) != FAT12_OK) return FAT12_ERR_IO;
+            if (c != (((int)i < torn) ? tgt_new(s.h, i) : tgt_old(s.h, i))) {
+                return FAT12_ERR_NOT_WRITABLE;
+            }
+        }
+        st = apply_journal(v, s.h);
         if (st != FAT12_OK) return st;
     }
-    /* Retire (or discard a torn, never-committed header). erase() is a no-op
-     * on a blank sector. */
+    /* Retire (or discard a torn, never-committed header). */
     return erase(j);
 }
 
@@ -297,7 +423,7 @@ static fat12_status_t journal_recover(const fat12_vol_t *v)
 static fat12_status_t commit(const fat12_vol_t *v, const txn_t *t)
 {
     uint32_t j = v->cfg.journal;
-    uint32_t crc_fat, crc_dir;
+    uint32_t h[JNL_WORDS];
     fat12_status_t st;
 
     if (!dir_target_ok(v, t->dir_target)) return FAT12_ERR_BAD_ARG;
@@ -308,31 +434,69 @@ static fat12_status_t commit(const fat12_vol_t *v, const txn_t *t)
     st = erase(j);
     if (st != FAT12_OK) return st;
 
-    st = stage(v, t, 0, v->fat_addr[0] + v->fat_sec, j + FAT12_SECTOR, &crc_fat);
+    st = stage(v, t, 0, v->fat_addr[0] + v->fat_sec, j + FAT12_SECTOR,
+               &h[H_FAT_NEW], &h[H_FAT_OLD]);
     if (st != FAT12_OK) return st;
     yield(v);
-    st = stage(v, t, 1, t->dir_target, j + 2u * FAT12_SECTOR, &crc_dir);
+    st = stage(v, t, 1, t->dir_target, j + 2u * FAT12_SECTOR, &h[H_DIR_NEW], &h[H_DIR_OLD]);
     if (st != FAT12_OK) return st;
     yield(v);
+    st = others_crc(v, t->dir_target, &h[H_OTHERS]);
+    if (st != FAT12_OK) return st;
 
     uint8_t raw[JNL_WORDS * 4u];
-    wr32(raw + 0u,  JNL_MAGIC);
-    wr32(raw + 4u,  JNL_VERSION);
-    wr32(raw + 8u,  v->fat_addr[0] + v->fat_sec);
-    wr32(raw + 12u, v->fat_addr[1] + v->fat_sec);
-    wr32(raw + 16u, t->dir_target);
-    wr32(raw + 20u, crc_fat);
-    wr32(raw + 24u, crc_dir);
-    wr32(raw + 28u, ~crc32_update(0xFFFFFFFFu, raw, 28u));
+    h[H_MAGIC]   = JNL_MAGIC;
+    h[H_VERSION] = JNL_VERSION;
+    h[H_FAT1]    = v->fat_addr[0] + v->fat_sec;
+    h[H_FAT2]    = v->fat_addr[1] + v->fat_sec;
+    h[H_DIR]     = t->dir_target;
+    for (uint32_t i = 0; i < H_CRC; i++) wr32(raw + 4u * i, h[i]);
+    h[H_CRC] = ~crc32_update(0xFFFFFFFFu, raw, 4u * H_CRC);
+    wr32(raw + 4u * H_CRC, h[H_CRC]);
 
     /* COMMIT POINT. Before this program the volume is unchanged; after it,
      * journal_recover() will finish the transaction whatever happens next. */
     st = wr(j, raw, sizeof raw);
     if (st != FAT12_OK) return st;
 
-    st = apply_journal(v, raw);
+    st = apply_journal(v, h);
     if (st != FAT12_OK) return st;
     return erase(j);   /* retire */
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+ * Journal inspection (`screen journal`)
+ * ═══════════════════════════════════════════════════════════════════ */
+
+static bool journal_cfg_ok(const fat12_cfg_t *cfg)
+{
+    return cfg != NULL && (cfg->journal % FAT12_SECTOR) == 0u &&
+           cfg->journal <= FLASH_REGION_CHIP_SIZE - FAT12_JOURNAL_SECTORS * FAT12_SECTOR;
+}
+
+fat12_status_t fat12_journal_read(const fat12_cfg_t *cfg, fat12_journal_info_t *out)
+{
+    jnl_t s;
+    if (out == NULL || !journal_cfg_ok(cfg)) return FAT12_ERR_BAD_ARG;
+    if (!flash_regions_ready()) return FAT12_ERR_NOT_WRITABLE;
+    fat12_status_t st = jnl_read(cfg->journal, &s);
+    if (st != FAT12_OK) return st;
+    memcpy(out->hdr, s.h, sizeof out->hdr);
+    memcpy(out->mark, s.mark, sizeof out->mark);
+    out->state = s.blank ? FAT12_JNL_BLANK
+               : !s.committed ? FAT12_JNL_UNCOMMITTED
+               : mark_is_set(s.mark[JNL_DONE]) ? FAT12_JNL_DONE
+               : FAT12_JNL_COMMITTED;
+    return FAT12_OK;
+}
+
+fat12_status_t fat12_journal_discard(const fat12_cfg_t *cfg)
+{
+    if (!journal_cfg_ok(cfg)) return FAT12_ERR_BAD_ARG;
+    if (!flash_regions_ready() || !writable(cfg->journal, FAT12_SECTOR)) {
+        return FAT12_ERR_NOT_WRITABLE;
+    }
+    return erase(cfg->journal);
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -439,7 +603,8 @@ fat12_status_t fat12_mount(fat12_vol_t *v, const fat12_cfg_t *cfg)
 
     /* ── Finish (or discard) an interrupted transaction ── */
     fat12_status_t st = journal_recover(v);
-    if (st != FAT12_OK) return st == FAT12_ERR_IO ? FAT12_ERR_IO : FAT12_ERR_NOT_WRITABLE;
+    if (st == FAT12_ERR_IO || st == FAT12_ERR_PENDING) return st;
+    if (st != FAT12_OK) return FAT12_ERR_NOT_WRITABLE;
 
     /* ── The two FAT copies must agree byte for byte ── */
     for (uint32_t off = 0; off < v->fat_bytes; off += 32u) {

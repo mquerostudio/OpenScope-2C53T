@@ -33,20 +33,50 @@
  *     both new sector images are written and verified in `journal`, a header
  *     with their CRCs commits them, and only then are the targets erased and
  *     rewritten. A power cut before the header leaves the volume as it was; a
- *     cut after it is finished by fat12_mount() on the next use. There is no
- *     state in which a target sector is torn and nothing can repair it.
+ *     cut after it is finished by fat12_mount() on the next use — which the
+ *     firmware makes the next BOOT (screenshot_boot_recover(), first thing
+ *     the display task does). The window that remains: a cut while a target
+ *     is being rewritten (~0.2-1.2 s per save) followed by booting a
+ *     DIFFERENT firmware (stock) before OpenScope runs again; that firmware
+ *     reads a torn sector and nothing here can prevent it. Every deliberate
+ *     reset and power-off path waits for a save in flight first
+ *     (screenshot_store_lock()), so only a real power loss or a hard reset can
+ *     open it.
  *  3. Data clusters are written and verified BEFORE the metadata transaction,
  *     so a cut while writing data leaves clusters the FAT still calls free.
  *  4. fat12_mount() refuses (FAT12_ERR_NOT_WRITABLE) a volume whose geometry is
  *     not the one this code understands, whose two FAT copies differ, or whose
  *     metadata the region layer will not let it write. It does not repair.
+ *  5. A replay never overwrites somebody else's write. A committed header can
+ *     outlive its transaction (cut during the retire erase), and stock or a PC
+ *     may write the volume before OpenScope mounts it again; replaying then
+ *     would erase their entries. So the journal records, besides the new
+ *     images: a DONE mark once every target is applied (never replay after
+ *     it); a BEGIN mark before each target is touched; the CRCs of the old
+ *     images; and a CRC of every other metadata sector (FAT sector 0 of both
+ *     copies, root sectors 1-3 — where stock's and a PC's allocations land).
+ *     Recovery replays only if that CRC is unchanged and every target it is
+ *     not in the middle of rewriting is still exactly the old image (not yet
+ *     begun) or the new one (finished). Anything else is a foreign write:
+ *     refuse, keep the header as evidence (`screen journal`).
+ *     Why not "bits are a superset of the old or new image" (2026-10-02
+ *     review): free FAT entries and free directory slots are 0x00, so a
+ *     foreign file added to them is a bit-superset of both images and would
+ *     be replayed over.
  *
  * THE JOURNAL (3 sectors at cfg.journal)
- *   +0x0000  header: u32[8] = magic, version, fat1 target, fat2 target,
- *            dir target, crc(FAT image), crc(dir image), crc(header[0..6])
+ *   +0x0000  header: u32[11] = magic, version (2), fat1 target, fat2 target,
+ *            dir target, crc(new FAT image), crc(new dir image),
+ *            crc(old FAT image), crc(old dir image), crc(other metadata),
+ *            crc(header[0..9])
+ *   +0x0040  marks: u32[4] = begin FAT2, begin FAT1, begin dir, done; each
+ *            0xFFFFFFFF until programmed to 0 (any other value = set: a torn
+ *            program of a mark only ever clears bits)
  *   +0x1000  new FAT sector image (written to BOTH FAT copies)
  *   +0x2000  new root-dir sector image
  * Little-endian on flash (both the AT32 and every host we test on are LE).
+ * A version-1 header (8 words, no marks; only ever written by pre-release
+ * builds of this branch) reads as never committed and is discarded.
  *
  * PORTABILITY: plain C + flash_regions.h, so tests/test_screenshot_store.c runs
  * this exact file against a NOR model.
@@ -60,6 +90,8 @@
 #define FAT12_SECTOR           4096u
 #define FAT12_MAX_CHAIN        16u      /* clusters per file this writer handles (64 KB) */
 #define FAT12_JOURNAL_SECTORS  3u
+#define FAT12_JNL_WORDS        11u      /* header words, see THE JOURNAL above   */
+#define FAT12_JNL_MARKS        4u       /* begin FAT2, begin FAT1, begin dir, done */
 #define FAT12_DIRENT_SIZE      32u
 #define FAT12_ATTR_ARCHIVE     0x20u
 
@@ -73,6 +105,8 @@ typedef enum {
     FAT12_ERR_NOT_FOUND,
     FAT12_ERR_EXISTS,
     FAT12_ERR_BAD_ARG,
+    FAT12_ERR_PENDING,        /* read-only mount: an interrupted transaction
+                                 is waiting in the journal (nothing written) */
 } fat12_status_t;
 
 typedef struct {
@@ -81,6 +115,8 @@ typedef struct {
     uint32_t win_hi;     /*   in [win_lo, win_hi) — sector-aligned           */
     uint32_t journal;    /* FAT12_JOURNAL_SECTORS sectors, sector-aligned    */
     void   (*yield)(void);  /* optional: called between sector-sized steps  */
+    bool     no_recover; /* read-only mount: never finish or discard a
+                            journal transaction; report FAT12_ERR_PENDING  */
 } fat12_cfg_t;
 
 typedef struct {
@@ -118,8 +154,33 @@ typedef const uint8_t *(*fat12_src_fn)(void *ctx, uint32_t off, uint32_t *avail)
 typedef bool (*fat12_dir_fn)(void *ctx, const fat12_dirent_t *e);
 
 /* Parse and check the volume, finish an interrupted journal transaction, and
- * check the two FAT copies agree. Must succeed before any other call. */
+ * check the two FAT copies agree. Must succeed before any other call.
+ * With cfg->no_recover nothing is ever written: a non-blank journal header
+ * returns FAT12_ERR_PENDING instead of being finished or discarded. */
 fat12_status_t fat12_mount(fat12_vol_t *v, const fat12_cfg_t *cfg);
+
+/* The journal header as it sits on flash, for `screen journal`. Needs only
+ * cfg->journal and a bound region layer — no mount, so it works exactly when
+ * a mount refuses. */
+typedef enum {
+    FAT12_JNL_BLANK = 0,      /* nothing pending                             */
+    FAT12_JNL_UNCOMMITTED,    /* torn or foreign bytes: discarded on mount   */
+    FAT12_JNL_COMMITTED,      /* a transaction a mount will finish (or refuse) */
+    FAT12_JNL_DONE,           /* applied; a mount only retires it            */
+} fat12_jnl_state_t;
+
+typedef struct {
+    fat12_jnl_state_t state;
+    uint32_t hdr[FAT12_JNL_WORDS];
+    uint32_t mark[FAT12_JNL_MARKS];
+} fat12_journal_info_t;
+
+fat12_status_t fat12_journal_read(const fat12_cfg_t *cfg, fat12_journal_info_t *out);
+
+/* Erase the journal header sector: the pending transaction is abandoned and
+ * the volume is left exactly as it is. The maintainer's way out of a
+ * refusal (`screen journal discard CONFIRM`); never called automatically. */
+fat12_status_t fat12_journal_discard(const fat12_cfg_t *cfg);
 
 fat12_status_t fat12_scan_root(const fat12_vol_t *v, fat12_dir_fn fn, void *ctx);
 

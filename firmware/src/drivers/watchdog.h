@@ -54,8 +54,9 @@ void health_checkin(int slot);
 
 /* Check in for whichever registered task is running now (no-op for a task
  * that never registered). For long operations that run inside one iteration
- * of a task's loop — screenshot_save() on the input task — so they need not
- * know their caller's slot. */
+ * of a task's loop — a screenshot save on the display task or the usb_dbg
+ * shell task, screenshot_store_lock() polling on whichever task resets or
+ * powers off — so they need not know their caller's slot. */
 void health_checkin_current(void);
 
 /* Run one health check cycle: update HWMs, check deadlines, feed or starve WDT.

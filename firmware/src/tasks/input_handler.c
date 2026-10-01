@@ -33,6 +33,7 @@
 #include "at32f403a_407.h"
 #include "button_scan.h"
 #include "settings_store.h"
+#include "screenshot_store.h"
 #include "task.h"
 #include <stdio.h>
 
@@ -132,6 +133,10 @@ void input_handle_settings_ok(void)
         case 10: /* Firmware Update -- reboot into DFU bootloader */
             {
                 extern void dfu_request_reboot(void);
+                /* A save in flight finishes first: a reset mid-apply tears
+                 * volume "2:" metadata (screenshot_store_lock). Bounded; the
+                 * lock is never given back — we reset. */
+                (void)screenshot_store_lock(SCREENSHOT_LOCK_TIMEOUT_MS);
                 /* Deliberate boundary: we are about to reboot, so anything
                  * still inside the settle window would be lost. */
                 (void)settings_store_flush(settings_now_ms());
@@ -366,16 +371,30 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
         if (current_mode == MODE_MULTIMETER) {
             meter_toggle_debug_overlay();
             send_cmd(dq, cmd);
-        } else {
+        } else if (current_mode == MODE_OSCILLOSCOPE) {
             /* Screenshot: the LCD shadow as SCRNnnnn.BMP in FAT volume "2:"
              * (util/screenshot_store.h). Queued, not called here: the
-             * display task runs screenshot_save() — it is the shadow's only
-             * writer, and the flash write chain needs ~1.1 KB of stack plus
-             * a 104 B exception frame — this task has 384 words in all. Its popup reports what
-             * happened ("Saved SCRN0007.BMP", "No space", "FAT not writable",
-             * "Busy", "Write failed") and is never "Saved" without a file. */
-            send_cmd(dq, DCMD_SCREENSHOT);
+             * display task runs it — the flash write chain needs ~1.1 KB of
+             * stack plus a 104 B exception frame, and this task has 384
+             * words in all. Its popup reports what happened ("Saved
+             * SCRN0007.BMP", "No space", "FAT not writable", "Busy",
+             * "Write failed") and is never "Saved" without a file.
+             * One request at a time: a second press while one is queued or
+             * running is "Busy", not a second file of the same frame; a
+             * request the full queue refuses is given back and says so. */
+            uint8_t sc = DCMD_SCREENSHOT;
+            if (!screenshot_request()) {
+                scope_show_popup("Busy");
+            } else if (xQueueSend(dq, &sc, 0) != pdTRUE) {
+                screenshot_request_cancel();
+                scope_show_popup("Busy");
+            }
         }
+        /* Signal generator / Settings: SAVE does nothing. The result popup
+         * is drawn only by the scope renderer, so a save there would write
+         * (or fail) with no feedback and leave a stale popup for the next
+         * visit to scope mode (review 2026-10-02). `screen save` saves any
+         * screen from the shell. */
         break;
 
     /* -- Auto ----------------------------------------------------- */
@@ -862,6 +881,13 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
              * The bootloader draws its own "firmware upgrade" screen, so no
              * delay/message here — reset immediately while MENU is still down. */
             if (button_scan_get_raw() & BTN_SCAN_MENU_MASK) {
+                /* This is how the owner goes back to stock: whatever boots
+                 * next may not be OpenScope, so it must not find volume "2:"
+                 * mid-rewrite. A save in flight (1.5-8 s) finishes first;
+                 * bounded, and the lock is never given back — we reset. If
+                 * MENU was released meanwhile the factory bootloader starts
+                 * the app instead of IAP mode: press MENU+POWER again. */
+                (void)screenshot_store_lock(SCREENSHOT_LOCK_TIMEOUT_MS);
                 /* Reboot boundary — same reasoning as the DFU entry above. */
                 (void)settings_store_flush(settings_now_ms());
                 __DSB();
@@ -869,13 +895,21 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
                 while (1) { }
             }
 
+            /* A save in flight finishes before the overlay is painted (the
+             * save streams and verifies the shadow this overlay draws into)
+             * and before the rail can drop. Waited silently — painting
+             * "Saving..." would be the very write that spoils it. Holding
+             * the store also keeps a shell `screen save` from starting under
+             * the countdown. */
+            bool store_locked = screenshot_store_lock(SCREENSHOT_LOCK_TIMEOUT_MS);
+
             /* Claim the screen. The display task keeps repainting live modes
              * every 50 ms tick, so an overlay drawn inline from this task was
              * overdrawn within one frame in scope mode ("flashing countdown",
-             * 2026-08-20). ui_modal_active makes the display task drop all
+             * 2026-08-20). A modal reference makes the display task drop all
              * rendering; the short delay lets a frame already in flight
              * finish before we paint over it. */
-            ui_modal_active = true;
+            ui_modal_take();
             vTaskDelay(pdMS_TO_TICKS(120));
 
             /* Countdown 3..2..1 while POWER button held. The full overlay is
@@ -894,8 +928,10 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
                     vTaskDelay(pdMS_TO_TICKS(50));
                     /* PC8 active LOW — if released, cancel */
                     if (GPIOC->idt & (1U << 8)) {
-                        /* Button released — cancel, hand the screen back */
-                        ui_modal_active = false;
+                        /* Button released — cancel, hand the screen and
+                         * the store back */
+                        ui_modal_release();
+                        if (store_locked) screenshot_store_unlock();
                         send_cmd(dq, DCMD_REDRAW_ALL);
                         goto power_done;
                     }
