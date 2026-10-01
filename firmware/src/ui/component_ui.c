@@ -136,6 +136,9 @@ void draw_component_test_screen(void)
     const char *type_name = (cfg->type < COMP_COUNT) ? comp_type_names[cfg->type] : "???";
     font_draw_string_center(LCD_WIDTH / 2, MODE_BAR_Y, type_name,
                             th->highlight, th->background, &font_large);
+    /* Every number on this screen comes from comp_test's synthetic samples
+     * (component_test.c), not from a probe. Say so where it is read. */
+    ui_draw_demo_tag(LCD_WIDTH - 6, MODE_BAR_Y + 6);
 
     /* Generate demo measurement result */
     comp_test_result_t result;
@@ -265,8 +268,6 @@ void draw_component_test_screen(void)
                          th->background, &font_medium);
     }
 
-    /* Navigation hint */
-    font_draw_string_center(LCD_WIDTH / 2, COMP_BOTTOM - 20,
-                            "SELECT:Type  OK:Back",
-                            th->text_secondary, th->background, &font_small);
+    /* No navigation line here: the menu's hint strip (hints.c
+     * H_S_COMPONENT) says what the keys do, in one place. */
 }

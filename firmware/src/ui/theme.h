@@ -51,4 +51,7 @@ const theme_t *theme_get(void);
 /* Get current theme ID */
 theme_id_t theme_get_id(void);
 
+/* Display name of any theme (Menu > Display > Theme), "?" out of range. */
+const char *theme_name(theme_id_t id);
+
 #endif /* THEME_H */

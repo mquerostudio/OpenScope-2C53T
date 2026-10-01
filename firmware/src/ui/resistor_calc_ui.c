@@ -307,6 +307,9 @@ void draw_resistor_calc_screen(void)
         format_r_value(measured_ohms, val_buf, sizeof(val_buf));
         font_draw_string(110, meas_y, val_buf,
                          th->ch2, th->background, &font_large);
+        /* resistor_calc_simulate_measure() invents this value (expected x
+         * 1.02); nothing was measured. */
+        ui_draw_demo_tag(LCD_WIDTH - 8, meas_y + 4);
 
         /* Deviation and pass/fail */
         float dev_pct = 0.0f;
@@ -346,12 +349,11 @@ void draw_resistor_calc_screen(void)
         font_draw_string(badge_w + 40, badge_y + 4, dev_buf,
                          result_color, th->background, &font_medium);
     } else {
-        font_draw_string(16, meas_y, "Press SELECT to measure",
+        font_draw_string(16, meas_y, "SELECT: simulated measure (DEMO)",
                          th->text_secondary, th->background, &font_small);
     }
 
-    /* Navigation hints */
-    font_draw_string_center(LCD_WIDTH / 2, LCD_HEIGHT - 34,
-                            "< > Band   ^ v Color   OK:Back",
-                            th->text_secondary, th->background, &font_small);
+    /* No navigation line here: the menu's hint strip (hints.c
+     * H_S_RESISTOR) says what the keys do, SELECT included — this line
+     * used to repeat it, minus SELECT and spelled differently. */
 }

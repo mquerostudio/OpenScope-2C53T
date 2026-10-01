@@ -55,4 +55,8 @@ int usb_debug_printf(const char *fmt, ...) __attribute__((format(printf, 1, 2)))
  */
 bool usb_debug_connected(void);
 
+/* "OpenScope <__DATE__> <__TIME__>": the build stamp STATUS reports and
+ * `version` prints (date and time from the same translation unit). */
+const char *usb_debug_fw_version(void);
+
 #endif /* USB_DEBUG_H */

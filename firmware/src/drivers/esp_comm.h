@@ -85,7 +85,11 @@
 /* STATUS payload v1 — explicit little-endian layout, NOT a C struct dump
  * (a struct's padding and enum width depend on the compiler):
  *   [0]    u8   proto_version   (ESP_PROTO_VERSION)
- *   [1]    u8   current_mode    (device_mode_t: 0 scope 1 meter 2 siggen 3 settings)
+ *   [1]    u8   current_mode    (device_mode_t: 0 scope 1 meter 2 siggen 3 settings;
+ *                               since 2026-10-02, 3 = the device menu or one of its
+ *                               tool screens is open over another mode, entered by
+ *                               MENU, and in the scope by CH1/CH2 twice, SELECT, PRM:
+ *                               docs/design/remote_protocol.md, "STATUS mode 3")
  *   [2]    u8   battery_pct     (0..100)
  *   [3]    u8   flags           bit0 charging, bit1 capture data ready,
  *                               bit2 battery critical, bit3 battery UNKNOWN

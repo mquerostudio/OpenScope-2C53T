@@ -52,6 +52,15 @@ typedef enum {
     TRIG_SRC_COUNT
 } trigger_source_t;
 
+/* Who owns the arrow keys in the scope time view (UX proposal 2026-10-02,
+ * section 2). One visible state instead of the old invisible MOVE cycle:
+ * the bottom bar boxes the owner and the hint strip names it. */
+typedef enum {
+    SCOPE_FOCUS_BASE = 0,   /* UP/DN = V/div of the active channel, L/R = time/div */
+    SCOPE_FOCUS_TRIGGER,    /* TRIGGER borrowed them: UP/DN level, L/R position    */
+    SCOPE_FOCUS_CURSOR,     /* MOVE borrowed them: they move the active cursor     */
+} scope_focus_t;
+
 /* ═══════════════════════════════════════════════════════════════════
  * Volts/div and timebase tables
  * ═══════════════════════════════════════════════════════════════════ */
@@ -83,9 +92,12 @@ typedef struct {
  * Cursor measurement types
  * ═══════════════════════════════════════════════════════════════════ */
 
-/* Scope waveform area boundaries (for cursor clamping) */
+/* Scope waveform area boundaries (for cursor clamping). BOT is the last
+ * VISIBLE plot row: the upper badge row starts at 184 (scope_ui.c
+ * BADGE_ROW2_Y, asserted there), and a volts cursor moved below it used to
+ * vanish under the badges while its dV kept changing. */
 #define CURSOR_SCOPE_TOP       18
-#define CURSOR_SCOPE_BOT       224
+#define CURSOR_SCOPE_BOT       183
 #define CURSOR_SCOPE_LEFT      0
 #define CURSOR_SCOPE_RIGHT     319
 #define CURSOR_SCOPE_HEIGHT    (CURSOR_SCOPE_BOT - CURSOR_SCOPE_TOP)
@@ -169,7 +181,27 @@ typedef struct {
      * trigger once it is time-ordered (EXP-53, dev plan 2.3), so any column
      * is reachable at 1 sample per pixel. Not persisted. */
     int16_t         trig_x;
+
+    /* Measurement badges the user has switched OFF (Menu > Measurements),
+     * one SCOPE_BADGE_* bit each. Stored as "hidden" rather than "shown" so
+     * that zero means today's behaviour: every badge visible. That is also
+     * what a settings record written before this field existed decodes to
+     * (config.h, scope_badge_hide). Persisted. */
+    uint8_t         badge_hide;
+
+    /* scope_focus_t: who owns the arrows. Session state, not persisted. */
+    uint8_t         focus;
 } scope_state_t;
+
+/* Bits of scope_state_t.badge_hide, in the order the badges are laid out. */
+#define SCOPE_BADGE_FREQ    0x01u
+#define SCOPE_BADGE_VPP     0x02u
+#define SCOPE_BADGE_VRMS    0x04u
+#define SCOPE_BADGE_DUTY    0x08u
+#define SCOPE_BADGE_PERIOD  0x10u
+#define SCOPE_BADGE_CH2PP   0x20u
+#define SCOPE_BADGE_COUNT   6u
+#define SCOPE_BADGE_ALL     0x3Fu
 
 /* ═══════════════════════════════════════════════════════════════════
  * Lookup tables (defined in scope_state.c)
@@ -211,8 +243,46 @@ void scope_adjust_timebase(scope_state_t *s, int direction);
 void scope_adjust_trigger_level(scope_state_t *s, int direction);
 void scope_toggle_running(scope_state_t *s);
 
+/* ── Who owns the arrows: the one transition table (UX piece 3) ──────
+ *
+ * Pure: (focus, cursor mode, key) -> (focus, cursor mode, open the menu?).
+ * input_handler.c applies the result; tests/test_scope_focus.c pins it.
+ *
+ *   TRIGGER  toggles TRIGGER focus (taking it from BASE or CURSOR; giving it
+ *            back always lands in BASE — cursors stay drawn, MOVE retakes them).
+ *   MOVE     with the arrows elsewhere: takes them for the cursors, turning
+ *            cursors on (Time) if they were off. With the arrows already on
+ *            the cursors: next cursor mode Time -> Volts -> Both -> Off; Off
+ *            hands the arrows back to BASE.
+ *   MENU     while TRIGGER or the cursors own the arrows: gives them back
+ *            to BASE, nothing else (cursors stay drawn; the hints say
+ *            "TRIG/MENU:Done" and "MENU:Done"). In BASE: open the menu.
+ *   CH       selecting another channel: the arrows go to its V/div (BASE).
+ */
+typedef enum {
+    SCOPE_FKEY_TRIGGER = 0,
+    SCOPE_FKEY_MOVE,
+    SCOPE_FKEY_MENU,
+    SCOPE_FKEY_CHANNEL,
+} scope_focus_key_t;
+
+typedef struct {
+    uint8_t focus;        /* scope_focus_t after the key   */
+    uint8_t cursor_mode;  /* cursor_mode_t after the key   */
+    bool    open_menu;    /* the key is MENU's "open"      */
+} scope_focus_step_t;
+
+scope_focus_step_t scope_focus_step(uint8_t focus, uint8_t cursor_mode,
+                                    scope_focus_key_t key);
+
 /* Cursor operations */
 void scope_cursor_cycle_mode(void);
+/* Set the cursor mode directly (Menu > Measurements > Cursors, MOVE),
+ * selecting the first cursor of the new mode exactly as
+ * scope_cursor_cycle_mode() does. Turning cursors OFF also hands a cursor
+ * focus back to BASE, so no path can leave the arrows owned by cursors that
+ * are not there. */
+void scope_cursor_set_mode(cursor_mode_t mode);
 void scope_cursor_next_sel(void);
 void scope_cursor_move(int16_t delta);
 

@@ -41,6 +41,9 @@ C_SOURCES += src/ui/meter_tier.c
 C_SOURCES += src/ui/siggen_ui.c
 C_SOURCES += src/ui/siggen_form.c
 C_SOURCES += src/ui/settings_ui.c
+C_SOURCES += src/ui/menu.c
+C_SOURCES += src/ui/menu_tree.c
+C_SOURCES += src/ui/hints.c
 C_SOURCES += src/ui/component_ui.c
 C_SOURCES += src/ui/resistor_calc_ui.c
 C_SOURCES += src/ui/bode_ui.c
@@ -713,6 +716,43 @@ $(BUILD_DIR)/test_scope_timebase: tests/test_scope_timebase.c src/ui/scope_timeb
 test-scope-timebase: $(BUILD_DIR)/test_scope_timebase
 	$<
 
+$(BUILD_DIR)/test_menu: tests/test_menu.c src/ui/menu.c src/ui/menu.h src/ui/menu_keys.h src/ui/ui.h src/ui/scope_view_pool.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/ui $< src/ui/menu.c -o $@
+
+# The single hierarchical menu's navigator (UX phase 1, piece 1): wrap and the
+# 7-row window, ENUM rows changed in place (wrap / clamp / unavailable options
+# skipped), CONFIRM rows that need a second OK, disabled rows that are shown but
+# never act, MENU back/close and the shortcut floor. Two negative controls: the
+# pinned-scroll submenu it replaced (the invisible "Trigger Edge" row) and a
+# frozen window must both be caught. Own .PHONY line, as test-fw-loader explains.
+.PHONY: test-menu
+test-menu: $(BUILD_DIR)/test_menu
+	$<
+
+$(BUILD_DIR)/test_hints: tests/test_hints.c src/ui/hints.c src/ui/hints.h src/fonts/font_small.c | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/ui -Isrc/fonts $< src/ui/hints.c src/fonts/font_small.c -o $@
+
+# The hint strip (UX phase 1, piece 2): every string measured in the device's
+# own font_small advances and required to fit the 316-px line (font.c drops a
+# glyph that would cross the edge, silently), and the state -> sentence mapping
+# pinned for every state that changes what a key does. Negative control: an
+# over-long line must be rejected by the same width checker.
+.PHONY: test-hints
+test-hints: $(BUILD_DIR)/test_hints
+	$<
+
+$(BUILD_DIR)/test_scope_focus: tests/test_scope_focus.c src/ui/scope_state.c src/ui/scope_state.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/ui $< src/ui/scope_state.c -o $@
+
+# Who owns the scope's arrow keys (UX phase 1, piece 3): the transition table
+# the hint strip describes, the invariant that cursors that are off never own
+# the arrows, and that TRIGGER/MOVE/MENU never change nothing visible (the old
+# MOVE cycled an invisible focus). Negative control: the step without its
+# invariant clamp must be caught.
+.PHONY: test-scope-focus
+test-scope-focus: $(BUILD_DIR)/test_scope_focus
+	$<
+
 $(BUILD_DIR)/test_scope_cursor: tests/test_scope_cursor.c src/ui/scope_cursor.c src/ui/scope_cursor.h \
                                 src/ui/scope_cal.c src/ui/scope_timebase.c src/ui/scope_probe.c | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Isrc/ui $< \
@@ -890,6 +930,23 @@ $(BUILD_DIR)/test_fft_live: tests/test_fft_live.c src/dsp/fft_live.c src/dsp/fft
 		$< src/dsp/fft_live.c src/dsp/fft.c src/dsp/shared_mem.c -lm -o $@
 
 test-fft-live: $(BUILD_DIR)/test_fft_live
+	$<
+
+# The shared pool's tenants (2026-10-02 review): the real fft.c, persistence.c
+# and shared_mem.c under AddressSanitizer. Replays the two NULL-pool crashes
+# (persistence off then decay; FFT released then SELECT), eviction in both
+# directions, and the view rule of src/ui/scope_view_pool.h. Negative control:
+# the old TIME-based view rule must be caught. See tests/test_shared_pool.c.
+$(BUILD_DIR)/test_shared_pool: tests/test_shared_pool.c src/dsp/fft.c src/dsp/fft.h \
+                               src/dsp/shared_mem.c src/dsp/shared_mem.h \
+                               src/ui/persistence.c src/ui/persistence.h \
+                               src/ui/scope_view_pool.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+		-fno-omit-frame-pointer -Isrc/dsp -Isrc/ui \
+		$< src/dsp/fft.c src/dsp/shared_mem.c src/ui/persistence.c -lm -o $@
+
+.PHONY: test-shared-pool
+test-shared-pool: $(BUILD_DIR)/test_shared_pool
 	$<
 
 # MCU-side trigger edge filter (trigger-modes S2 (c)): real EXP-55/56 records,

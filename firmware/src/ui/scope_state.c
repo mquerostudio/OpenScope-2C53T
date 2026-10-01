@@ -88,6 +88,8 @@ void scope_state_init(scope_state_t *s)
     s->true_scale = false;
     s->soft_trigger = true;
     s->trig_x = 160;
+    s->badge_hide = 0u;   /* every measurement badge shown */
+    s->focus = SCOPE_FOCUS_BASE;
 
     /* Cursor defaults */
     s->cursor.mode   = CURSOR_OFF;
@@ -185,8 +187,55 @@ void scope_toggle_running(scope_state_t *s)
 
 void scope_cursor_cycle_mode(void)
 {
+    scope_cursor_set_mode((cursor_mode_t)((g_scope.cursor.mode + 1) % CURSOR_MODE_COUNT));
+}
+
+scope_focus_step_t scope_focus_step(uint8_t focus, uint8_t cursor_mode,
+                                    scope_focus_key_t key)
+{
+    scope_focus_step_t r;
+    r.focus       = (focus <= SCOPE_FOCUS_CURSOR) ? focus : (uint8_t)SCOPE_FOCUS_BASE;
+    r.cursor_mode = (cursor_mode < CURSOR_MODE_COUNT) ? cursor_mode : (uint8_t)CURSOR_OFF;
+    r.open_menu   = false;
+
+    switch (key) {
+    case SCOPE_FKEY_TRIGGER:
+        r.focus = (r.focus == SCOPE_FOCUS_TRIGGER) ? SCOPE_FOCUS_BASE : SCOPE_FOCUS_TRIGGER;
+        break;
+    case SCOPE_FKEY_MOVE:
+        if (r.focus != SCOPE_FOCUS_CURSOR) {
+            if (r.cursor_mode == CURSOR_OFF) r.cursor_mode = CURSOR_VERTICAL;
+            r.focus = SCOPE_FOCUS_CURSOR;
+        } else {
+            r.cursor_mode = (uint8_t)((r.cursor_mode + 1u) % CURSOR_MODE_COUNT);
+            if (r.cursor_mode == CURSOR_OFF) r.focus = SCOPE_FOCUS_BASE;
+        }
+        break;
+    case SCOPE_FKEY_MENU:
+        /* Borrowed arrows go back first, from either borrower — the hint
+         * strip says "MENU:Done" for both. Only in BASE does MENU open the
+         * menu. (Until 2026-10-02 the cursors kept the arrows and MENU opened
+         * the menu, so the only hinted way back was MOVE all the way to Off,
+         * which threw the cursors away.) */
+        if (r.focus != SCOPE_FOCUS_BASE) r.focus = SCOPE_FOCUS_BASE;
+        else                             r.open_menu = true;
+        break;
+    case SCOPE_FKEY_CHANNEL:
+        r.focus = SCOPE_FOCUS_BASE;
+        break;
+    }
+    /* Invariant: the arrows are never owned by cursors that are off. */
+    if (r.focus == SCOPE_FOCUS_CURSOR && r.cursor_mode == CURSOR_OFF)
+        r.focus = SCOPE_FOCUS_BASE;
+    return r;
+}
+
+void scope_cursor_set_mode(cursor_mode_t mode)
+{
     cursor_state_t *c = &g_scope.cursor;
-    c->mode = (cursor_mode_t)((c->mode + 1) % CURSOR_MODE_COUNT);
+    c->mode = (mode < CURSOR_MODE_COUNT) ? mode : CURSOR_OFF;
+    if (c->mode == CURSOR_OFF && g_scope.focus == SCOPE_FOCUS_CURSOR)
+        g_scope.focus = SCOPE_FOCUS_BASE;
 
     switch (c->mode) {
     case CURSOR_VERTICAL:    c->active = CURSOR_SEL_V1; break;

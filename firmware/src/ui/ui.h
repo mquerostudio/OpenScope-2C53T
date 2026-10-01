@@ -20,7 +20,8 @@ typedef enum {
     MODE_OSCILLOSCOPE = 0,
     MODE_MULTIMETER,
     MODE_SIGNAL_GEN,
-    MODE_SETTINGS,
+    MODE_SETTINGS,      /* the single menu is open over one of the above
+                         * (menu_tree.h); the remote STATUS byte reads 3 */
     MODE_COUNT
 } device_mode_t;
 
@@ -88,6 +89,18 @@ typedef enum {
 } scope_view_t;
 #endif
 
+/* Scope TIME view bottom bar (UX phase 1, piece 2): two lines of font_small
+ * from SCOPE_BAR_TOP to the bottom of the panel — the state line (channels,
+ * trigger, run state, H=) and under it the hint strip. It starts above the
+ * plot's SCOPE_BOT (224): like the badges, it is furniture painted over the
+ * bottom of the 206-px trace transform, which stays untouched (scope_ui.c
+ * asserts the volts/div geometry on it). The badge rows sit just above, and
+ * the live compositor stops at the upper badge row. Other scope views and
+ * the other modes keep the one-line bar at LCD_HEIGHT - 16. */
+#define SCOPE_BAR_TOP      213
+#define SCOPE_BAR_STATE_Y  215   /* glyph rows 215..226 */
+#define SCOPE_BAR_HINT_Y   227   /* glyph rows 227..238 (font.c drops y+12 > 240) */
+
 /* ═══════════════════════════════════════════════════════════════════
  * Extern globals (defined in main.c, used by UI modules)
  * ═══════════════════════════════════════════════════════════════════ */
@@ -95,9 +108,6 @@ typedef enum {
 extern volatile device_mode_t current_mode;
 extern volatile startup_mode_t startup_mode;
 extern volatile uint32_t      uptime_seconds;
-extern volatile int8_t        settings_selected;  /* Selected menu item index */
-extern volatile int8_t        settings_depth;      /* 0=top, 1=sub-menu, 2=about, 3=osc-math, 4=component */
-extern volatile int8_t        settings_sub_selected; /* Sub-menu selection */
 extern volatile uint8_t       active_channel;      /* 0=CH1, 1=CH2 (for scope adjustments) */
 extern volatile uint8_t       meter_submode;       /* 0-10: current meter sub-mode */
 extern volatile uint8_t       meter_layout;        /* 0=full, 1=chart, 2=stats, 3=fuse */
@@ -137,9 +147,6 @@ extern volatile bool          math_enabled;
 extern volatile uint8_t       math_op;        /* math_op_t cast */
 extern volatile bool          persist_enabled;
 
-#define SETTINGS_ITEM_COUNT     12
-#define SETTINGS_OSC_ITEM_COUNT 8
-#define SETTINGS_ABOUT_LINES    5
 #define METER_SUBMODE_COUNT     11
 #define METER_LAYOUT_COUNT      4
 #define METER_LAYOUT_FULL       0
@@ -159,14 +166,8 @@ extern volatile bool          persist_enabled;
 #include "shared_mem.h"   /* waterfall history is a sub-tenant of the FFT pool region */
 extern volatile scope_view_t scope_view;
 
-/* Scope time view: what UP/DOWN adjust. false = volts/div of the active
- * channel (the default), true = the hardware trigger level. Toggled by MOVE
- * (2026-09-22). Read by the renderer to highlight the level marker. */
-extern volatile bool scope_trig_level_focus;
-
-/* Scope time view: LEFT/RIGHT move the trigger point on screen instead of
- * changing the timebase. MOVE cycles V/div -> Trig level -> Position. */
-extern volatile bool scope_hpos_focus;
+/* (scope_trig_level_focus / scope_hpos_focus, the invisible MOVE cycle, were
+ * replaced on 2026-10-02 by scope_state_t.focus — see scope_state.h.) */
 
 /* Where the trigger point landed in the last drawn window (column, -1 = free
  * run) and how it was found (0 none, 1 soft midline, 2 hardware level
@@ -181,9 +182,15 @@ extern fft_result_t     fft_result;
  * ═══════════════════════════════════════════════════════════════════ */
 
 /* status_bar.c */
+/* A small filled "DEMO" tag whose right edge is at x_right: the label for any
+ * screen whose numbers are synthetic (UX proposal section 7). */
+void ui_draw_demo_tag(uint16_t x_right, uint16_t y);
 void draw_status_bar(void);
 void status_bar_invalidate(void);
 void draw_info_bar(void);
+/* The hint-strip sentence for the current state (hints.c), or NULL where the
+ * mode has none. A string literal: its address is a redraw-epoch term. */
+const char *ui_hint_now(void);
 void draw_splash(void);
 
 /* scope_ui.c */

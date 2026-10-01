@@ -66,8 +66,27 @@
 #define BADGE_ROW_Y     (SCOPE_DBG_Y - BADGE_H - 2)
 #define BADGE_ROW2_Y    (BADGE_ROW_Y - BADGE_H - 1)
 #else
-#define BADGE_ROW_Y     (SCOPE_BOT - BADGE_H - 2)
+/* Directly above the two-line bottom bar (ui.h SCOPE_BAR_TOP). Until
+ * 2026-10-02 row 1 sat at SCOPE_BOT - BADGE_H - 2 = 208 over a one-line bar;
+ * the hint strip needed one more text line, taken here from the bottom of
+ * the trace band (9 px), not from the plot geometry. */
+#define BADGE_ROW_Y     (SCOPE_BAR_TOP - BADGE_H)
 #define BADGE_ROW2_Y    (BADGE_ROW_Y - BADGE_H - 1)
+#endif
+_Static_assert(BADGE_ROW_Y + BADGE_H <= SCOPE_BAR_TOP,
+               "badge row 1 must end above the bottom bar");
+
+/* The VISIBLE plot band ends where the upper badge row starts: the trace
+ * transform still spans SCOPE_TOP..SCOPE_BOT (the V/div geometry is asserted
+ * on it), but rows BADGE_ROW2_Y.. are always covered by the badges and the
+ * bar, and the live compositor stops there. Anything the user steers — the
+ * trigger-level marker, the volts cursors — is pinned inside the visible
+ * band, so it cannot vanish while its readout keeps changing (review
+ * 2026-10-02: H2 at y=187, the level line below the badges). */
+#define TRIG_MARK_BOT   (BADGE_ROW2_Y - 3)   /* the marker's arrow is 5 rows tall */
+#ifndef SCOPE_DEBUG_OVERLAY
+_Static_assert(CURSOR_SCOPE_BOT == BADGE_ROW2_Y - 1,
+               "volts cursors must clamp to the last visible plot row (scope_state.h)");
 #endif
 
 /*
@@ -154,7 +173,7 @@ static void draw_trigger_indicator(const scope_state_t *ss, const theme_t *th,
                                    int16_t trig_y)
 {
     if (trig_y < SCOPE_TOP + 2) trig_y = SCOPE_TOP + 2;
-    if (trig_y > SCOPE_BOT - 3) trig_y = SCOPE_BOT - 3;
+    if (trig_y > TRIG_MARK_BOT) trig_y = TRIG_MARK_BOT;   /* pinned at the edge */
 
     /* Right-edge arrow: small triangle pointing left */
     uint16_t ax = LCD_WIDTH - 1;
@@ -170,7 +189,8 @@ static void draw_trigger_indicator(const scope_state_t *ss, const theme_t *th,
 
     /* Dotted horizontal line at trigger level; denser while UP/DOWN are
      * adjusting it, so the user can see which control the arrows own. */
-    for (uint16_t x = 0; x < LCD_WIDTH - 6; x += (scope_trig_level_focus ? 2u : 4u))
+    for (uint16_t x = 0; x < LCD_WIDTH - 6;
+         x += (ss->focus == SCOPE_FOCUS_TRIGGER ? 2u : 4u))
         lcd_set_pixel(x, (uint16_t)trig_y, th->trigger);
 
     /* Trigger edge indicator (small arrow next to the trigger arrow) */
@@ -481,6 +501,24 @@ _Static_assert(SCOPE_CURSOR_SAMPLES_PER_PIXEL == 1.0f,
  * quantities raw for the bench, from the same sources, so what EXP-19
  * validates is what the screen shows.
  */
+/* Badge cells, filled in order and PACKED: Menu > Measurements can hide any
+ * badge, and a hidden one leaves no hole — the next shown badge takes its
+ * cell. Cells 0-3 are row 1 (lower), 4-7 row 2; what is left of row 2 after
+ * the last badge holds the legend. */
+typedef struct {
+    uint8_t  cell;
+} badge_cursor_t;
+
+static bool badge_place(badge_cursor_t *bc, uint8_t hide, uint8_t bit,
+                        uint16_t *x, uint16_t *y)
+{
+    if (hide & bit) return false;
+    const uint8_t c = bc->cell++;
+    *x = (uint16_t)(2 + (c & 3u) * (BADGE_W + 2));
+    *y = (c < 4u) ? BADGE_ROW_Y : BADGE_ROW2_Y;
+    return true;
+}
+
 static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
 {
     char buf[16];
@@ -491,10 +529,18 @@ static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
     const bool have2 = ss->ch2.enabled &&
                        measure_live_channel(fpga_get_ch2_buf(), &m2);
     const uint16_t na = th->text_secondary;   /* dim: nothing to report */
+    /* A channel switched off in the menu reads "off", not "--": the legend
+     * explains "--" as missing timebase/calibration, which is not why. */
+    const char *const na1 = ss->ch1.enabled ? MEAS_NA : "off";
+    const char *const na2 = ss->ch2.enabled ? MEAS_NA : "off";
+    const uint8_t hide = ss->badge_hide;
+    badge_cursor_t bc = { 0u };
+    uint16_t x = 2, y = BADGE_ROW_Y;
 
-    /* ── Row 1 — CH1 ─────────────────────────────────────────────── */
-    uint16_t x = 2;
-    uint16_t y1 = BADGE_ROW_Y;
+    /* The badge rows are fixed furniture: clear both so a badge hidden since
+     * the last paint does not linger. */
+    lcd_fill_rect(0, BADGE_ROW2_Y, LCD_WIDTH, (uint16_t)(BADGE_ROW_Y + BADGE_H - BADGE_ROW2_Y),
+                  th->background);
 
     /*
      * Freq — spectral, not edge-counted, and it declines rather than guess.
@@ -538,7 +584,10 @@ static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
                        "estimator window must match the capture buffer");
 
         bool fe = false;
-        if (have1) {
+        /* Per is 1/Freq, so the estimate runs while either badge is shown. */
+        const bool want_hz = (hide & (SCOPE_BADGE_FREQ | SCOPE_BADGE_PERIOD))
+                             != (SCOPE_BADGE_FREQ | SCOPE_BADGE_PERIOD);
+        if (have1 && want_hz) {
             for (int attempt = 0; attempt < 3; attempt++) {
                 uint32_t g0 = fpga_acq_frame_generation();
                 fe = scope_freq_estimate((const uint8_t *)fpga_get_ch1_buf(),
@@ -547,7 +596,12 @@ static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
                     break;
             }
         }
-        if (fe) {
+        /* The hold only advances while someone is reading it: with Freq and
+         * Per both hidden no estimate runs, and counting those frames as
+         * refusals would make a re-shown badge start from an expired hold. */
+        if (!want_hz) {
+            /* hold frozen */
+        } else if (fe) {
             freq_hz = fr.hz;
             freq_stale = 0u;
         } else if (freq_stale < FREQ_HOLD_FRAMES) {
@@ -556,52 +610,56 @@ static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
             freq_hz = 0.0f;
         }
 
-        if (freq_hz > 0.0f) {
-            fmt_hz(buf, sizeof(buf), freq_hz);
-            draw_one_badge(x, y1, "Freq", buf, th->ch1, th);
-        } else {
-            draw_one_badge(x, y1, "Freq", MEAS_NA, na, th);
+        if (badge_place(&bc, hide, SCOPE_BADGE_FREQ, &x, &y)) {
+            if (freq_hz > 0.0f && ss->ch1.enabled) {   /* no held reading of an off channel */
+                fmt_hz(buf, sizeof(buf), freq_hz);
+                draw_one_badge(x, y, "Freq", buf, th->ch1, th);
+            } else {
+                draw_one_badge(x, y, "Freq", na1, na, th);
+            }
         }
     }
-    x += BADGE_W + 2;
 
     /* Calibrated ranges show volts; all others fall back to ADC counts. */
     const float k1 = scope_cal_volts_per_count(1u, ss->ch1.vdiv_idx);
 
-    if (have1) {
+    if (!badge_place(&bc, hide, SCOPE_BADGE_VPP, &x, &y)) {
+        /* hidden */
+    } else if (have1) {
         /* pp_robust, not pp: raw max-min is noise-inflated by +4..+10% of
          * the commanded amplitude (EXP-19) — see scope_measure.h. */
         if (k1 > 0.0f) fmt_volts(buf, sizeof(buf), (float)m1.pp_robust * k1);
         else           fmt_counts(buf, sizeof(buf), m1.pp_robust);
-        draw_one_badge(x, y1, "Vpp", buf, th->ch1, th);
+        draw_one_badge(x, y, "Vpp", buf, th->ch1, th);
     } else {
-        draw_one_badge(x, y1, "Vpp", MEAS_NA, na, th);
+        draw_one_badge(x, y, "Vpp", na1, na, th);
     }
-    x += BADGE_W + 2;
 
-    if (have1) {
+    if (!badge_place(&bc, hide, SCOPE_BADGE_VRMS, &x, &y)) {
+        /* hidden */
+    } else if (have1) {
         if (k1 > 0.0f) fmt_volts(buf, sizeof(buf), m1.ac_rms * k1);
         else           fmt_counts(buf, sizeof(buf), (unsigned)(m1.ac_rms + 0.5f));
-        draw_one_badge(x, y1, "Vrms", buf, th->ch1, th);
+        draw_one_badge(x, y, "Vrms", buf, th->ch1, th);
     } else {
-        draw_one_badge(x, y1, "Vrms", MEAS_NA, na, th);
+        draw_one_badge(x, y, "Vrms", na1, na, th);
     }
-    x += BADGE_W + 2;
 
-    if (have1 && m1.level_valid) {
+    if (!badge_place(&bc, hide, SCOPE_BADGE_DUTY, &x, &y)) {
+        /* hidden */
+    } else if (have1 && m1.level_valid) {
         fmt_tenths(buf, sizeof(buf), m1.duty_pct, "%");
-        draw_one_badge(x, y1, "Duty", buf, th->ch1, th);
+        draw_one_badge(x, y, "Duty", buf, th->ch1, th);
     } else {
         /* Flat/near-flat record: the mid-level threshold would be sitting
          * inside the noise, so a duty figure would be measuring dither. */
-        draw_one_badge(x, y1, "Duty", MEAS_NA, na, th);
+        draw_one_badge(x, y, "Duty", na1, na, th);
     }
 
-    /* ── Row 2 — period, CH2, and the legend ─────────────────────── */
-    x = 2;
-    uint16_t y2 = BADGE_ROW2_Y;
-
-    if (freq_hz > 0.0f) {
+    /* ── Period, CH2, and the legend ─────────────────────────────── */
+    if (!badge_place(&bc, hide, SCOPE_BADGE_PERIOD, &x, &y)) {
+        /* hidden */
+    } else if (freq_hz > 0.0f && ss->ch1.enabled) {
         /*
          * SECONDS, derived as 1/Freq from the SPECTRAL estimate above — the
          * one estimator this project trusts (S3: held-out fixture, never
@@ -611,28 +669,33 @@ static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
          * badge, so the two can never disagree on the screen.
          */
         fmt_seconds(buf, sizeof(buf), 1.0f / freq_hz);
-        draw_one_badge(x, y2, "Per", buf, th->ch1, th);
+        draw_one_badge(x, y, "Per", buf, th->ch1, th);
     } else if (have1 && m1.period_valid) {
         /* No trustworthy Hz (unmeasured code, or the estimator declined and
          * the hold expired): fall back to the crossing count in honest
          * SAMPLES, never converted (EXP-13). */
         snprintf(buf, sizeof(buf), "%usmp",
                  (unsigned)(m1.period_samples + 0.5f));
-        draw_one_badge(x, y2, "Per", buf, th->ch1, th);
+        draw_one_badge(x, y, "Per", buf, th->ch1, th);
     } else {
-        draw_one_badge(x, y2, "Per", MEAS_NA, na, th);
+        draw_one_badge(x, y, "Per", na1, na, th);
     }
-    x += BADGE_W + 2;
 
-    if (have2) {
+    if (!badge_place(&bc, hide, SCOPE_BADGE_CH2PP, &x, &y)) {
+        /* hidden */
+    } else if (have2) {
         const float k2 = scope_cal_volts_per_count(2u, ss->ch2.vdiv_idx);
         if (k2 > 0.0f) fmt_volts(buf, sizeof(buf), (float)m2.pp_robust * k2);
         else           fmt_counts(buf, sizeof(buf), m2.pp_robust);
-        draw_one_badge(x, y2, "CH2pp", buf, th->ch2, th);
+        draw_one_badge(x, y, "CH2pp", buf, th->ch2, th);
     } else {
-        draw_one_badge(x, y2, "CH2pp", MEAS_NA, na, th);
+        draw_one_badge(x, y, "CH2pp", na2, na, th);
     }
-    x += BADGE_W + 2;
+
+    /* The legend takes the rest of row 2, after the last shown badge there
+     * (all of row 2 when four or fewer badges are shown). */
+    const uint16_t y2 = BADGE_ROW2_Y;
+    x = (bc.cell <= 4u) ? 2u : (uint16_t)(2 + (bc.cell - 4u) * (BADGE_W + 2));
 
     /*
      * The legend is what makes the "--" and the "cnt" suffix readable
@@ -640,12 +703,18 @@ static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
      * trace is real and why the missing values are missing.
      */
     {
-        const char *note = (have1 || have2) ? "cnt=ADC raw  --=no tb/cal"
-                                            : "DEMO trace - no capture";
+        /* Real or DEMO is a property of the CAPTURE, not of whether a channel
+         * produced a badge: with both channels off there are no badges, but
+         * the capture is still live and no demo trace is drawn — the legend
+         * used to claim "DEMO trace" there. draw_demo_waveform() keys on the
+         * same latch. */
+        const bool live = scope_acquisition_ready();
+        const char *note = live ? "cnt=ADC raw  --=no tb/cal"
+                                : "DEMO trace - no capture";
         lcd_fill_rect(x, y2, (uint16_t)(LCD_WIDTH - x), BADGE_H,
                       th->background);
         if (font_string_width(note, &font_small) > LCD_WIDTH - x)
-            note = (have1 || have2) ? "--=no tb/cal" : "DEMO trace";
+            note = live ? "--=no tb/cal" : "DEMO trace";
         font_draw_string(x, y2 + 1, note, na, th->background, &font_small);
     }
 }
@@ -665,9 +734,15 @@ static void draw_popup_box(const theme_t *th)
     lcd_fill_rect(POPUP_X, POPUP_Y, 1, POPUP_H, th->highlight);
     lcd_fill_rect(POPUP_X + POPUP_W - 1, POPUP_Y, 1, POPUP_H, th->highlight);
 
-    /* Centered text */
-    font_draw_string_center(LCD_WIDTH / 2, POPUP_Y + 10, popup_text,
-                            th->text_primary, th->background, &font_large);
+    /* Centered text, in font_large when it fits the box and font_medium
+     * otherwise. Glyphs past the box are not erased by the live compositor
+     * (its hole is exactly the box), so an over-wide popup used to leave its
+     * ends scribbled over the trace: "Trig +100  code 255" is 220 px and
+     * "CH1 ~10.37V NOT SET" 242 px in font_large, against a 200 px box. */
+    const font_t *f = (font_string_width(popup_text, &font_large) <= POPUP_W - 8)
+                      ? &font_large : &font_medium;
+    font_draw_string_center(LCD_WIDTH / 2, (f == &font_large) ? POPUP_Y + 6 : POPUP_Y + 10,
+                            popup_text, th->text_primary, th->background, f);
     popup_painted = true;
 }
 
@@ -731,6 +806,13 @@ typedef struct {
     int16_t y_top, y_bot;
     int     h, span;
     uint8_t mn;
+    /* TRUE SCALE (scope_state.h true_scale): draw_channel_fixed()'s transform,
+     * a fixed SCOPE_H/256 px per count about `center`, instead of autofit.
+     * Lives here so the live compositor and the trigger marker honour the
+     * Display > Scale row too — until 2026-10-02 only the full path did, so
+     * a true-scale trace flipped back to autofit on every live frame. */
+    bool    fixed;
+    uint8_t center;
 } autofit_t;
 
 static void autofit_prep(autofit_t *a, const volatile uint8_t *buf,
@@ -754,11 +836,33 @@ static void autofit_prep(autofit_t *a, const volatile uint8_t *buf,
     a->h     = h;
     a->span  = span;
     a->mn    = mn;
+    a->fixed = false;
+    a->center = 128u;
+}
+
+/* The true-scale variant: exactly draw_channel_fixed()'s mapping and clamp.
+ * h/span are set so autofit_counts_per_pixel() returns its 256/SCOPE_H. */
+static void autofit_fixed_prep(autofit_t *a, int16_t y_top, int16_t y_bot,
+                               uint8_t center)
+{
+    a->on     = true;
+    a->y_top  = y_top;
+    a->y_bot  = y_bot;
+    a->h      = SCOPE_H;
+    a->span   = 256;
+    a->mn     = 0;
+    a->fixed  = true;
+    a->center = center;
 }
 
 static inline int16_t autofit_y(const autofit_t *a, uint8_t v)
 {
-    int yy = (int)(a->y_bot - 2) - ((int)((int)v - a->mn) * a->h) / a->span;
+    int yy;
+    if (a->fixed)
+        yy = (int)(int16_t)((a->y_top + a->y_bot) / 2)
+             - ((int)v - (int)a->center) * SCOPE_H / 256;
+    else
+        yy = (int)(a->y_bot - 2) - ((int)((int)v - a->mn) * a->h) / a->span;
     if (yy < a->y_top) yy = a->y_top;
     if (yy >= a->y_bot) yy = a->y_bot - 1;
     return (int16_t)yy;
@@ -830,8 +934,9 @@ static float autofit_counts_per_pixel(const autofit_t *a)
  * The code is the one fpga.c records as written (fpga_acq_trig_code_get),
  * not recomputed from the UI level: report the wire, not the intent.
  *
- * Not covered: the opt-in true-scale view (the live compositor ignores it
- * too); a band with no data falls back to the old pixel convention.
+ * True scale goes through the same autofit_t (its `fixed` variant), so the
+ * marker sits on the true-scale trace too. A band with no data falls back to
+ * the old pixel convention.
  */
 static uint16_t scope_soft_trigger_offset(const scope_state_t *ss,
                                           const volatile uint8_t *src_buf);
@@ -858,12 +963,19 @@ static int16_t trigger_marker_y_full(const scope_state_t *ss)
     const bool c1 = ss->ch1.enabled, c2 = ss->ch2.enabled;
     const volatile uint8_t *src = src2 ? b2 : b1;
     uint16_t toff = scope_soft_trigger_offset(ss, src);
-    autofit_t a = { false, 0, 0, 0, 8, 0 };
-    if (c1 && c2)
-        autofit_prep(&a, src + toff, src2 ? (int16_t)(SCOPE_MID_Y + 1) : (int16_t)SCOPE_TOP,
-                                     src2 ? (int16_t)SCOPE_BOT : (int16_t)(SCOPE_MID_Y - 1));
-    else if (src2 ? c2 : c1)
-        autofit_prep(&a, src + toff, SCOPE_TOP, SCOPE_BOT);
+    autofit_t a = { false, 0, 0, 0, 8, 0, false, 128 };
+    const bool fx = ss->true_scale &&
+                    scope_cal_true_scale_ok(src2 ? 2u : 1u,
+                                            src2 ? ss->ch2.vdiv_idx : ss->ch1.vdiv_idx);
+    int16_t yt = SCOPE_TOP, yb = SCOPE_BOT;
+    if (c1 && c2) {
+        yt = src2 ? (int16_t)(SCOPE_MID_Y + 1) : (int16_t)SCOPE_TOP;
+        yb = src2 ? (int16_t)SCOPE_BOT : (int16_t)(SCOPE_MID_Y - 1);
+    }
+    if ((c1 && c2) || (src2 ? c2 : c1)) {
+        if (fx) autofit_fixed_prep(&a, yt, yb, 128u);
+        else    autofit_prep(&a, src + toff, yt, yb);
+    }
     return trigger_marker_y(ss, &a);
 }
 
@@ -1312,6 +1424,23 @@ static void draw_cursors(void)
                                "H2", h2_active ? color_active : color_inactive,
                                h2_active ? color_active : color_inactive, &font_small);
     }
+}
+
+/* Cursor readouts, drawn INTO the badge rows while cursors are on (layer 10
+ * of draw_scope_screen picks either these or the measurement badges). They
+ * used to sit at SCOPE_BOT-28 / -13, underneath the badges drawn after them,
+ * i.e. invisible; the badge rows are the one band no layer paints over. The
+ * mode tag is boxed while the cursors own the arrows (scope_state.h focus). */
+static void draw_cursor_readouts(void)
+{
+    const scope_state_t *ss = scope_state_get();
+    const cursor_state_t *c = &ss->cursor;
+    const theme_t *th = theme_get();
+
+    if (c->mode == CURSOR_OFF) return;
+
+    lcd_fill_rect(0, BADGE_ROW2_Y, LCD_WIDTH,
+                  (uint16_t)(BADGE_ROW_Y + BADGE_H - BADGE_ROW2_Y), th->background);
 
     /*
      * Delta readout.
@@ -1342,8 +1471,8 @@ static void draw_cursors(void)
      * but left it disconnected from the tables that had just been measured.
      * The floats are gone; there is no second copy of either constant now.
      */
-    uint16_t badge_y = SCOPE_BOT - 28;
-    uint16_t badge_x = 4;
+    uint16_t badge_y = BADGE_ROW2_Y + 1;     /* row 2: dt, dV  */
+    uint16_t badge_x = 4;                    /* row 1: 1/dt, mode tag */
     char buf[24];
     char label[40];
 
@@ -1363,8 +1492,8 @@ static void draw_cursors(void)
         scope_cursor_reading_t f = scope_cursor_one_over_dt(ss->timebase_idx, dx);
         scope_cursor_format(&f, buf, sizeof(buf));
         snprintf(label, sizeof(label), "1/dt=%s", buf);
-        lcd_fill_rect(badge_x, badge_y + 14, 100, 13, th->background);
-        font_draw_string(badge_x, badge_y + 14, label,
+        lcd_fill_rect(badge_x, BADGE_ROW_Y + 1, 100, 13, th->background);
+        font_draw_string(badge_x, BADGE_ROW_Y + 1, label,
                          th->highlight, th->highlight, &font_small);
     }
 
@@ -1409,8 +1538,10 @@ static void draw_cursors(void)
                          th->highlight, th->highlight, &font_small);
     }
 
-    /* Cursor mode indicator */
+    /* Cursor mode and the cursor the arrows move ("CUR:TV H1"), boxed while
+     * the cursors own the arrows — the same marker the bottom bar uses. */
     {
+        static const char *const sel_names[] = { "V1", "V2", "H1", "H2" };
         const char *mode_str;
         switch (c->mode) {
         case CURSOR_VERTICAL:    mode_str = "CUR:T"; break;
@@ -1418,8 +1549,18 @@ static void draw_cursors(void)
         case CURSOR_BOTH:        mode_str = "CUR:TV"; break;
         default:                 mode_str = ""; break;
         }
-        font_draw_string_right(LCD_WIDTH - 4, SCOPE_BOT - 13,
-                               mode_str, th->highlight, th->highlight, &font_small);
+        snprintf(label, sizeof(label), "%s %s", mode_str,
+                 (c->active <= CURSOR_SEL_H2) ? sel_names[c->active] : "?");
+        const uint16_t w = font_string_width(label, &font_small);
+        const uint16_t tx = (uint16_t)(LCD_WIDTH - w - 8);
+        if (ss->focus == SCOPE_FOCUS_CURSOR) {
+            lcd_fill_rect(tx, BADGE_ROW_Y, (uint16_t)(w + 6), BADGE_H, th->highlight);
+            font_draw_string((uint16_t)(tx + 3), BADGE_ROW_Y + 1, label,
+                             th->background, th->highlight, &font_small);
+        } else {
+            font_draw_string((uint16_t)(tx + 3), BADGE_ROW_Y + 1, label,
+                             th->highlight, th->background, &font_small);
+        }
     }
 }
 
@@ -1427,9 +1568,28 @@ static void draw_cursors(void)
  * Persistence overlay
  * ═══════════════════════════════════════════════════════════════════ */
 
+/* The persistence and math overlays below feed SYNTHETIC waveforms (a sine,
+ * a sine x square), not the capture. They are drawn only while there is no
+ * live capture — i.e. over the DEMO trace — and carry a DEMO tag there (UX
+ * proposal sections 0 and 7). Over a live trace they were a fake signal
+ * pasted onto a real one, untagged, flashing for one frame after each button
+ * press (the live compositor draws neither). The menu refuses switching them
+ * on while capture runs (menu_tree.c) and says why; a math setting restored
+ * from flash stays set but is not drawn, and its row's note says so. */
+static bool demo_overlays_allowed(void)
+{
+    return !scope_acquisition_ready();
+}
+
 static void draw_persistence_overlay(uint32_t frame)
 {
-    if (!persist_enabled) return;
+    if (!persist_enabled || !demo_overlays_allowed()) return;
+    /* The pool may have gone to another tenant since it was switched on (a
+     * spectrum view's FFT, say): re-claim it rather than draw nothing. */
+    if (!persist_is_initialized()) {
+        persist_init();
+        persist_set_mode(PERSIST_MEDIUM);
+    }
 
     /* Feed demo waveform y-values into persistence buffer */
     static const int8_t sin_lut_p[64] = {
@@ -1472,7 +1632,7 @@ static void draw_persistence_overlay(uint32_t frame)
 
 static void draw_math_waveform(uint32_t frame)
 {
-    if (!math_enabled) return;
+    if (!math_enabled || !demo_overlays_allowed()) return;
 
     const theme_t *th = theme_get();
 
@@ -1506,6 +1666,19 @@ static void draw_math_waveform(uint32_t frame)
     const char *name = math_channel_name((math_op_t)math_op);
     font_draw_string(130, SCOPE_TOP, "MATH:", th->warning, th->warning, &font_small);
     font_draw_string(170, SCOPE_TOP, name, th->warning, th->warning, &font_small);
+    /* Computed from a synthetic A and B, not from CH1/CH2. */
+    ui_draw_demo_tag((uint16_t)(170 + font_string_width(name, &font_small) + 40), SCOPE_TOP);
+}
+
+/* The persistence layer is drawn under the grid, so its DEMO tag is drawn
+ * here, on top, under the trigger-status badge (top right). */
+static void draw_persistence_tag(const theme_t *th)
+{
+    if (!persist_enabled || !demo_overlays_allowed()) return;
+    const uint16_t y = SCOPE_TOP + 18;
+    ui_draw_demo_tag(LCD_WIDTH - 2, y);
+    font_draw_string_right((uint16_t)(LCD_WIDTH - 2 - font_string_width("DEMO", &font_small) - 10),
+                           y, "Persist", th->warning, th->background, &font_small);
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -1867,9 +2040,7 @@ void draw_xy_screen(void)
     const uint16_t cx   = x0 + side / 2;
     const uint16_t cy   = y0 + side / 2;
 
-    /* One-time bring-up: offset DACs (CH1 DAC1 + CH2 TMR13/PA6) and the shared
-     * persistence buffer, borrowed here for the phosphor trail (X-Y and the
-     * time-domain persistence overlay never run at once). */
+    /* One-time bring-up: offset DACs (CH1 DAC1 + CH2 TMR13/PA6). */
     static bool xy_init = false;
     static int  xy_dac1 = 2048, xy_dac2 = 2048;
     if (!xy_init) {
@@ -1877,10 +2048,18 @@ void draw_xy_screen(void)
         scope_trigger_ch2_init();
         scope_trigger_dac_raw((uint16_t)xy_dac1);
         scope_trigger_ch2_raw((uint16_t)xy_dac2);
-        if (!persist_is_initialized()) persist_init();
+        xy_init = true;
+    }
+    /* EVERY frame: the shared persistence buffer, borrowed here for the
+     * phosphor trail. It used to be claimed once, inside the block above, and
+     * Menu > Display > Persistence Off (persist_deinit) or any other tenant of
+     * the pool could take it away afterwards — the next persist_decay() then
+     * cleared 65,920 bytes from address 0. persistence.c now refuses to touch
+     * a buffer it does not own; this re-claims it so the trail comes back. */
+    if (!persist_is_initialized()) {
+        persist_init();
         persist_set_mode(PERSIST_LOW);             /* short phosphor tail */
         persist_clear();
-        xy_init = true;
     }
 
     /* Margins + title: background repaint of the strips either side of the
@@ -2050,8 +2229,9 @@ void draw_scope_screen(uint32_t frame)
             }
     }
 
-    /* Layer 6: Math channel overlay */
+    /* Layer 6: Math channel overlay (DEMO; no live capture only) */
     draw_math_waveform(frame);
+    draw_persistence_tag(th);
 
     /* Layer 7: Cursor lines */
     draw_cursors();
@@ -2062,8 +2242,12 @@ void draw_scope_screen(uint32_t frame)
     /* Layer 9: Run/Stop */
     draw_run_stop(ss, th);
 
-    /* Layer 10: Measurement badges */
-    draw_measurement_badges(ss, th);
+    /* Layer 10: the badge rows carry the cursor readouts while cursors are
+     * on, the measurement badges otherwise. */
+    if (ss->cursor.mode != CURSOR_OFF)
+        draw_cursor_readouts();
+    else
+        draw_measurement_badges(ss, th);
 
     /* Layer 11: Quick-change popup (on top of everything) */
     draw_popup(th);
@@ -2175,23 +2359,31 @@ void draw_scope_live_frame(void)
     const bool en1 = ss->ch1.enabled;
     const bool en2 = ss->ch2.enabled;
 
-    autofit_t a1 = { false, 0, 0, 0, 8, 0 };
-    autofit_t a2 = { false, 0, 0, 0, 8, 0 };
+    autofit_t a1 = { false, 0, 0, 0, 8, 0, false, 128 };
+    autofit_t a2 = { false, 0, 0, 0, 8, 0, false, 128 };
+    /* True scale exactly where the full path uses it (draw_demo_waveform):
+     * only on ranges scope_cal calls usable; a NONE range always autofits. */
+    const bool fx1 = ss->true_scale && scope_cal_true_scale_ok(1u, ss->ch1.vdiv_idx);
+    const bool fx2 = ss->true_scale && scope_cal_true_scale_ok(2u, ss->ch2.vdiv_idx);
     if (en1 && en2) {
-        autofit_prep(&a1, b1, SCOPE_TOP, SCOPE_MID_Y - 1);
-        autofit_prep(&a2, b2, SCOPE_MID_Y + 1, SCOPE_BOT);
+        if (fx1) autofit_fixed_prep(&a1, SCOPE_TOP, SCOPE_MID_Y - 1, 128u);
+        else     autofit_prep(&a1, b1, SCOPE_TOP, SCOPE_MID_Y - 1);
+        if (fx2) autofit_fixed_prep(&a2, SCOPE_MID_Y + 1, SCOPE_BOT, 128u);
+        else     autofit_prep(&a2, b2, SCOPE_MID_Y + 1, SCOPE_BOT);
     } else if (en1) {
-        autofit_prep(&a1, b1, SCOPE_TOP, SCOPE_BOT);
+        if (fx1) autofit_fixed_prep(&a1, SCOPE_TOP, SCOPE_BOT, 128u);
+        else     autofit_prep(&a1, b1, SCOPE_TOP, SCOPE_BOT);
     } else if (en2) {
-        autofit_prep(&a2, b2, SCOPE_TOP, SCOPE_BOT);
+        if (fx2) autofit_fixed_prep(&a2, SCOPE_TOP, SCOPE_BOT, 128u);
+        else     autofit_prep(&a2, b2, SCOPE_TOP, SCOPE_BOT);
     }
 
     /* Trigger dotted line, placed exactly as the full path places it: on the
      * trigger source's autofit, at the record code where the hardware fires. */
     int16_t trig_y = trigger_marker_y(ss, (ss->trigger.source == TRIG_SRC_CH2) ? &a2 : &a1);
     if (trig_y < SCOPE_TOP + 2) trig_y = SCOPE_TOP + 2;
-    if (trig_y > SCOPE_BOT - 3) trig_y = SCOPE_BOT - 3;
-    const uint16_t trig_step = scope_trig_level_focus ? 1u : 3u;   /* dot mask */
+    if (trig_y > TRIG_MARK_BOT) trig_y = TRIG_MARK_BOT;   /* as the full path */
+    const uint16_t trig_step = (ss->focus == SCOPE_FOCUS_TRIGGER) ? 1u : 3u;   /* dot mask */
 
     int16_t p1 = 0, p2 = 0;  /* previous column's y — vertical continuity */
 
@@ -2469,7 +2661,15 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
     uint16_t y_bot = y_top + height;
 
     int16_t *sbuf = fft_get_sample_buf();
-    if (!sbuf) return;  /* FFT not initialized */
+    if (!sbuf) {
+        /* The FFT does not hold the shared pool (scope_view_pool.h says it
+         * always should in a spectrum view). Say so instead of a blank plot,
+         * and name the tenant that has it. */
+        char why[40];
+        snprintf(why, sizeof(why), "FFT: no memory (pool: %s)", shared_mem_owner_name());
+        font_draw_string(4, y_top + 2, why, COLOR_GRAY, COLOR_GRAY, &font_small);
+        return;
+    }
     uint16_t nsamp = 0;
     float fs = 0.0f;
     fft_src_t src = fft_prepare_input(sbuf, &nsamp, &fs);
@@ -2739,7 +2939,14 @@ void draw_waterfall_screen(void)
     const fft_config_t *cfg = fft_get_config();
 
     int16_t *sbuf = fft_get_sample_buf();
-    if (!sbuf) return;  /* FFT not initialized */
+    if (!sbuf) {
+        /* As draw_fft_region(): say why there is no waterfall. */
+        char why[40];
+        snprintf(why, sizeof(why), "WFALL: no memory (pool: %s)", shared_mem_owner_name());
+        lcd_fill_rect(0, SCOPE_TOP, LCD_WIDTH, SCOPE_H, COLOR_BLACK);
+        font_draw_string(4, SCOPE_TOP + 2, why, COLOR_GRAY, COLOR_GRAY, &font_small);
+        return;
+    }
     uint16_t nsamp = 0;
     float fs = 0.0f;
     fft_src_t src = fft_prepare_input(sbuf, &nsamp, &fs);

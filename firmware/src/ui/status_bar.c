@@ -11,8 +11,12 @@
 #include "scope_timebase.h"
 #include "battery.h"
 #include "screenshot_store.h"
+#include "menu_tree.h"
+#include "menu.h"
+#include "hints.h"
 #include "at32f403a_407.h"
 #include <stdio.h>
+#include <string.h>
 
 /* Track whether status bar has been drawn once (first draw needs full clear) */
 static uint8_t status_bar_drawn = 0;
@@ -32,7 +36,7 @@ void draw_status_bar(void)
     }
 
     /* Mode indicator (pad to fixed width to overwrite old text) */
-    const char *mode_names[] = { "SCOPE ", "METER ", "SIGGEN", "SETUP " };
+    const char *mode_names[] = { "SCOPE ", "METER ", "SIGGEN", "MENU  " };
     font_draw_string(120, 2, mode_names[current_mode],
                      th->success, th->status_bar_bg, &font_small);
 
@@ -82,93 +86,223 @@ void draw_status_bar(void)
     }
 }
 
+void ui_draw_demo_tag(uint16_t x_right, uint16_t y)
+{
+    const theme_t *th = theme_get();
+    const uint16_t w = (uint16_t)(font_string_width("DEMO", &font_small) + 6);
+    const uint16_t x = (x_right > w) ? (uint16_t)(x_right - w) : 0u;
+    lcd_fill_rect(x, y, w, 13, th->warning);
+    font_draw_string(x + 3, y, "DEMO", th->text_primary, th->warning, &font_small);
+}
+
 /* Force full redraw on next status bar update (call on theme/mode change) */
 void status_bar_invalidate(void)
 {
     status_bar_drawn = 0;
 }
 
+/* ═══════════════════════════════════════════════════════════════════
+ * Bottom bar
+ * ═══════════════════════════════════════════════════════════════════ */
+
+/* hints.h mirrors these enums so it can stay free of ui.h; keep them equal.
+ * (Compared as int: they are different enum types on purpose.) */
+#define SAME(a, b) ((int)(a) == (int)(b))
+_Static_assert(SAME(HINT_MODE_SCOPE, MODE_OSCILLOSCOPE) && SAME(HINT_MODE_METER, MODE_MULTIMETER) &&
+               SAME(HINT_MODE_SIGGEN, MODE_SIGNAL_GEN) && SAME(HINT_MODE_MENU, MODE_SETTINGS),
+               "hints.h mode enum out of step with ui.h");
+_Static_assert(SAME(HINT_FOCUS_BASE, SCOPE_FOCUS_BASE) && SAME(HINT_FOCUS_TRIGGER, SCOPE_FOCUS_TRIGGER) &&
+               SAME(HINT_FOCUS_CURSOR, SCOPE_FOCUS_CURSOR), "hints.h focus enum out of step");
+_Static_assert(SAME(HINT_CURSOR_OFF, CURSOR_OFF) && SAME(HINT_CURSOR_TIME, CURSOR_VERTICAL) &&
+               SAME(HINT_CURSOR_VOLTS, CURSOR_HORIZONTAL) && SAME(HINT_CURSOR_BOTH, CURSOR_BOTH),
+               "hints.h cursor enum out of step");
+_Static_assert(SAME(HINT_SEL_V1, CURSOR_SEL_V1) && SAME(HINT_SEL_V2, CURSOR_SEL_V2) &&
+               SAME(HINT_SEL_H1, CURSOR_SEL_H1) && SAME(HINT_SEL_H2, CURSOR_SEL_H2),
+               "hints.h cursor-select enum out of step");
+_Static_assert(SAME(HINT_SCREEN_LIST, UI_MENU_SCREEN_LIST) && SAME(HINT_SCREEN_ABOUT, UI_MENU_SCREEN_ABOUT) &&
+               SAME(HINT_SCREEN_COMPONENT, UI_MENU_SCREEN_COMPONENT) &&
+               SAME(HINT_SCREEN_RESISTOR, UI_MENU_SCREEN_RESISTOR) &&
+               SAME(HINT_SCREEN_BODE, UI_MENU_SCREEN_BODE), "hints.h screen enum out of step");
+_Static_assert(SAME(HINT_ROW_SUBMENU, MENU_ROW_SUBMENU) && SAME(HINT_ROW_ENUM, MENU_ROW_ENUM) &&
+               SAME(HINT_ROW_ACTION, MENU_ROW_ACTION) && SAME(HINT_ROW_CONFIRM, MENU_ROW_CONFIRM) &&
+               SAME(HINT_ROW_INFO, MENU_ROW_INFO), "hints.h row-kind enum out of step");
+#ifdef FEATURE_FFT
+_Static_assert(SAME(HINT_VIEW_TIME, SCOPE_VIEW_TIME) && SAME(HINT_VIEW_FFT, SCOPE_VIEW_FFT) &&
+               SAME(HINT_VIEW_SPLIT, SCOPE_VIEW_SPLIT) && SAME(HINT_VIEW_WATERFALL, SCOPE_VIEW_WATERFALL) &&
+               SAME(HINT_VIEW_XY, SCOPE_VIEW_XY), "hints.h view enum out of step");
+#endif
+#undef SAME
+
+static uint8_t current_view(void)
+{
+#ifdef FEATURE_FFT
+    return (uint8_t)scope_view;
+#else
+    return HINT_VIEW_TIME;
+#endif
+}
+
+const char *ui_hint_now(void)
+{
+    hint_ctx_t c;
+    memset(&c, 0, sizeof c);
+    c.mode = (uint8_t)current_mode;
+    if (current_mode == MODE_OSCILLOSCOPE) {
+        const scope_state_t *ss = scope_state_get();
+        c.view        = current_view();
+        c.focus       = ss->focus;
+        c.running     = ss->running ? 1u : 0u;
+        c.cursor_mode = (uint8_t)ss->cursor.mode;
+        c.cursor_sel  = (uint8_t)ss->cursor.active;
+    } else if (current_mode == MODE_SETTINGS) {
+        const menu_nav_t *nav = ui_menu_nav();
+        const menu_row_t *r = menu_selected_row(nav);
+        c.screen       = ui_menu_screen();
+        c.row_kind     = r ? r->kind : (uint8_t)MENU_ROW_INFO;
+        c.row_disabled = (r && ui_menu_row_disabled(r)) ? 1u : 0u;
+        c.armed        = menu_is_armed(nav) ? 1u : 0u;
+        c.at_floor     = menu_at_floor(nav) ? 1u : 0u;
+    }
+    return hint_text(&c);
+}
+
+/* One item of the scope state line. `boxed` marks the owner of the arrows
+ * (principle 1.2: the state lives where you look, not in a popup): the item
+ * is drawn inverted, in its own colour. Returns the x after it. */
+static uint16_t bar_item(uint16_t x, const char *text, uint16_t col, bool boxed,
+                         const theme_t *th)
+{
+    const uint16_t ib = th->status_bar_bg;
+    const uint16_t w = font_string_width(text, &font_small);
+    if (boxed) {
+        lcd_fill_rect(x, SCOPE_BAR_TOP + 1, (uint16_t)(w + 6), 13, col);
+        font_draw_string((uint16_t)(x + 3), SCOPE_BAR_STATE_Y, text, ib, col, &font_small);
+    } else {
+        font_draw_string((uint16_t)(x + 3), SCOPE_BAR_STATE_Y, text, col, ib, &font_small);
+    }
+    return (uint16_t)(x + w + 8);
+}
+
+/* Scope TIME view: state line + hint strip, rows SCOPE_BAR_TOP..239. */
+static void draw_scope_time_bar(const theme_t *th)
+{
+    const scope_state_t *ss = scope_state_get();
+    const uint16_t ib = th->status_bar_bg;
+    char buf[24];
+
+    lcd_fill_rect(0, SCOPE_BAR_TOP, LCD_WIDTH, LCD_HEIGHT - SCOPE_BAR_TOP, ib);
+
+    const bool base = (ss->focus == SCOPE_FOCUS_BASE);
+    uint16_t x = 0;
+
+    /*
+     * CH1 / CH2: the volts/div is DERIVED from the bench-measured gain for
+     * that channel on that range (scope_cal.h), never read from a nominal
+     * table; "--" where uncalibrated, "~" where provisional. The ACTIVE
+     * channel — the one UP/DN change in the base state — is boxed.
+     *
+     * Coupling is NOT printed, deliberately (it was, as "DC"/"AC"/"GND"): no
+     * control reaches the coupling relays yet (Menu > Channel > Coupling is
+     * "pending hardware"), so the stored value is only what an older build
+     * last cycled it to. A label the hardware is not known to follow would be
+     * a claim; it comes back when the coupling is wired (piece 18).
+     */
+    for (uint8_t ch = 1; ch <= 2; ch++) {
+        const channel_state_t *cs = (ch == 1) ? &ss->ch1 : &ss->ch2;
+        const uint16_t col = cs->enabled ? ((ch == 1) ? th->ch1 : th->ch2) : th->text_secondary;
+        if (cs->enabled) {
+            char vd[12];
+            scope_cal_range_label(ch, cs->vdiv_idx, vd, sizeof(vd));
+            snprintf(buf, sizeof(buf), "CH%u %s", (unsigned)ch, vd);
+        } else {
+            snprintf(buf, sizeof(buf), "CH%u off", (unsigned)ch);
+        }
+        x = bar_item(x, buf, col, base && active_channel == (uint8_t)(ch - 1u), th);
+    }
+
+    /* Trigger mode and edge ('^' rising, 'v' falling: font_small is ASCII).
+     * Boxed while TRIGGER owns the arrows. */
+    snprintf(buf, sizeof(buf), "%s %c", trigger_mode_labels[ss->trigger.mode],
+             (ss->trigger.edge == TRIG_FALLING) ? 'v' : '^');
+    x = bar_item(x, buf, th->trigger, ss->focus == SCOPE_FOCUS_TRIGGER, th);
+
+    /* Timebase, DERIVED from the measured sample rate and the renderer's 32
+     * samples per division (scope_timebase.h); "--" with no measured rate.
+     * Boxed in the base state, where LEFT/RIGHT change it. Right-aligned. */
+    {
+        char tb[12];
+        scope_timebase_label(ss->timebase_idx, tb, sizeof(tb));
+        snprintf(buf, sizeof(buf), "H=%s", tb);
+        const uint16_t w = font_string_width(buf, &font_small);
+        const uint16_t hx = (uint16_t)(LCD_WIDTH - w - 8);
+        (void)bar_item(hx, buf, th->text_primary, base, th);
+
+        /* STOP does NOT always fit. Measured over every range, trigger and
+         * timebase label in font_small (review 2026-10-02), the worst case
+         * "CH1 ~415mV | CH2 ~279mV | Normal v | STOP | H=25.59ms" is 3 px
+         * short, so this guard drops STOP there rather than overprint H=.
+         * STOP stays visible on the trace (draw_run_stop) and in the hint
+         * strip ("STOPPED ..."). */
+        if (!ss->running && x + font_string_width("STOP", &font_small) + 6 <= hx)
+            (void)bar_item(x, "STOP", th->warning, false, th);
+    }
+
+    const char *h = ui_hint_now();
+    if (h != NULL)
+        font_draw_string(2, SCOPE_BAR_HINT_Y, h,
+                         base ? th->text_secondary : th->highlight, ib, &font_small);
+}
+
 /* Draw the bottom info bar */
 void draw_info_bar(void)
 {
     const theme_t *th = theme_get();
-    lcd_fill_rect(0, LCD_HEIGHT - 16, LCD_WIDTH, 16, th->status_bar_bg);
-
     uint16_t ib = th->status_bar_bg;
+
+    if (current_mode == MODE_OSCILLOSCOPE && current_view() == HINT_VIEW_TIME) {
+        draw_scope_time_bar(th);
+        return;
+    }
+
+    lcd_fill_rect(0, LCD_HEIGHT - 16, LCD_WIDTH, 16, ib);
+
     switch (current_mode) {
-    case MODE_OSCILLOSCOPE:
-#ifdef FEATURE_FFT
-        if (scope_view == SCOPE_VIEW_FFT) {
-            const char *win_names[] = { "Rect", "Hann", "Hamm", "BHar", "Flat" };
-            const fft_config_t *cfg = fft_get_config();
-            font_draw_string(4, LCD_HEIGHT - 14, "FFT 4096pt",
-                             th->ch1, ib, &font_small);
-            font_draw_string(80, LCD_HEIGHT - 14,
-                             (cfg->window < FFT_WINDOW_COUNT) ? win_names[cfg->window] : "?",
-                             th->success, ib, &font_small);
-            if (cfg->avg_count > 0)
-                font_draw_string(120, LCD_HEIGHT - 14, "AVG",
-                                 th->ch2, ib, &font_small);
-            if (cfg->max_hold)
-                font_draw_string(150, LCD_HEIGHT - 14, "MH",
-                                 th->warning, ib, &font_small);
-            font_draw_string(220, LCD_HEIGHT - 14, "PRM:View",
-                             th->text_secondary, ib, &font_small);
-        } else
-#endif
-        {
-            const scope_state_t *ss = scope_state_get();
-            char buf[24];
-
-            /*
-             * CH1: volts/div + coupling.
-             *
-             * The volts/div shown is DERIVED from the bench-measured gain for
-             * this channel on this range (scope_cal.h), not read out of
-             * vdiv_table. The nominal labels there ("5mV" ... "5V") were never
-             * traced to a measurement and are 2.7x-3.5x out on the three
-             * ranges we have cross-validated, so a range labelled "2V" was
-             * ruling a 2.8 V division. Uncalibrated ranges read "--", and
-             * provisional ones carry a leading '~'.
-             */
-            char vdiv1[12];
-            scope_cal_range_label(1u, ss->ch1.vdiv_idx, vdiv1, sizeof(vdiv1));
-            snprintf(buf, sizeof(buf), "CH1:%s %s",
-                     vdiv1, coupling_labels[ss->ch1.coupling]);
-            font_draw_string(4, LCD_HEIGHT - 14, buf,
-                             ss->ch1.enabled ? th->ch1 : th->text_secondary,
-                             ib, &font_small);
-
-            /* Trigger mode */
-            font_draw_string(108, LCD_HEIGHT - 14,
-                             trigger_mode_labels[ss->trigger.mode],
-                             th->success, ib, &font_small);
-
-            /*
-             * Timebase, DERIVED from the measured sample rate and this
-             * renderer's 32 samples per division — not read out of
-             * timebase_table. Those nominal labels are a constant 2.12-2.15x
-             * away from what our grid means on every code we have measured.
-             * Codes with no measured rate read "--".
-             */
-            char tb[12];
-            scope_timebase_label(ss->timebase_idx, tb, sizeof(tb));
-            snprintf(buf, sizeof(buf), "H=%s", tb);
-            font_draw_string(155, LCD_HEIGHT - 14, buf,
-                             th->text_primary, ib, &font_small);
-
-            /* CH2: volts/div + coupling. Per-channel by construction — CH2's
-             * frontend measures a different gain from CH1's on the same range
-             * index, which is why the label cannot come from a shared table. */
-            char vdiv2[12];
-            scope_cal_range_label(2u, ss->ch2.vdiv_idx, vdiv2, sizeof(vdiv2));
-            snprintf(buf, sizeof(buf), "CH2:%s %s",
-                     vdiv2, coupling_labels[ss->ch2.coupling]);
-            font_draw_string(215, LCD_HEIGHT - 14, buf,
-                             ss->ch2.enabled ? th->ch2 : th->text_secondary,
-                             ib, &font_small);
+    case MODE_OSCILLOSCOPE: {
+        /* Spectrum and X-Y views: their own panels carry the readings, so the
+         * one-line bar is the hint strip, plus the FFT window SEL cycles.
+         * ("FFT 4096pt" was printed here; the transform runs on the ~896
+         * live samples, so the label is gone rather than corrected.) */
+        const char *h = ui_hint_now();
+        if (h != NULL)
+            font_draw_string(2, LCD_HEIGHT - 14, h, th->text_secondary, ib, &font_small);
+        if (!scope_state_get()->running) {
+            /* Stopped: these views have no other STOP mark (the trigger
+             * badge is a time-view layer), and while stopped the spectrum is
+             * not recomputed, so the window name would show nothing SEL
+             * could change. */
+            font_draw_string_right(LCD_WIDTH - 2, LCD_HEIGHT - 14, "STOP",
+                                   th->warning, ib, &font_small);
+            break;
         }
+#ifdef FEATURE_FFT
+        if (scope_view != SCOPE_VIEW_XY) {
+            /* The window SEL cycles: always drawn (it is SEL's only feedback;
+             * hints.h reserves its room). AVG / MH only when they also fit. */
+            static const char *const win_names[] = { "Rect", "Hann", "Hamm", "BHar", "Flat" };
+            const fft_config_t *cfg = fft_get_config();
+            const uint16_t hw = h ? font_string_width(h, &font_small) : 0u;
+            char wb[20];
+            snprintf(wb, sizeof(wb), "%s%s%s",
+                     (cfg && cfg->window < FFT_WINDOW_COUNT) ? win_names[cfg->window] : "?",
+                     (cfg && cfg->avg_count > 0) ? " AVG" : "",
+                     (cfg && cfg->max_hold) ? " MH" : "");
+            if (hw + font_string_width(wb, &font_small) + 10 > LCD_WIDTH)
+                wb[(cfg && cfg->window < FFT_WINDOW_COUNT) ? 4 : 1] = '\0';
+            font_draw_string_right(LCD_WIDTH - 2, LCD_HEIGHT - 14, wb, th->success, ib, &font_small);
+        }
+#endif
         break;
+    }
     case MODE_MULTIMETER:
         font_draw_string(4, LCD_HEIGHT - 14, meter_submode_name(meter_submode),
                          th->ch1, ib, &font_small);
@@ -183,10 +317,15 @@ void draw_info_bar(void)
         font_draw_string(200, LCD_HEIGHT - 14, "3.3Vpp",
                          th->success, ib, &font_small);
         break;
-    case MODE_SETTINGS:
-        font_draw_string(4, LCD_HEIGHT - 14, "MENU/SELECT to navigate",
-                         th->text_secondary, ib, &font_small);
+    case MODE_SETTINGS: {
+        /* "MENU/SELECT to navigate" was here: navigation was UP/DOWN/OK. */
+        const char *h = ui_hint_now();
+        if (h != NULL)
+            font_draw_string(2, LCD_HEIGHT - 14, h,
+                             menu_is_armed(ui_menu_nav()) ? th->warning : th->text_secondary,
+                             ib, &font_small);
         break;
+    }
     default:
         break;
     }

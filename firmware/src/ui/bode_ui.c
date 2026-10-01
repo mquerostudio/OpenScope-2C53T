@@ -170,6 +170,9 @@ void draw_bode_screen(void)
     /* Title */
     font_draw_string_center(LCD_WIDTH / 2, BODE_TOP + 2, "Bode Plot",
                             th->text_primary, th->background, &font_medium);
+    /* bode_generate_demo(): a computed RC low-pass, not a sweep of the DUT. */
+    ui_draw_demo_tag((uint16_t)(LCD_WIDTH / 2 + font_string_width("Bode Plot", &font_medium) / 2 + 40),
+                     BODE_TOP + 3);
 
     /* Sweep info */
     char info[32];

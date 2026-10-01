@@ -91,6 +91,17 @@ typedef struct {
     uint8_t  scope_timebase;     /* Timebase index (0-20) */
     uint8_t  scope_trigger_mode; /* 0=auto, 1=normal, 2=single */
     uint8_t  scope_trigger_edge; /* 0=rising, 1=falling */
+    /* Measurement badges switched OFF in Menu > Measurements (SCOPE_BADGE_*
+     * bits of scope_state_t.badge_hide). Added 2026-10-02 WITHOUT a version
+     * bump, deliberately: this byte sits in what was the alignment hole
+     * before the int16_t below (offset 11), so the record size and every
+     * other offset are unchanged — asserted in config.c. The zero-init
+     * invariant above guarantees that hole was always written as 0, and 0
+     * means "every badge shown", i.e. exactly what a record from before this
+     * field must restore to. A v3 device updated in the field therefore keeps
+     * its settings; an older image reading a newer record treats the byte as
+     * padding (the checksum covers it either way). */
+    uint8_t  scope_badge_hide;
     int16_t  scope_trigger_level;
     uint8_t  scope_ch1_coupling; /* 0=DC, 1=AC, 2=GND */
     uint8_t  scope_ch2_coupling;

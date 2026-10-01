@@ -62,9 +62,6 @@ volatile device_mode_t current_mode = MODE_MULTIMETER;
 #endif
 volatile startup_mode_t startup_mode = STARTUP_METER;
 volatile uint32_t      uptime_seconds = 0;
-volatile int8_t        settings_selected = 0;
-volatile int8_t        settings_depth = 0;
-volatile int8_t        settings_sub_selected = 0;
 volatile uint8_t       active_channel = 0;  /* 0=CH1, 1=CH2 */
 volatile uint8_t       meter_submode = 0;   /* 0-10: current meter sub-mode */
 volatile uint8_t       meter_layout = 0;   /* 0=full, 1=chart, 2=stats, 3=fuse */
@@ -306,10 +303,18 @@ static uint32_t info_bar_epoch(void)
 {
     uint32_t h = REDRAW_EPOCH_SEED;
     h = redraw_epoch_mix(h, (uint32_t)current_mode | ((uint32_t)theme_get_id() << 8));
+    /* The hint strip (UX piece 2) is a string literal chosen from the mode,
+     * view, arrow owner, run state, cursor and menu row — its address is an
+     * exact term for all of that. */
+    h = redraw_epoch_mix(h, (uint32_t)(uintptr_t)ui_hint_now());
     if (current_mode == MODE_OSCILLOSCOPE) {
         const scope_state_t *s = scope_state_get();
         h = redraw_epoch_mix(h, (uint32_t)scope_view);
-        h = redraw_epoch_mix(h, (uint32_t)s->trigger.mode | ((uint32_t)s->timebase_idx << 8));
+        h = redraw_epoch_mix(h, (uint32_t)s->trigger.mode | ((uint32_t)s->timebase_idx << 8)
+                                | ((uint32_t)s->trigger.edge << 16));
+        /* State line: which channel is boxed, who owns the arrows, STOP. */
+        h = redraw_epoch_mix(h, (uint32_t)active_channel | ((uint32_t)s->focus << 8)
+                                | ((uint32_t)s->running << 16));
         h = redraw_epoch_mix(h, (uint32_t)s->ch1.enabled | ((uint32_t)s->ch1.vdiv_idx << 1)
                                 | ((uint32_t)s->ch1.coupling << 8));
         h = redraw_epoch_mix(h, (uint32_t)s->ch2.enabled | ((uint32_t)s->ch2.vdiv_idx << 1)
@@ -361,6 +366,11 @@ static uint32_t scope_ui_epoch(const scope_state_t *s)
     h = redraw_epoch_mix(h, (uint32_t)math_enabled
                             | ((uint32_t)math_op         << 1)
                             | ((uint32_t)persist_enabled << 8));
+    /* Display > Scale and Measurements: both change the full-path pixels,
+     * and `fpga scope graticule` flips true_scale from the shell. */
+    h = redraw_epoch_mix(h, (uint32_t)s->true_scale
+                            | ((uint32_t)s->badge_hide << 8)
+                            | ((uint32_t)s->focus      << 16));  /* marker dot pitch, readout tag */
 
 #ifdef FEATURE_FFT
     h = redraw_epoch_mix(h, (uint32_t)scope_view);
@@ -448,6 +458,12 @@ static void scope_render(uint32_t frame, redraw_action_t action)
 #endif
     ui_scope_full_draws++;
     draw_scope_screen(frame);
+    /* The time view's bottom bar starts above SCOPE_BOT (ui.h SCOPE_BAR_TOP),
+     * so the full repaint just painted grid and trace over its state line.
+     * Put it back here — the one renderer entry both the queue and the
+     * periodic path use. The live compositor never reaches those rows. */
+    draw_info_bar();
+    g_info_bar_epoch = info_bar_epoch();
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -518,6 +534,7 @@ static void vDisplayTask(void *pvParameters)
         draw_meter_screen();
     } else {
         draw_scope_screen(0);
+        draw_info_bar();        /* see scope_render(): the bar overlaps the plot */
     }
 
     for (;;) {

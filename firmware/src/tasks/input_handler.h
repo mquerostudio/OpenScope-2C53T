@@ -24,10 +24,4 @@
  */
 uint8_t input_handle_button(button_id_t button, QueueHandle_t display_queue);
 
-/*
- * Handle OK press in settings menu (top-level and sub-menus).
- * Called internally by input_handle_button, but exposed for testing.
- */
-void input_handle_settings_ok(void);
-
 #endif /* INPUT_HANDLER_H */
