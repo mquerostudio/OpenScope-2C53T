@@ -2134,17 +2134,14 @@ static uint8_t fpga_scope_offset_param(const channel_state_t *ch)
     return (uint8_t)offset;
 }
 
+/* cmd_hi of the legacy 0x1E word. The packing lives in scope_frontend_map.c
+ * (host-tested); it is the project's own guess, not a recovered stock
+ * encoding. Since 2026-10-02 the software GND packs as DC (it used to send
+ * code 2, which stock's two-state coupling never had). */
 static uint8_t fpga_scope_coupling_param(const scope_state_t *ss)
 {
-    uint8_t param = 0;
-
-    param |= (uint8_t)(ss->ch1.coupling & 0x03);
-    param |= (uint8_t)((ss->ch2.coupling & 0x03) << 2);
-
-    if (ss->ch1.bw_limit) param |= 0x10;
-    if (ss->ch2.bw_limit) param |= 0x20;
-
-    return param;
+    return scope_fe_coupling_word_param(ss->ch1.coupling, ss->ch1.bw_limit,
+                                        ss->ch2.coupling, ss->ch2.bw_limit);
 }
 
 static void fpga_send_scope_range_block(const scope_state_t *ss)
@@ -3767,6 +3764,195 @@ bool fpga_apply_vdiv(uint8_t ch, uint8_t idx)
     return true;
 }
 
+/* ─── Channel coupling and the 20 MHz limit (UX piece 18, 2026-10-02) ────
+ *
+ * Hardware source of truth: scope_frontend_map.h, and the disassembly notes in
+ * reverse_engineering/analysis_v120/stock_channel_menu_coupling_bw_2026-10-02.md.
+ *
+ *   AC/DC   a real relay per channel, PD12 (CH1) / PD13 (CH2), HIGH = DC.
+ *           Stock drives it straight from its channel menu (GPIOD BSRR/BRR at
+ *           0x0800C846..0x0800C93E) and at boot (0x0802E24E..0x0802E272).
+ *           Bench 2026-08-15 measured both states on CH1 (the AC/DC COUPLING
+ *           RELAYS block in fpga_init); CH2 has never been measured.
+ *   GND     no hardware. Stock's coupling is two-state (boolean NOT at
+ *           0x0800C83C, labels "AC"/"DC" only at 0x0804C7C4). Ours is a
+ *           SOFTWARE GND: the relay is held at DC and the UI binding draws a
+ *           flat line at the channel zero and suppresses measurements.
+ *   20M     no recovered hardware path (stock row "20M Limit:" toggles
+ *           ms[8]/ms[9] at 0x0800C826 and writes nothing). The only thing this
+ *           firmware can do is the legacy 0x1E USART word, which is dark in the
+ *           coldtrace family and unverified everywhere: tier NONE.
+ *
+ * Same contract as fpga_apply_vdiv (the EXP-17/19 template): one entry point
+ * that drives the hardware AND records what is in force, a boolean the menu
+ * binding turns into "NOT SET", and a reconcile after the settings restore.
+ * Coupling is plain GPIO — no SPI3 frame, so no acquisition park.
+ *
+ * State: 6 bytes of .bss. The record encoding (0 = never applied, else
+ * coupling + 1) and the rule that verifies it against the pin live in
+ * scope_frontend_map.c, host-tested; this file only executes them. */
+static uint8_t fe_coupling_applied[2];   /* scope_fe_in_force_encode(), 0 = none */
+static bool    fe_bw_req[2];             /* 20M limit as last requested          */
+static uint8_t fe_bw_result[2];          /* fpga_bw_result_t of the last apply    */
+
+bool fpga_apply_coupling(uint8_t ch, coupling_t c)
+{
+    const uint32_t mask = scope_fe_coupling_pin_mask(ch);
+    const uint8_t  rec  = scope_fe_in_force_encode(c);
+
+    if (mask == 0u || rec == 0u)
+        return false;
+
+    /* Refuse unless the pin is ALREADY a general-purpose push-pull output.
+     * fpga_init's scope path takes PD12/PD13 (warm-handoff / coldtrace
+     * family). In every other build PD12 can still be the EXMC A17 alternate
+     * function the LCD init gave it, and an AF pin ignores ODT: the write
+     * would "succeed" and move nothing, which is precisely how this relay
+     * stayed stuck in AC until 2026-08-15. Taking the pin over here instead
+     * would change the analog posture of builds nobody has benched. GND is
+     * refused too: its contract includes "relay held at DC", which a pin we
+     * cannot drive does not honour. */
+    if (!scope_fe_coupling_pin_drivable(ch, GPIOD->cfghr))
+        return false;
+
+    if (scope_fe_coupling_relay_high(c)) GPIOD->scr = mask; else GPIOD->clr = mask;
+
+    /* Output-latch readback through the same rule fpga_coupling_in_force()
+     * applies on every query: still a GP output, latch at the level c drives.
+     * The coil itself has no sense line, so this is as far as the MCU can see.
+     * On a failed readback we have touched the pin and cannot say what it is
+     * doing, so the record becomes "unknown" rather than keeping the old one. */
+    if (scope_fe_coupling_in_force(ch, rec, GPIOD->cfghr, GPIOD->odt) != c) {
+        fe_coupling_applied[ch - 1u] = 0u;
+        return false;
+    }
+    fe_coupling_applied[ch - 1u] = rec;
+    return true;
+}
+
+coupling_t fpga_coupling_recorded(uint8_t ch)
+{
+    if (scope_fe_coupling_pin_mask(ch) == 0u)
+        return COUPLING_COUNT;
+    return scope_fe_in_force_decode(fe_coupling_applied[ch - 1u]);
+}
+
+/* Verified on every call, so the record cannot go stale silently when
+ * something else moves PD12/PD13 (`fpga reinit strap_pd1213`, the shell gpio
+ * writer, a bench init): the answer is then COUPLING_COUNT = unknown, the soft
+ * GND drops and the tier reads NONE. Two GPIOD register reads per call. */
+coupling_t fpga_coupling_in_force(uint8_t ch)
+{
+    if (scope_fe_coupling_pin_mask(ch) == 0u)
+        return COUPLING_COUNT;
+    return scope_fe_coupling_in_force(ch, fe_coupling_applied[ch - 1u],
+                                      GPIOD->cfghr, GPIOD->odt);
+}
+
+bool fpga_coupling_soft_gnd(uint8_t ch)
+{
+    return scope_fe_coupling_is_soft_gnd(fpga_coupling_in_force(ch));
+}
+
+scope_fe_tier_t fpga_coupling_tier(uint8_t ch)
+{
+    return scope_fe_coupling_tier(ch, fpga_coupling_in_force(ch));
+}
+
+uint8_t fpga_coupling_word_param(void)
+{
+    return scope_fe_coupling_word_param(fpga_coupling_in_force(1u), fe_bw_req[0],
+                                        fpga_coupling_in_force(2u), fe_bw_req[1]);
+}
+
+/* Transmit the legacy 0x1E word, UNOBEYED (00 00 header — what this firmware
+ * has always sent for scope words; an AA 55 header would make the meter SoC
+ * act on a low byte nobody has mapped). Reports how far the word got:
+ *   - USART2 UEN/TE clear (coldtrace default: FPGA_USART_SILENT_SCOPE)
+ *     -> NOT_SENT, nothing left the MCU;
+ *   - dvom_TX exists and the scheduler runs -> QUEUED through its queue (never
+ *     the polled pump beside the ISR engine: audit P1.2, torn frames). Queued
+ *     is not transmitted: the task can be suspended and the ISR masked, so the
+ *     shell reads the TX ring back before anyone may say "on the wire";
+ *   - no dvom_TX at all -> the polled pump is the only TX engine, so use it
+ *     (it busy-waits each byte and TDC, with timeouts it does not report:
+ *     still QUEUED, not proven). */
+static fpga_bw_result_t fpga_send_legacy_coupling_word(void)
+{
+    const uint32_t need = (1u << 13) | (1u << 3);          /* UEN | TE */
+    const uint8_t  hi   = fpga_coupling_word_param();
+
+    if ((USART2->ctrl1 & need) != need)
+        return FPGA_BW_NOT_SENT;
+
+    if (tx_task_handle != NULL) {
+        uint32_t item = ((uint32_t)hi << 8) | FPGA_CMD_COUPLING;
+        if (usart_tx_queue == NULL ||
+            xTaskGetSchedulerState() != taskSCHEDULER_RUNNING)
+            return FPGA_BW_NOT_SENT;
+        return (xQueueSend(usart_tx_queue, &item, pdMS_TO_TICKS(100)) == pdTRUE)
+               ? FPGA_BW_QUEUED : FPGA_BW_NOT_SENT;
+    }
+
+    usart2_send_cmd_ex(hi, FPGA_CMD_COUPLING, false);
+    return FPGA_BW_QUEUED;
+}
+
+fpga_bw_result_t fpga_apply_bw_limit(uint8_t ch, bool on)
+{
+    fpga_bw_result_t r;
+
+    if (ch != 1u && ch != 2u)
+        return FPGA_BW_REFUSED;
+    fe_bw_req[ch - 1u] = on;
+    r = fpga_send_legacy_coupling_word();
+    fe_bw_result[ch - 1u] = (uint8_t)r;
+    return r;
+}
+
+bool fpga_bw_limit_requested(uint8_t ch)
+{
+    return (ch == 1u || ch == 2u) ? fe_bw_req[ch - 1u] : false;
+}
+
+fpga_bw_result_t fpga_bw_limit_last_result(uint8_t ch)
+{
+    return (ch == 1u || ch == 2u) ? (fpga_bw_result_t)fe_bw_result[ch - 1u]
+                                  : FPGA_BW_REFUSED;
+}
+
+/* Adopt the persisted front-end requests after settings_store_init() — called
+ * from fpga_reconcile_frontend_after_arm(), which main() runs AFTER the
+ * restore.
+ *
+ * Coupling: driven to the relays ONLY with FPGA_COUPLING_BOOT_RESTORE (fpga.h
+ * says why it is off until the binding lands). Off, nothing here touches
+ * GPIOD: every build boots with exactly the PD12/PD13 posture it had before
+ * this leaf (DC in the warm-handoff family, recorded as in force by fpga_init;
+ * untouched elsewhere), and the persisted label is left alone — `fpga scope
+ * coupling` prints it next to what is in force. guest-fidelity2
+ * (FPGA_FIDELITY_DRIVE_UNCOVERED) holds PD13 LOW on purpose to mimic stock's
+ * pre-config posture; it is never restored here, flag or not, so that bench
+ * image keeps the posture its records were taken with. In builds whose init
+ * never takes PD12/PD13 the apply refuses and nothing moves.
+ *
+ * 20M: recorded, not transmitted: the word's effect is unknown and this runs
+ * pre-scheduler on every build, so sending would add boot USART traffic to
+ * builds that have never carried it. */
+void fpga_reconcile_coupling_after_arm(void)
+{
+    const scope_state_t *ss = scope_state_get();
+
+#if FPGA_COUPLING_BOOT_RESTORE && !FPGA_FIDELITY_DRIVE_UNCOVERED
+    (void)fpga_apply_coupling(1u, ss->ch1.coupling);
+    (void)fpga_apply_coupling(2u, ss->ch2.coupling);
+#endif
+    fe_bw_req[0]    = ss->ch1.bw_limit;
+    fe_bw_req[1]    = ss->ch2.bw_limit;
+    fe_bw_result[0] = (uint8_t)FPGA_BW_NOT_SENT;
+    fe_bw_result[1] = (uint8_t)FPGA_BW_NOT_SENT;
+}
+
 #if FPGA_WARM_HANDOFF_TEST
 /* (Pause-handshake flags acq_pause_req/ack live above fpga_acq_publish now —
  * shared by both acquisition tasks since 2026-08-20, audit P0.1.) */
@@ -4744,6 +4930,11 @@ void fpga_reconcile_trigger_after_arm(void)
 void fpga_reconcile_frontend_after_arm(void)
 {
     fpga_set_scope_frontend_ranges(scope_state_get());
+    /* Coupling after the ranges, the order stock's boot restore uses
+     * (0x0802E242 range muxes, then 0x0802E24E PD12/PD13). It runs after
+     * settings_store_init(); it drives the relays only with
+     * FPGA_COUPLING_BOOT_RESTORE (see fpga_reconcile_coupling_after_arm). */
+    fpga_reconcile_coupling_after_arm();
 }
 
 uint8_t fpga_spi3_config_sequence(const fpga_cfg_seq_opts_t *opt)
@@ -4810,6 +5001,13 @@ uint8_t fpga_spi3_config_sequence(const fpga_cfg_seq_opts_t *opt)
         gpio_init(GPIOD, &gpio_cfg);
         if (opt->strap_pd1213 == 1) GPIOD->scr = (3u << 12);  /* hold HIGH */
         else                        GPIOD->clr = (3u << 12);  /* hold LOW */
+        /* These are the coupling relays: the strap now owns them, so the
+         * coupling driver's record no longer describes them (UX piece 18).
+         * fpga_coupling_in_force() also re-verifies against the pin on every
+         * query; clearing here makes "unknown" explicit even when the strap
+         * level happens to match the old record. */
+        fe_coupling_applied[0] = 0u;
+        fe_coupling_applied[1] = 0u;
     }
 
     if (opt->arm_pb11) {
@@ -5770,10 +5968,18 @@ void fpga_init(void)
      * Taking the pins as plain GPIO outputs is what stock does (its GPIOD CRH
      * nibbles for PD12/PD13 are 1 = output push-pull in the Exp E SWD dump).
      *
-     * DC is the default for scope work; a coupling menu should drive these. */
+     * DC is the default for scope work; fpga_apply_coupling() drives these
+     * at runtime and refuses on any build that has not taken them here. */
     gpio_cfg.gpio_pins = GPIO_PINS_12 | GPIO_PINS_13;
     gpio_init(GPIOD, &gpio_cfg);
     GPIOD->scr = (1U << 12) | (1U << 13);   /* both channels DC-coupled */
+    /* Record that DC as in force. Each apply re-writes the HIGH the line above
+     * just set (BSRR, same level: no relay movement) and reads it back. This
+     * does NOT consult scope_state: the persisted coupling is restored, if at
+     * all, by fpga_reconcile_frontend_after_arm() after settings_store_init()
+     * and only with FPGA_COUPLING_BOOT_RESTORE. */
+    (void)fpga_apply_coupling(1u, COUPLING_DC);
+    (void)fpga_apply_coupling(2u, COUPLING_DC);
 
     fpga_set_scope_frontend_ranges(scope_state_get());
     /* (The PC12-HIGH override that used to sit here is gone: PC12 is the input

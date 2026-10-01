@@ -67,6 +67,7 @@ C_SOURCES += src/drivers/dfu_boot.c
 C_SOURCES += src/drivers/battery.c
 C_SOURCES += src/drivers/fpga.c
 C_SOURCES += src/drivers/fpga_meter_plan.c
+C_SOURCES += src/drivers/scope_frontend_map.c
 C_SOURCES += src/drivers/fpga_scanner.c
 C_SOURCES += src/drivers/dac_output.c
 C_SOURCES += src/drivers/scope_trigger.c
@@ -225,6 +226,13 @@ C_DEFS  = -DAT32F403AVGT7
 # the strip back.
 C_DEFS += $(FFT_DEFS)
 C_INCLUDES += $(FFT_INCLUDES)
+# UX piece 18: restore the PERSISTED channel coupling to the PD12/PD13 relays
+# at boot. 0 until the menu binding routes every user coupling change through
+# fpga_apply_coupling(); the binding flips this to 1 IN THE SAME COMMIT (fpga.h,
+# docs/ux-phase-1/frontend.md). For EXP-69's restore arm only:
+#   make guest-coldtrace-crumbs FPGA_COUPLING_BOOT_RESTORE=1
+FPGA_COUPLING_BOOT_RESTORE ?= 0
+C_DEFS += -DFPGA_COUPLING_BOOT_RESTORE=$(FPGA_COUPLING_BOOT_RESTORE)
 
 # Compiler flags
 CFLAGS  = $(MCU) $(C_DEFS) $(C_INCLUDES)
@@ -596,6 +604,18 @@ $(BUILD_DIR)/test_scope_cal: tests/test_scope_cal.c src/ui/scope_cal.c src/ui/sc
 # calibrated measurement can rescale the instrument), and the MEASURED tier's
 # agreement/doubling claims must actually hold.
 test-scope-cal: $(BUILD_DIR)/test_scope_cal
+	$<
+
+$(BUILD_DIR)/test_scope_frontend_map: tests/test_scope_frontend_map.c src/drivers/scope_frontend_map.c \
+                                      src/drivers/scope_frontend_map.h src/ui/scope_state.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/drivers -Isrc/ui $< src/drivers/scope_frontend_map.c -o $@
+
+# UX piece 18: channel coupling relay (PD12/PD13, HIGH = DC, stock polarity),
+# the software GND, the drivable-pin check that would have caught the EXMC-A17
+# trap, the legacy 0x1E packing, and the evidence tiers (20M = NONE).
+# scripts/test_scope_frontend_map.py mutates the source and requires this to fail.
+.PHONY: test-scope-frontend-map
+test-scope-frontend-map: $(BUILD_DIR)/test_scope_frontend_map
 	$<
 
 $(BUILD_DIR)/test_fw_loader: tests/test_fw_loader.c src/drivers/fw_loader.c src/drivers/fw_loader.h | $(BUILD_DIR)

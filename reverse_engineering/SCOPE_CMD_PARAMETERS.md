@@ -221,6 +221,8 @@ For CH2-side (when `DAT_2000102E == 1`):
 
 ## State Structure Offsets Feeding the Scope Commands
 
+> **⚠ CORRECTED 2026-10-02:** this bit layout is the AT32 HAL timer input-capture setup (`tmr_input_channel_init`: CCTRL C*x*P/C*x*CP polarity bits), not scope coupling or bandwidth. Coupling is the PD12/PD13 relay driven directly by stock's menu; no hardware writer for the 20M limit has been recovered. See `analysis_v120/stock_channel_menu_coupling_bw_2026-10-02.md`.
+
 The `usart_tx_config_writer` at `0x08039734` reads these state offsets
 (base `0x200000F8`) to compute cmd_hi for each command type:
 

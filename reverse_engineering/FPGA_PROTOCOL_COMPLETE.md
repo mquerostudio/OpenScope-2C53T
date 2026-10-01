@@ -1030,6 +1030,8 @@ Same format as Type 0 but for CH2.
 
 ### Scope Channel Config Bit Layout
 
+> **⚠ CORRECTED 2026-10-02:** this bit layout is the AT32 HAL timer input-capture setup (`tmr_input_channel_init`: CCTRL C*x*P/C*x*CP polarity bits), not scope coupling or bandwidth. Coupling is the PD12/PD13 relay driven directly by stock's menu; no hardware writer for the 20M limit has been recovered. See `analysis_v120/stock_channel_menu_coupling_bw_2026-10-02.md`.
+
 `config[0x20]` bit assignments:
 ```
 Bit 1:  CH1 AC/DC coupling (0=DC, 1=AC)

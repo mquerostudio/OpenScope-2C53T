@@ -20,6 +20,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "fpga_meter_plan.h"
+#include "scope_frontend_map.h"
 #include "FreeRTOS.h"
 #include "queue.h"
 
@@ -1153,6 +1154,77 @@ uint16_t fpga_acq_pair_gap_get(void);
  * scope_state's vdiv_idx, same split as the timebase pair. Returns false on
  * a bad argument; relays are then untouched. */
 bool    fpga_apply_vdiv(uint8_t ch, uint8_t idx);
+
+/* ── Channel coupling and the 20 MHz limit (UX piece 18) ─────────────────
+ * Evidence and tiers: scope_frontend_map.h. Channel arguments are 1-based.
+ *
+ * Drive channel ch's AC/DC relay (PD12 / PD13, HIGH = DC) for coupling c and
+ * record it as in force. COUPLING_GND is SOFTWARE: the relay is held at DC
+ * and fpga_coupling_soft_gnd() turns true, which is the binding's cue to draw
+ * a flat line at the band mid and suppress that channel's measurements
+ * (docs/ux-phase-1/frontend.md has the per-layout rules).
+ * Returns false on a bad argument, or when the pin is not a general-purpose
+ * output in this build — only the FPGA_WARM_HANDOFF_TEST family (which
+ * includes guest-coldtrace-crumbs) takes PD12/PD13 in fpga_init, so every
+ * other build refuses, GND included — or when the output latch does not read
+ * back the level (the record is then cleared to "unknown").
+ * The caller owns updating scope_state, same split as fpga_apply_vdiv. */
+bool            fpga_apply_coupling(uint8_t ch, coupling_t c);
+/* What is in force, VERIFIED against the pin on every call: the record is
+ * believed only while PD12/PD13 is still a GP output whose latch holds the
+ * recorded level (scope_fe_coupling_in_force). COUPLING_COUNT = never applied
+ * in this build, or another writer has moved the pin since: unknown. The
+ * screen must draw this, never scope_state's request. */
+coupling_t      fpga_coupling_in_force(uint8_t ch);
+coupling_t      fpga_coupling_recorded(uint8_t ch);   /* the record alone (shell) */
+bool            fpga_coupling_soft_gnd(uint8_t ch);   /* GND in force (verified)  */
+scope_fe_tier_t fpga_coupling_tier(uint8_t ch);       /* NONE if unknown or GND   */
+
+/* Boot restore of the PERSISTED coupling to the relays (UX piece 18).
+ *
+ * 0 (default): the relays boot at DC exactly as before this leaf — the
+ *   warm-handoff fpga_init DC default, now also recorded as in force — and the
+ *   persisted chX.coupling is left alone and NOT driven. Reason: until the menu
+ *   binding lands, every runtime coupling change in this tree (CH1/CH2 hard
+ *   buttons, the settings rows, the OK path) moves only the label. Restoring
+ *   AC at boot would then let one button press show "DC" over a relay in AC:
+ *   the 2026-08-15 trap (label DC, relay AC, ~9 Hz high-pass), which could not
+ *   happen before this leaf.
+ * 1: fpga_reconcile_frontend_after_arm() applies the persisted coupling. The
+ *   binding sets this IN THE SAME COMMIT that routes every user coupling change
+ *   through fpga_apply_coupling() (firmware/Makefile, FPGA_COUPLING_BOOT_RESTORE
+ *   ?= 0 -> 1). Never one without the other. docs/ux-phase-1/frontend.md. */
+#ifndef FPGA_COUPLING_BOOT_RESTORE
+#define FPGA_COUPLING_BOOT_RESTORE 0
+#endif
+
+/* What the 20 MHz limit request did. There is NO known hardware path (tier
+ * NONE, scope_fe_bw_limit_tier()); the only thing sent is the legacy 0x1E
+ * USART word, and only when USART2 is up.
+ *
+ * QUEUED is NOT "on the wire". With dvom_TX present the word is handed to its
+ * queue; the task builds the frame and the USART2 ISR pumps it, and either can
+ * be parked (fpga.c meter transition: vTaskSuspend(tx_task_handle)) or masked.
+ * EXP-25 went VOID on exactly that difference — a status that said "sent" for
+ * bytes that never left — so whoever needs the wire reads it back from the TX
+ * ring (`fpga scope bwlimit` does: frame bytes, tx_count, ISR pump index). */
+typedef enum {
+    FPGA_BW_NOT_APPLIED = 0,   /* never applied since boot                     */
+    FPGA_BW_NOT_SENT,          /* recorded; nothing left the MCU (USART2 dark) */
+    FPGA_BW_QUEUED,            /* 0x1E word handed to the TX path, unobeyed;
+                                * wire unconfirmed here; effect unknown        */
+    FPGA_BW_REFUSED,           /* bad channel                                  */
+} fpga_bw_result_t;
+fpga_bw_result_t fpga_apply_bw_limit(uint8_t ch, bool on);
+fpga_bw_result_t fpga_bw_limit_last_result(uint8_t ch);
+bool             fpga_bw_limit_requested(uint8_t ch);
+uint8_t          fpga_coupling_word_param(void);      /* cmd_hi of 0x1E right now */
+
+/* Boot reconcile: record the DC default as in force (fpga_init's scope path),
+ * then — only with FPGA_COUPLING_BOOT_RESTORE — apply scope_state's persisted
+ * coupling; always adopt its 20M request (recorded, not transmitted). Called
+ * from fpga_init's scope path and from fpga_reconcile_frontend_after_arm(). */
+void            fpga_reconcile_coupling_after_arm(void);
 
 /* What the boot-time timebase reconcile did: 0 = never ran (the arm path in
  * this build does not call it — that was a real bug on 2026-08-19), 1 = pushed
