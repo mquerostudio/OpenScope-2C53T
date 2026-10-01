@@ -604,6 +604,19 @@ $(BUILD_DIR)/test_scope_timebase: tests/test_scope_timebase.c src/ui/scope_timeb
 test-scope-timebase: $(BUILD_DIR)/test_scope_timebase
 	$<
 
+$(BUILD_DIR)/test_menu: tests/test_menu.c src/ui/menu.c src/ui/menu.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/ui $< src/ui/menu.c -o $@
+
+# The single hierarchical menu's navigator (UX phase 1, piece 1): wrap and the
+# 7-row window, ENUM rows changed in place (wrap / clamp / unavailable options
+# skipped), CONFIRM rows that need a second OK, disabled rows that are shown but
+# never act, MENU back/close and the shortcut floor. Two negative controls: the
+# pinned-scroll submenu it replaced (the invisible "Trigger Edge" row) and a
+# frozen window must both be caught. Own .PHONY line, as test-fw-loader explains.
+.PHONY: test-menu
+test-menu: $(BUILD_DIR)/test_menu
+	$<
+
 $(BUILD_DIR)/test_scope_cursor: tests/test_scope_cursor.c src/ui/scope_cursor.c src/ui/scope_cursor.h \
                                 src/ui/scope_cal.c src/ui/scope_timebase.c | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Isrc/ui $< \
