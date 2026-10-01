@@ -5,8 +5,15 @@
  * Extracted from stock firmware `input_and_housekeeping` at 0x08039188.
  * Hardware-confirmed on real FNIRSI 2C53T (2026-04-01).
  *
- * TMR3 ISR fires at 500Hz, scans all 15 buttons, debounces,
- * and sends confirmed presses to a FreeRTOS queue as button_id_t.
+ * The TMR3 ISR scans all 15 buttons once per tick, debounces them, and
+ * sends confirmed presses (and auto-repeats of the four arrows) to a
+ * FreeRTOS queue as button_id_t. The tick rate is 500 Hz or 1 kHz; which
+ * one is not yet measured (see "Scan tick rate" at button_scan_init()).
+ *
+ * The debounce/repeat state machine is a pure function,
+ * button_debounce_tick(), shared by the ISR and the host test
+ * (tests/test_button_scan.c); with -DBUTTON_SCAN_HOST_TEST only that pure
+ * part is compiled.
  *
  * See: reverse_engineering/analysis_v120/button_map_confirmed.md
  *      reverse_engineering/analysis_v120/button_scan_algorithm.md
@@ -23,6 +30,7 @@
  *   12=LEFT, 13=RIGHT, 14=PLAY/PAUSE
  * ═══════════════════════════════════════════════════════════════════ */
 
+#ifndef BUTTON_SCAN_HOST_TEST
 static const button_id_t bit_to_button[15] = {
     BTN_POWER,    /* bit 0:  PC8 passive */
     BTN_AUTO,     /* bit 1:  PE2 + PC10 */
@@ -40,15 +48,19 @@ static const button_id_t bit_to_button[15] = {
     BTN_RIGHT,    /* bit 13: PE2 + PA8 */
     BTN_OK,       /* bit 14: PB0 + PC10 (PLAY/PAUSE = OK in our UI) */
 };
+#endif /* !BUTTON_SCAN_HOST_TEST */
 
 /* ═══════════════════════════════════════════════════════════════════
  * State
  * ═══════════════════════════════════════════════════════════════════ */
 
-#define DEBOUNCE_CONFIRM  70   /* 140ms at 500Hz — short press */
-#define REPEAT_INITIAL   250   /* 500ms after confirm before first repeat */
-#define REPEAT_INTERVAL   75   /* 150ms between repeats (~6.7/sec) */
-#define NUM_BUTTONS       15
+/* Timing in scan ticks. Milliseconds depend on the unmeasured tick rate
+ * (see "Scan tick rate" at button_scan_init()): 2 ms/tick at 500 Hz,
+ * 1 ms/tick at 1 kHz. */
+#define DEBOUNCE_CONFIRM  70   /* stock 0x46: 140 ms @500 Hz, 70 ms @1 kHz */
+#define REPEAT_INITIAL   250   /* after confirm, before the 1st repeat: 500 / 250 ms */
+#define REPEAT_INTERVAL   75   /* between repeats: 150 / 75 ms (6.7 / 13.3 per s) */
+#define NUM_BUTTONS       BUTTON_SCAN_KEYS
 
 /* Buttons that auto-repeat when held (directional navigation) */
 static const uint16_t repeat_mask =
@@ -57,11 +69,100 @@ static const uint16_t repeat_mask =
     (1 << 12) |  /* BTN_LEFT */
     (1 << 13);   /* BTN_RIGHT */
 
+/* button_accel_step() thresholds, in repeat ordinals. The table with the
+ * time columns for both tick rates is in button_scan.h. */
+#define ACCEL_X2_FROM    5
+#define ACCEL_X5_FROM   11
+#define ACCEL_X10_FROM  18
+
+/* Repeat ordinal of the last event queued per button_id_t (BTN_NONE..
+ * BTN_POWER). Written by the ISR / button_scan_inject() just before the
+ * queue send, read by button_event_repeats(). 16 bytes. */
+#define BUTTON_ID_SLOTS  ((unsigned)BTN_POWER + 1u)
+static volatile uint8_t s_event_repeats[BUTTON_ID_SLOTS];
+
+/* ═══════════════════════════════════════════════════════════════════
+ * Pure debounce / auto-repeat state machine (ISR and host test)
+ *
+ * The body is the pre-UX ISR loop (79fc800) with each queue send
+ * replaced by "set the key's bit in the returned mask", plus the repeat
+ * ordinal, which is DERIVED from the repeat counter that already existed
+ * (n-th repeat <=> repeat == REPEAT_INITIAL + (n-1)*REPEAT_INTERVAL), so
+ * no per-key state was added. tests/test_button_scan.c holds the pre-UX
+ * loop verbatim and checks, tick by tick over randomized traces, that this
+ * function emits exactly the same keys on exactly the same ticks.
+ *
+ * Inherited quirks, kept deliberately (changing them would change what
+ * existing consumers receive):
+ *  - a single not-pressed tick mid-hold resets the key, so even a one-
+ *    tick contact dropout re-confirms as a NEW press 70 ticks later (and
+ *    its ordinal restarts at 0);
+ *  - `repeat` saturates at 0xFFFE; (0xFFFE - 250) % 75 != 0, so auto-
+ *    repeat stops after 65,534 ticks of continuous hold (131 s @500 Hz,
+ *    65.5 s @1 kHz) until the key is released.
+ * ═══════════════════════════════════════════════════════════════════ */
+
+uint16_t button_debounce_tick(uint16_t down,
+                              uint8_t debounce[BUTTON_SCAN_KEYS],
+                              uint16_t repeat[BUTTON_SCAN_KEYS],
+                              uint8_t ordinal[BUTTON_SCAN_KEYS]) {
+    uint16_t emit = 0;
+
+    for (int i = 0; i < NUM_BUTTONS; i++) {
+        uint16_t mask = (1 << i);
+        if (down & mask) {
+            if (debounce[i] < 0xFF) debounce[i]++;
+            if (debounce[i] == DEBOUNCE_CONFIRM) {
+                /* Confirmed press */
+                emit |= mask;
+                ordinal[i] = 0;
+                repeat[i] = 0;
+            } else if (debounce[i] > DEBOUNCE_CONFIRM && (repeat_mask & mask)) {
+                /* Auto-repeat for directional buttons */
+                if (repeat[i] < 0xFFFE) repeat[i]++;
+                if (repeat[i] == REPEAT_INITIAL ||
+                    (repeat[i] > REPEAT_INITIAL &&
+                     (repeat[i] - REPEAT_INITIAL) % REPEAT_INTERVAL == 0)) {
+                    unsigned n = (unsigned)(repeat[i] - REPEAT_INITIAL) / REPEAT_INTERVAL + 1u;
+                    emit |= mask;
+                    ordinal[i] = (n > 0xFFu) ? 0xFFu : (uint8_t)n;
+                }
+            }
+        } else {
+            debounce[i] = 0;
+            repeat[i] = 0;
+        }
+    }
+
+    return emit;
+}
+
+uint8_t button_accel_step(uint8_t repeats) {
+    if (repeats >= ACCEL_X10_FROM) return 10;
+    if (repeats >= ACCEL_X5_FROM)  return 5;
+    if (repeats >= ACCEL_X2_FROM)  return 2;
+    return 1;
+}
+
+uint8_t button_event_repeats(button_id_t id) {
+    if ((unsigned)id >= BUTTON_ID_SLOTS) return 0;
+    return s_event_repeats[id];
+}
+
+#ifndef BUTTON_SCAN_HOST_TEST
+
 static QueueHandle_t  s_button_queue = NULL;
 static volatile uint16_t s_raw_state = 0;
 static uint8_t s_debounce[NUM_BUTTONS] = {0};
 static uint16_t s_repeat[NUM_BUTTONS] = {0};
 static uint8_t s_started = 0;
+
+/* Scan ticks since button_scan_start(). A diagnostic, not a control: it
+ * exists so the tick rate (500 Hz vs 1 kHz, see button_scan_init()) can be
+ * MEASURED with the existing shell, `mem read <addr>` twice a known time
+ * apart (address from `arm-none-eabi-nm build/firmware.elf | grep
+ * s_scan_ticks`). Every ms figure in this driver hangs on that number. */
+static volatile uint32_t s_scan_ticks = 0;
 
 /* ═══════════════════════════════════════════════════════════════════
  * GPIO helpers — reconfigure pins each scan phase
@@ -180,7 +281,7 @@ static uint16_t matrix_scan(void) {
 }
 
 /* ═══════════════════════════════════════════════════════════════════
- * TMR3 ISR — 500Hz scan + debounce
+ * TMR3 ISR — scan + debounce, once per tick (500 Hz or 1 kHz, unmeasured)
  * ═══════════════════════════════════════════════════════════════════ */
 
 void TMR3_GLOBAL_IRQHandler(void) {
@@ -191,41 +292,36 @@ void TMR3_GLOBAL_IRQHandler(void) {
         return;
     }
 
+    s_scan_ticks++;
+
     uint16_t events = matrix_scan();
     s_raw_state = events;
 
-    /* Debounce + auto-repeat for directional buttons.
+    /* Debounce + auto-repeat for directional buttons
+     * (button_debounce_tick() above).
      *
-     * Initial press fires at tick DEBOUNCE_CONFIRM (140ms).
-     * For UP/DOWN/LEFT/RIGHT only: after REPEAT_INITIAL more ticks (500ms),
-     * repeats fire every REPEAT_INTERVAL ticks (150ms, ~6.7/sec).
+     * Initial press fires at tick DEBOUNCE_CONFIRM.
+     * For UP/DOWN/LEFT/RIGHT only: after REPEAT_INITIAL more ticks,
+     * repeats fire every REPEAT_INTERVAL ticks.
+     *
+     * The repeat ordinal is latched per button_id_t BEFORE the send, so
+     * the input task reads it with button_event_repeats() while it handles
+     * that very event. Sends stay in bit order 0..14 within a tick, as
+     * before.
      *
      * POWER long-press is NOT handled here — the input task polls GPIO
      * directly for the 3-2-1 countdown (see input_handler.c BTN_POWER). */
+    uint8_t ordinal[NUM_BUTTONS];
+    uint16_t emit = button_debounce_tick(events, s_debounce, s_repeat, ordinal);
     BaseType_t any_woken = pdFALSE;
 
-    for (int i = 0; i < NUM_BUTTONS; i++) {
+    for (int i = 0; emit != 0 && i < NUM_BUTTONS; i++) {
         uint16_t mask = (1 << i);
-        if (events & mask) {
-            if (s_debounce[i] < 0xFF) s_debounce[i]++;
-            if (s_debounce[i] == DEBOUNCE_CONFIRM) {
-                /* Confirmed press — send to queue from ISR */
-                button_id_t btn = bit_to_button[i];
-                xQueueSendFromISR(s_button_queue, &btn, &any_woken);
-                s_repeat[i] = 0;
-            } else if (s_debounce[i] > DEBOUNCE_CONFIRM && (repeat_mask & mask)) {
-                /* Auto-repeat for directional buttons */
-                if (s_repeat[i] < 0xFFFE) s_repeat[i]++;
-                if (s_repeat[i] == REPEAT_INITIAL ||
-                    (s_repeat[i] > REPEAT_INITIAL &&
-                     (s_repeat[i] - REPEAT_INITIAL) % REPEAT_INTERVAL == 0)) {
-                    button_id_t btn = bit_to_button[i];
-                    xQueueSendFromISR(s_button_queue, &btn, &any_woken);
-                }
-            }
-        } else {
-            s_debounce[i] = 0;
-            s_repeat[i] = 0;
+        if (emit & mask) {
+            button_id_t btn = bit_to_button[i];
+            s_event_repeats[btn] = ordinal[i];
+            xQueueSendFromISR(s_button_queue, &btn, &any_woken);
+            emit &= (uint16_t)~mask;
         }
     }
 
@@ -257,7 +353,22 @@ void button_scan_init(QueueHandle_t button_queue) {
     pin_input_pulldown(GPIOB, GPIO_PINS_7);   /* PB7: PRM   (active HIGH) */
     pin_input_pullup  (GPIOC, GPIO_PINS_13);  /* PC13: UP   (active LOW) */
 
-    /* Configure TMR3: 500Hz (PSC=11999, ARR=19, APB1=120MHz) */
+    /* Configure TMR3: update rate = TMR3CLK / ((DIV+1) * (PR+1))
+     *                              = TMR3CLK / (12000 * 20).
+     *
+     * Scan tick rate — UNMEASURED, two readings of the same registers:
+     *  - 500 Hz if TMR3CLK = PCLK1 = 120 MHz (APB1 = HCLK/2,
+     *    at32f403a_407_clock.c:79). This is what this comment used to say,
+     *    and what button_scan_algorithm.md "TMR3 Configuration" assumes.
+     *  - 1 kHz if the AT32, like the STM32F1, clocks APB1 timers at
+     *    2 x PCLK1 whenever the APB1 prescaler is not 1:
+     *    master_init_decode_diff_2026-06-13.md:463 argues this. Artery's own
+     *    examples disagree with each other (rtc/lick_calibration computes
+     *    TMR5 from apb1_freq * 2; tmr/oc_toggle_tmr3 only reaches its stated
+     *    12 MHz counter if TMR3CLK = 120 MHz).
+     * Nothing on disk settles it; s_scan_ticks above makes it a shell
+     * measurement. DIV is left untouched on purpose: changing it would
+     * change debounce and repeat timing for every consumer. */
     crm_periph_clock_enable(CRM_TMR3_PERIPH_CLOCK, TRUE);
 
     TMR3->ctrl1 = 0;
@@ -280,6 +391,16 @@ bool button_scan_inject(uint8_t id) {
     if (s_button_queue == NULL) {
         return false;
     }
+    /* An injected press is a single press: ordinal 0, so a consumer never
+     * accelerates on a remote key. Latched BEFORE the send because the
+     * input task ("key", priority 4, main.c:1080) outranks the caller
+     * ("usb_dbg", priority 2, usb_debug.c:8640) and can run and handle the
+     * event inside xQueueSend. `id` comes from outside (remote protocol):
+     * bounds-check it before it indexes the latch. Out-of-range ids are
+     * still queued as before; only the latch write is skipped. */
+    if (id < BUTTON_ID_SLOTS) {
+        s_event_repeats[id] = 0;
+    }
     return xQueueSend(s_button_queue, &btn, 0) == pdTRUE;
 }
 
@@ -293,3 +414,5 @@ void button_scan_start(void) {
 uint16_t button_scan_get_raw(void) {
     return s_raw_state;
 }
+
+#endif /* !BUTTON_SCAN_HOST_TEST */
