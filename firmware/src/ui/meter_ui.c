@@ -12,10 +12,17 @@
  *   6: Resistance      7: Continuity      8: Diode
  *   9: Capacitance     10: Temperature
  *
- * 3 switchable layouts (OK to cycle):
+ * 4 switchable layouts (OK to cycle today; the key is the binding's choice):
  *   Full  — Large digits with bar graph and min/max/avg (classic DMM)
  *   Chart — Reading on top, scrolling strip chart below
  *   Stats — Reading + histogram + min/max/avg/count statistics
+ *   Fuse  — Fuse current tester, fed by the DC volts reading (fuse_ui.c)
+ *
+ * What the screen may claim per function (UNVERIFIED / NOT DECODED / NOT IN
+ * BUILD tags) comes from meter_tier.c, which cites the bench record. REL is
+ * the pure model in meter_rel.c; this file owns its one instance. The API the
+ * key/menu binding calls is in meter_ui.h; intended call sites are in
+ * docs/ux-phase-1/meter.md.
  */
 
 #include "ui.h"
@@ -25,8 +32,14 @@
 #include "meter_data.h"
 #include "fpga.h"
 #include "meter_voltage_wave.h"
+#include "meter_autoselect.h"
+#include "meter_rel.h"
+#include "meter_tier.h"
+#include "meter_ui.h"
 #include "shared_mem.h"
 #include "at32f403a_407.h"
+#include "FreeRTOS.h"
+#include "task.h"
 #include <string.h>
 
 /* Layout constants */
@@ -53,50 +66,94 @@
 
 typedef struct {
     const char *name;           /* Short name for status bar */
-    const char *unit;           /* Display unit (V, mA, A, etc.) */
+    const char *unit;           /* Display unit before the first frame */
     const char *ac_dc;          /* "DC", "AC", or "" */
-    const char *range_label;    /* Auto range label */
-    const char *demo_value;     /* Demo reading string */
-    float       demo_bar_pct;   /* Bar graph fill fraction */
-    float       bar_max;        /* Full-scale value for bar */
-    const char *bar_max_label;  /* Label at right end of bar */
+    const char *range_text;     /* "Auto", or NULL where there is no range */
+    float       bar_fs;         /* Bar full scale, in bar_unit */
+    const char *bar_unit;       /* Unit of bar_fs (a meter_rel.c unit name) */
+    const char *bar_max_label;  /* Label at right end of bar: bar_fs bar_unit */
     const char *symbol;         /* Extra symbol (e.g., "~" for AC, diode) */
 } meter_mode_info_t;
 
+/*
+ * range_text: "Auto" is a statement about this firmware, not a guess about the
+ * SoC. No range word exists in the function table (fpga_meter_plan.c; the
+ * twelve words of #15 select functions only) and nothing here commands one, so
+ * whatever range the SoC is in, it chose it. The SoC visibly does choose:
+ * the same Resistance function returns 0.17 Ohm, 2.169 kOhm and 297.8 kOhm
+ * bands (EXP-206), and Capacitance both nF and uF. Continuity, Diode and
+ * Temperature have no range to speak of, so they print none. The old labels
+ * ("Auto 20kOhm", "Auto 200mA", "200 Ohm", "Thermo") named ranges nobody had
+ * observed; the old demo_value / demo_bar_pct columns were unused fake
+ * readings and are gone.
+ *
+ * bar_fs / bar_max_label: the bar is a fixed-scale analog bar, so its label is
+ * its scale. Until 2026-10-02 DC and AC volts printed "Auto" here while the
+ * fraction came from a 20 V / 200 V full scale.
+ */
 static const meter_mode_info_t meter_modes[METER_SUBMODE_COUNT] = {
     /* 0: DC Voltage */
-    { "DC Voltage",  "V",    "DC", "Auto DCV",    "13.82",  0.69f,  200.0f,  "Auto",  ""  },
+    { "DC Voltage",  "V",    "DC", "Auto", 20.0f,  "V",    "20V",    ""  },
     /* 1: AC Voltage */
-    { "AC Voltage",  "V",    "AC", "Auto ACV",    "120.3",  0.60f,  600.0f,  "Auto",  "~" },
+    { "AC Voltage",  "V",    "AC", "Auto", 200.0f, "V",    "200V",   "~" },
     /* 2: DC Current (small) */
-    { "DC mA",       "mA",   "DC", "Auto 200mA",  "47.83",  0.24f,  200.0f,  "200mA", ""  },
+    { "DC mA",       "mA",   "DC", "Auto", 200.0f, "mA",   "200mA",  ""  },
     /* 3: DC Current (large) */
-    { "DC Current",  "A",    "DC", "Auto 10A",    "2.156",  0.22f,  10.0f,   "10A",   ""  },
+    { "DC Current",  "A",    "DC", "Auto", 10.0f,  "A",    "10A",    ""  },
     /* 4: AC Current (small) */
-    { "AC mA",       "mA",   "AC", "Auto 200mA",  "35.12",  0.18f,  200.0f,  "200mA", "~" },
+    { "AC mA",       "mA",   "AC", "Auto", 200.0f, "mA",   "200mA",  "~" },
     /* 5: AC Current (large) */
-    { "AC Current",  "A",    "AC", "Auto 10A",    "1.832",  0.18f,  10.0f,   "10A",   "~" },
+    { "AC Current",  "A",    "AC", "Auto", 10.0f,  "A",    "10A",    "~" },
     /* 6: Resistance */
-    { "Resistance",  "kOhm", "",   "Auto 20kOhm",  "4.700",  0.24f,  20.0f,   "20kOhm", ""  },
+    { "Resistance",  "kOhm", "",   "Auto", 20.0f,  "kOhm", "20kOhm", ""  },
     /* 7: Continuity */
-    { "Continuity",  "Ohm",  "",   "200 Ohm",       "0.3",    0.002f, 200.0f,  "200Ohm",  ""  },
+    { "Continuity",  "Ohm",  "",   NULL,   200.0f, "Ohm",  "200Ohm", ""  },
     /* 8: Diode */
-    { "Diode",       "V",    "",   "Diode",       "0.623",  0.31f,  2.0f,    "2V",    ""  },
+    { "Diode",       "V",    "",   NULL,   2.0f,   "V",    "2V",     ""  },
     /* 9: Capacitance */
-    { "Capacitance", "nF",   "",   "Auto 200nF",  "103.4",  0.52f,  200.0f,  "200nF", ""  },
+    { "Capacitance", "nF",   "",   "Auto", 200.0f, "nF",   "200nF",  ""  },
     /* 10: Temperature */
-    { "Temperature", "C",    "",   "Thermo",      "24.8",   0.25f,  100.0f,  "100C",   ""  },
+    { "Temperature", "C",    "",   NULL,   100.0f, "C",    "100C",   ""  },
 };
 
 /* ═══════════════════════════════════════════════════════════════════
  * Min / Max / Avg tracking state
  * ═══════════════════════════════════════════════════════════════════ */
 
+/*
+ * Min/max/avg, the strip chart and the histogram are kept in ONE unit: the
+ * unit of the first reading after a reset. The SoC autoranges (Ohm/kOhm,
+ * nF/uF, mV/V), and reading.value is in the unit of reading.unit_suffix, so
+ * until 2026-10-02 a session that started on shorted leads (0.17 Ohm) and
+ * moved to a resistor (9.924 kOhm) reported "MIN 0.17 kOhm". Every reading is
+ * converted into meter_stats_unit before it is accumulated, and only live
+ * numbers are accumulated: OL, "---" and ERR carry value 0.0 and used to drag
+ * MIN to zero (wishlist T1 #3, the stock defect we were repeating).
+ */
 static float meter_min_val;
 static float meter_max_val;
 static float meter_avg_accum;
 static uint32_t meter_avg_count;
 static uint8_t meter_stats_valid;
+static meter_unit_t meter_stats_unit;
+static uint8_t meter_stats_decimals;
+
+/* HOLD keeps the reading it locked on with its own unit and resolution, so a
+ * held 1.6144 V is shown as 1.6144 V and not re-labelled by whatever unit the
+ * live frames move to. meter_hold_value (main.c) holds the number. */
+static meter_unit_t meter_hold_unit;
+static uint8_t meter_hold_decimals;
+
+/* The one REL instance. Written by the input task (meter_ui_rel_*), read by
+ * the display task (draw_meter_screen); every access is a critical section,
+ * so a key press can never be half-applied under a redraw. main.c's
+ * meter_rel_enabled / meter_rel_reference are kept as a mirror for any
+ * reader of the old globals; nothing in the tree reads them today. */
+static meter_rel_t meter_rel_state;
+
+/* A transient banner (SWITCHING / AUTO SCAN) was drawn last frame: ask main.c
+ * for the 1 s heartbeat so it is erased even if no new reading arrives. */
+static bool meter_transient_shown;
 
 /* FPGA frame debug overlay toggle. Default off in release builds.
  * Flip to true from the debugger, a future settings entry, or a
@@ -192,7 +249,7 @@ static uint32_t hist_total;
 static float hold_prev_value;
 static uint8_t hold_stable_count;
 
-void meter_reset_minmaxavg(void)
+static void meter_stats_reset(void)
 {
     meter_stats_valid = 0;
     meter_min_val = 0.0f;
@@ -209,14 +266,33 @@ void meter_reset_minmaxavg(void)
     /* Reset histogram */
     memset(hist_bins, 0, sizeof(hist_bins));
     hist_total = 0;
+}
+
+void meter_reset_minmaxavg(void)
+{
+    meter_stats_reset();
 
     /* Reset hold stability tracking */
     hold_stable_count = 0;
     meter_hold_locked = false;
 }
 
-static void meter_update_stats(float value)
+static void meter_update_stats(const meter_view_t *v)
 {
+    float value = v->value;
+
+    if (meter_stats_valid &&
+        !meter_unit_convert(v->value, v->unit, meter_stats_unit, &value)) {
+        /* A different quantity under the same function (a DCV frame that
+         * carries Hz): start over rather than mix units. */
+        meter_stats_reset();
+        value = v->value;
+    }
+    if (!meter_stats_valid) {
+        meter_stats_unit = v->unit;
+        meter_stats_decimals = v->decimals;
+    }
+
     if (!meter_stats_valid) {
         meter_min_val = value;
         meter_max_val = value;
@@ -263,8 +339,11 @@ static void meter_update_stats(float value)
         if (diff < threshold) {
             hold_stable_count++;
             if (hold_stable_count >= HOLD_STABLE_COUNT) {
+                /* Lock on the reading as the meter printed it. */
+                meter_hold_value = v->value;
+                meter_hold_unit = v->unit;
+                meter_hold_decimals = v->decimals;
                 meter_hold_locked = true;
-                meter_hold_value = value;
             }
         } else {
             hold_stable_count = 0;
@@ -653,21 +732,24 @@ static const char *live_symbol(const meter_mode_info_t *m,
     return live_voltage_auto_ac(reading, mode) ? "~" : m->symbol;
 }
 
-static const char *live_range_label(const meter_mode_info_t *m,
-                                    const meter_reading_t *reading,
-                                    uint8_t mode)
+/* "Auto" where the SoC chooses the range, "" where the function has none
+ * (see the meter_modes comment). */
+static const char *range_text(const meter_mode_info_t *m)
 {
-    return live_voltage_auto_ac(reading, mode) ? "Auto ACV" : m->range_label;
+    return m->range_text != NULL ? m->range_text : "";
 }
 
 /* Draw the main reading (shared by all layouts)
- * value_str: the string to display (real or demo) */
+ * value_str: the string to display
+ * unit_override: the held reading's unit while HOLD is locked, else NULL */
 static void draw_main_reading(const meter_mode_info_t *m, const theme_t *th,
                               const meter_reading_t *reading,
                               uint8_t mode, uint16_t y, bool compact,
-                              const char *value_str)
+                              const char *value_str,
+                              const char *unit_override)
 {
-    const char *unit_str = live_unit(m, reading, mode);
+    const char *unit_str = unit_override != NULL ? unit_override
+                                                 : live_unit(m, reading, mode);
     /* Main reading
      *
      * font_xlarge only has the numeric subset 0-9, '.', '-', '+', ':', ' '
@@ -688,13 +770,17 @@ static void draw_main_reading(const meter_mode_info_t *m, const theme_t *th,
         compact        ? &font_large :
         is_numeric     ? &font_xlarge :
                          &font_large;
+    /* A long REL difference ("-9899999.83" is 283 px in font_xlarge, against
+     * 200 px for "-9923.83") does not fit
+     * between the "<" arrow (x 4..11) and the unit column (x 240); glyphs past
+     * the edge are dropped, not clipped (font.c), so step down a size instead
+     * of losing digits. */
+    if (main_font == &font_xlarge &&
+        font_string_width(value_str, &font_xlarge) > 226U) {
+        main_font = &font_large;
+    }
     if (!compact) {
         lcd_fill_rect(0, y, 244, font_xlarge.height, th->background);
-        /* Mode indicator arrows (show L/R navigation) */
-        font_draw_string(4, y, "<",
-                         th->text_secondary, th->background, &font_small);
-        font_draw_string_right(LCD_WIDTH - 4, y, ">",
-                               th->text_secondary, th->background, &font_small);
     }
     font_draw_string_right(240, y, value_str,
                            th->text_primary, th->background, main_font);
@@ -706,9 +792,25 @@ static void draw_main_reading(const meter_mode_info_t *m, const theme_t *th,
     if (!compact && (mode == 0 || mode == 1)) {
         lcd_fill_rect(UNIT_X, unit_y, LCD_WIDTH - UNIT_X, 44, th->background);
     }
+    /* "MOhm" in font_large is 67 px and would run under the ">" arrow at
+     * x 309..316; anything wider than the 60 px gap drops to font_medium. */
+    const font_t *unit_font = compact ? &font_medium : &font_large;
+    if (!compact && font_string_width(unit_str, &font_large) > 60U) {
+        unit_font = &font_medium;
+    }
     font_draw_string(UNIT_X, unit_y, unit_str,
-                     th->ch1, th->background,
-                     compact ? &font_medium : &font_large);
+                     th->ch1, th->background, unit_font);
+
+    if (!compact) {
+        /* Mode indicator arrows (show L/R navigation). Drawn AFTER the unit
+         * area is cleared: in DC/AC volts that fill (UNIT_X..LCD_WIDTH, rows
+         * unit_y..+44) used to erase most of the ">" that was drawn first
+         * (v0.4.0 screenshot, ui-map section 3). */
+        font_draw_string(4, y, "<",
+                         th->text_secondary, th->background, &font_small);
+        font_draw_string_right(LCD_WIDTH - 4, y, ">",
+                               th->text_secondary, th->background, &font_small);
+    }
 
     /* AC/DC indicator */
     const char *ac_dc = live_ac_dc(m, reading, mode);
@@ -724,16 +826,25 @@ static void draw_main_reading(const meter_mode_info_t *m, const theme_t *th,
     }
 }
 
+/*
+ * Continuity badge: SHORT on the stock continuity marker (digit pattern
+ * 12/0A/5, the glyph stock's buzzer keys on, FPGA_TASK_ANALYSIS.md section 8),
+ * OPEN on OL, nothing on a plain number. The rule and its evidence are in
+ * meter_continuity_badge() (meter_tier.c, host-tested on the EXP-206 frames).
+ * Until 2026-10-02 shorted leads, which decode as a NORMAL 0.17 Ohm with no
+ * marker, were drawn as "OPEN". Whether a number should also light SHORT (and
+ * beep) needs the SoC's threshold measured: see docs/ux-phase-1/meter.md.
+ */
 static void draw_buzzer_indicator(uint16_t x, uint16_t y, const theme_t *th,
-                                  int is_short)
+                                  meter_cont_badge_t state)
 {
-    if (is_short) {
+    if (state == METER_CONT_SHORT) {
         /* Large prominent continuity badge with green background. */
         uint16_t badge_w = 100;
         uint16_t badge_h = 28;
         lcd_fill_rect(x - 4, y - 2, badge_w, badge_h, th->success);
         font_draw_string(x + 4, y, "SHORT", th->background, th->success, &font_large);
-    } else {
+    } else if (state == METER_CONT_OPEN) {
         font_draw_string(x, y, "OPEN", th->text_secondary, th->background, &font_large);
     }
 }
@@ -839,32 +950,60 @@ void meter_screen_invalidate(void)
 
 bool meter_screen_needs_periodic_redraw(void)
 {
-    return meter_debug_overlay || (meter_hold_enabled && !meter_hold_locked);
+    /* main.c turns true into a 1 s repaint. A SWITCHING / AUTO SCAN banner
+     * has to be taken down even when the transition ends without a new
+     * reading (a timed-out wake, a function whose frames are refused). */
+    return meter_debug_overlay || (meter_hold_enabled && !meter_hold_locked) ||
+           meter_transient_shown || fpga_meter_transition_busy();
 }
 
 /* ═══════════════════════════════════════════════════════════════════
  * Layout 0: Full (classic DMM)
  * ═══════════════════════════════════════════════════════════════════ */
 
+/* Min/max/avg text at the stats resolution (the first reading's), or "---". */
+static void stats_text(char *buf, size_t n, bool have, float v)
+{
+    if (!have || !meter_format_fixed(buf, n, v, meter_stats_decimals)) {
+        strcpy(buf, "---");
+    }
+}
+
+/* Unit the min/max/avg/chart numbers are in; the live unit before any. */
+static const char *stats_unit_name(const char *fallback)
+{
+    if (!meter_stats_valid) return fallback;
+    const char *u = meter_unit_name(meter_stats_unit);
+    return u[0] != '\0' ? u : fallback;
+}
+
+/* "N/11" (meter_submode_index_text; it used to print "N/10" and "10/10"). */
+static void draw_submode_index(uint16_t x, uint16_t y, uint8_t mode,
+                               const theme_t *th)
+{
+    char b[8];
+    meter_submode_index_text(b, sizeof(b), mode, METER_SUBMODE_COUNT);
+    font_draw_string(x, y, b, th->text_secondary, th->background, &font_small);
+}
+
 static void draw_meter_full(const meter_mode_info_t *m, uint8_t mode,
                             const meter_reading_t *reading,
                             float current_val, const char *value_str,
-                            float bar_pct, bool has_live_reading,
+                            const char *unit_override,
+                            float bar_pct, bool continuity_short,
                             bool force_redraw)
 {
     const theme_t *th = theme_get();
-    const char *unit_str = live_unit(m, reading, mode);
+    const char *live_unit_str = live_unit(m, reading, mode);
 
-    draw_main_reading(m, th, reading, mode, MAIN_READING_Y, false, value_str);
+    draw_main_reading(m, th, reading, mode, MAIN_READING_Y, false, value_str,
+                      unit_override);
 
     /* Special indicators for continuity and diode modes */
     if (mode == 7) {
-        /* Continuity: parser-confirmed continuity/zero-short frames can carry
-         * an exact 0.0 value, so do not treat zero as open once the frame is
-         * live and classified. */
-        int is_short = meter_continuity_short_active(reading, has_live_reading,
-                                                     current_val);
-        draw_buzzer_indicator(170, SECONDARY_Y + 44, th, is_short);
+        draw_buzzer_indicator(170, SECONDARY_Y + 44, th,
+                              meter_continuity_badge(reading, mode,
+                                                     continuity_short));
     } else if (mode == 8) {
         draw_diode_indicator(170, SECONDARY_Y + 44, th);
     }
@@ -881,77 +1020,56 @@ static void draw_meter_full(const meter_mode_info_t *m, uint8_t mode,
         /* y 128 (was 118): the panel title sits at y - 13, and at 118 it
          * overlapped the bar graph's "0" scale label (rows 102..114), which
          * showed as "S0I3" in the v0.4.0 screenshot. Height trimmed so the
-         * bottom edge stays near where it was. */
+         * bottom edge stays near where it was. The panel scales from the
+         * LIVE reading, never from a REL difference or a held value. */
         draw_voltage_wave_panel(10, 128, 300, 70, mode, current_val,
-                                unit_str, reading->aux_freq_hz, th,
+                                live_unit_str, reading->aux_freq_hz, th,
                                 force_redraw);
-        font_draw_string(200, SECONDARY_Y, live_range_label(m, reading, mode),
+        font_draw_string(200, SECONDARY_Y, range_text(m),
                          th->ch1, th->background, &font_small);
         return;
     }
 
-    /* Secondary readings: Min / Max / Avg */
+    /* Secondary readings: Min / Max / Avg, in the stats unit */
     char val_buf[16];
+    const char *su = stats_unit_name(live_unit_str);
 
     font_draw_string(16, SECONDARY_Y, "MIN",
                      th->text_secondary, th->background, &font_small);
-    if (meter_stats_valid) {
-        fmt_float(val_buf, sizeof(val_buf), meter_min_val, 2);
-    } else {
-        val_buf[0] = '-'; val_buf[1] = '-'; val_buf[2] = '-'; val_buf[3] = '\0';
-    }
+    stats_text(val_buf, sizeof(val_buf), meter_stats_valid, meter_min_val);
     font_draw_string_right(120, SECONDARY_Y, val_buf,
                            th->text_primary, th->background, &font_medium);
-    font_draw_string(122, SECONDARY_Y, unit_str,
+    font_draw_string(122, SECONDARY_Y, su,
                      th->text_secondary, th->background, &font_small);
 
     font_draw_string(16, SECONDARY_Y + 22, "MAX",
                      th->text_secondary, th->background, &font_small);
-    if (meter_stats_valid) {
-        fmt_float(val_buf, sizeof(val_buf), meter_max_val, 2);
-    } else {
-        val_buf[0] = '-'; val_buf[1] = '-'; val_buf[2] = '-'; val_buf[3] = '\0';
-    }
+    stats_text(val_buf, sizeof(val_buf), meter_stats_valid, meter_max_val);
     font_draw_string_right(120, SECONDARY_Y + 22, val_buf,
                            th->text_primary, th->background, &font_medium);
-    font_draw_string(122, SECONDARY_Y + 22, unit_str,
+    font_draw_string(122, SECONDARY_Y + 22, su,
                      th->text_secondary, th->background, &font_small);
 
     font_draw_string(16, SECONDARY_Y + 44, "AVG",
                      th->text_secondary, th->background, &font_small);
-    if (meter_stats_valid && meter_avg_count > 0) {
-        float avg = meter_avg_accum / (float)meter_avg_count;
-        fmt_float(val_buf, sizeof(val_buf), avg, 2);
-    } else {
-        val_buf[0] = '-'; val_buf[1] = '-'; val_buf[2] = '-'; val_buf[3] = '\0';
-    }
+    stats_text(val_buf, sizeof(val_buf),
+               meter_stats_valid && meter_avg_count > 0,
+               meter_avg_count > 0 ? meter_avg_accum / (float)meter_avg_count
+                                   : 0.0f);
     font_draw_string_right(120, SECONDARY_Y + 44, val_buf,
                            th->text_primary, th->background, &font_medium);
-    font_draw_string(122, SECONDARY_Y + 44, unit_str,
+    font_draw_string(122, SECONDARY_Y + 44, su,
                      th->text_secondary, th->background, &font_small);
 
-    /* Range info */
-    font_draw_string(200, SECONDARY_Y, "Range:",
-                     th->text_secondary, th->background, &font_small);
-    font_draw_string(200, SECONDARY_Y + 16, live_range_label(m, reading, mode),
-                     th->ch1, th->background, &font_medium);
-
-    /* Sub-mode index indicator */
-    {
-        char idx_buf[8];
-        int idx = 0;
-        if (mode >= 9) {
-            idx_buf[idx++] = '1';
-            idx_buf[idx++] = '0';
-        } else {
-            idx_buf[idx++] = '1' + mode;
-        }
-        idx_buf[idx++] = '/';
-        idx_buf[idx++] = '1';
-        idx_buf[idx++] = '0';
-        idx_buf[idx] = '\0';
-        font_draw_string(200, SECONDARY_Y + 36, idx_buf,
+    /* Range info: only where the function has a range */
+    if (m->range_text != NULL) {
+        font_draw_string(200, SECONDARY_Y, "Range:",
                          th->text_secondary, th->background, &font_small);
+        font_draw_string(200, SECONDARY_Y + 16, m->range_text,
+                         th->ch1, th->background, &font_medium);
+        draw_submode_index(200, SECONDARY_Y + 36, mode, th);
+    } else {
+        draw_submode_index(200, SECONDARY_Y, mode, th);
     }
 }
 
@@ -961,32 +1079,36 @@ static void draw_meter_full(const meter_mode_info_t *m, uint8_t mode,
 
 static void draw_meter_chart(const meter_mode_info_t *m, uint8_t mode,
                              const meter_reading_t *reading,
-                             float current_val, const char *value_str)
+                             const meter_view_t *live, const char *value_str,
+                             const char *unit_override)
 {
     const theme_t *th = theme_get();
     char val_buf[16];
-    (void)mode;
 
     /* Compact main reading at top */
-    draw_main_reading(m, th, reading, mode, METER_TOP + 2, true, value_str);
+    draw_main_reading(m, th, reading, mode, METER_TOP + 2, true, value_str,
+                      unit_override);
 
-    /* Current value + unit below reading */
-    font_draw_string(16, METER_TOP + 40, live_range_label(m, reading, mode),
+    /* Range below the reading ("Auto", or nothing) */
+    font_draw_string(16, METER_TOP + 40, range_text(m),
                      th->text_secondary, th->background, &font_small);
 
-    /* Min/Max labels on right side of reading area */
+    /* Min/Max labels on right side of reading area, in the chart's unit */
     if (meter_stats_valid) {
-        fmt_float(val_buf, sizeof(val_buf), meter_min_val, 2);
+        stats_text(val_buf, sizeof(val_buf), true, meter_min_val);
         font_draw_string(16, METER_TOP + 54, "Min:",
                          th->text_secondary, th->background, &font_small);
         font_draw_string(44, METER_TOP + 54, val_buf,
                          th->ch2, th->background, &font_small);
 
-        fmt_float(val_buf, sizeof(val_buf), meter_max_val, 2);
+        stats_text(val_buf, sizeof(val_buf), true, meter_max_val);
         font_draw_string(120, METER_TOP + 54, "Max:",
                          th->text_secondary, th->background, &font_small);
         font_draw_string(152, METER_TOP + 54, val_buf,
                          th->ch1, th->background, &font_small);
+        font_draw_string(236, METER_TOP + 54,
+                         stats_unit_name(live_unit(m, reading, mode)),
+                         th->text_secondary, th->background, &font_small);
     }
 
     /* Draw chart area border */
@@ -1054,8 +1176,12 @@ static void draw_meter_chart(const meter_mode_info_t *m, uint8_t mode,
             prev_y = py;
         }
 
-        /* Draw current value line (horizontal dotted) */
-        {
+        /* Current value line (horizontal dotted), only for a live number,
+         * converted into the chart's unit like every stored sample. */
+        float current_val = 0.0f;
+        if (live->numeric && meter_stats_valid &&
+            meter_unit_convert(live->value, live->unit, meter_stats_unit,
+                               &current_val)) {
             float cur_norm = (current_val - chart_min) / range;
             if (cur_norm < 0.0f) cur_norm = 0.0f;
             if (cur_norm > 1.0f) cur_norm = 1.0f;
@@ -1093,15 +1219,15 @@ static void draw_meter_chart(const meter_mode_info_t *m, uint8_t mode,
 
 static void draw_meter_stats(const meter_mode_info_t *m, uint8_t mode,
                              const meter_reading_t *reading,
-                             float current_val, const char *value_str)
+                             const char *value_str,
+                             const char *unit_override)
 {
     const theme_t *th = theme_get();
     char val_buf[16];
-    (void)mode;
-    (void)current_val;
 
     /* Compact main reading at top */
-    draw_main_reading(m, th, reading, mode, METER_TOP + 2, true, value_str);
+    draw_main_reading(m, th, reading, mode, METER_TOP + 2, true, value_str,
+                      unit_override);
 
     /* Statistics panel */
     uint16_t sy = METER_TOP + 42;
@@ -1115,10 +1241,10 @@ static void draw_meter_stats(const meter_mode_info_t *m, uint8_t mode,
     sy += 14;
 
     if (meter_stats_valid) {
-        fmt_float(val_buf, sizeof(val_buf), meter_min_val, 3);
+        stats_text(val_buf, sizeof(val_buf), true, meter_min_val);
         font_draw_string(col1, sy, val_buf,
                          th->ch2, th->background, &font_medium);
-        fmt_float(val_buf, sizeof(val_buf), meter_max_val, 3);
+        stats_text(val_buf, sizeof(val_buf), true, meter_max_val);
         font_draw_string(col2, sy, val_buf,
                          th->ch1, th->background, &font_medium);
     } else {
@@ -1137,11 +1263,11 @@ static void draw_meter_stats(const meter_mode_info_t *m, uint8_t mode,
 
     if (meter_stats_valid && meter_avg_count > 0) {
         float avg = meter_avg_accum / (float)meter_avg_count;
-        fmt_float(val_buf, sizeof(val_buf), avg, 3);
+        stats_text(val_buf, sizeof(val_buf), true, avg);
         font_draw_string(col1, sy, val_buf,
                          th->highlight, th->background, &font_medium);
         float pp = meter_max_val - meter_min_val;
-        fmt_float(val_buf, sizeof(val_buf), pp, 3);
+        stats_text(val_buf, sizeof(val_buf), true, pp);
         font_draw_string(col2, sy, val_buf,
                          th->text_primary, th->background, &font_medium);
     } else {
@@ -1159,8 +1285,8 @@ static void draw_meter_stats(const meter_mode_info_t *m, uint8_t mode,
     font_draw_string(col1 + 60, sy, val_buf,
                      th->text_primary, th->background, &font_small);
 
-    /* Unit reminder */
-    font_draw_string(col2, sy, m->unit,
+    /* Unit reminder: the unit the statistics are kept in */
+    font_draw_string(col2, sy, stats_unit_name(live_unit(m, reading, mode)),
                      th->text_secondary, th->background, &font_small);
     sy += 18;
 
@@ -1209,25 +1335,122 @@ static void draw_meter_stats(const meter_mode_info_t *m, uint8_t mode,
  * Main meter screen draw — dispatches by layout
  * ═══════════════════════════════════════════════════════════════════ */
 
-/* Toggle relative mode — captures current reading as reference */
+/* ═══════════════════════════════════════════════════════════════════
+ * REL and the per-function API for the key/menu binding (meter_ui.h)
+ * ═══════════════════════════════════════════════════════════════════ */
+
+static uint8_t meter_ui_current_submode(void)
+{
+    uint8_t mode = meter_submode;
+    return mode < METER_SUBMODE_COUNT ? mode : 0;
+}
+
+/* Caller holds the critical section. */
+static void meter_rel_mirror_globals(void)
+{
+    meter_rel_enabled = meter_rel_state.active;
+    meter_rel_reference = meter_rel_state.active ? meter_rel_state.ref_value
+                                                 : 0.0f;
+}
+
+static void meter_ui_live_view(uint8_t mode, meter_view_t *out)
+{
+    meter_reading_t r;
+    if (!meter_data_snapshot(&r)) {
+        memset(&r, 0, sizeof(r));
+    }
+    meter_view_from_reading(&r, mode, out);
+}
+
+meter_rel_result_t meter_ui_rel_toggle(void)
+{
+    uint8_t mode = meter_ui_current_submode();
+    meter_view_t now;
+    meter_rel_result_t res;
+
+    meter_ui_live_view(mode, &now);
+    taskENTER_CRITICAL();
+    res = meter_rel_toggle(&meter_rel_state, &now, mode);
+    meter_rel_mirror_globals();
+    taskEXIT_CRITICAL();
+    return res;
+}
+
+meter_rel_result_t meter_ui_rel_rezero(void)
+{
+    uint8_t mode = meter_ui_current_submode();
+    meter_view_t now;
+    meter_rel_result_t res;
+
+    meter_ui_live_view(mode, &now);
+    taskENTER_CRITICAL();
+    res = meter_rel_capture(&meter_rel_state, &now, mode);
+    meter_rel_mirror_globals();
+    taskEXIT_CRITICAL();
+    return res;
+}
+
+void meter_ui_rel_clear(void)
+{
+    taskENTER_CRITICAL();
+    meter_rel_clear(&meter_rel_state);
+    meter_rel_mirror_globals();
+    taskEXIT_CRITICAL();
+}
+
+bool meter_ui_rel_active(void)
+{
+    bool active;
+    taskENTER_CRITICAL();
+    active = meter_rel_state.active;
+    taskEXIT_CRITICAL();
+    return active;
+}
+
+/* Kept for ui.h's existing declaration; it has no caller in the tree. */
 void meter_toggle_relative(void)
 {
-    if (!meter_rel_enabled) {
-        /* Enable: capture current reading as reference */
-        uint8_t mode = meter_submode;
-        meter_reading_t reading;
-        if (mode >= METER_SUBMODE_COUNT) mode = 0;
-        if (meter_data_snapshot(&reading) &&
-            live_reading_for_mode(&reading, mode)) {
-            meter_rel_reference = reading.value;
+    (void)meter_ui_rel_toggle();
+}
+
+meter_tier_t meter_ui_submode_tier(uint8_t submode)
+{
+    return meter_submode_tier(submode, fpga_meter_submodes_selectable());
+}
+
+bool meter_ui_submode_available(uint8_t submode)
+{
+    return meter_submode_available(submode, fpga_meter_submodes_selectable());
+}
+
+const char *meter_ui_submode_tag(uint8_t submode)
+{
+    return meter_tier_tag(meter_ui_submode_tier(submode));
+}
+
+const char *meter_ui_submode_why(uint8_t submode)
+{
+    return meter_submode_why(submode, fpga_meter_submodes_selectable());
+}
+
+const char *meter_ui_range_text(uint8_t submode)
+{
+    if (submode >= METER_SUBMODE_COUNT) return "";
+    return range_text(&meter_modes[submode]);
+}
+
+uint8_t meter_ui_step_submode(uint8_t from, int8_t dir)
+{
+    uint8_t s = from < METER_SUBMODE_COUNT ? from : 0;
+    for (unsigned i = 0; i < METER_SUBMODE_COUNT; i++) {
+        if (dir < 0) {
+            s = (s == 0) ? (uint8_t)(METER_SUBMODE_COUNT - 1) : (uint8_t)(s - 1);
         } else {
-            meter_rel_reference = 0.0f;
+            s = (uint8_t)((s + 1) % METER_SUBMODE_COUNT);
         }
-        meter_rel_enabled = true;
-    } else {
-        meter_rel_enabled = false;
-        meter_rel_reference = 0.0f;
+        if (meter_ui_submode_available(s)) return s;
     }
+    return from;
 }
 
 /* Toggle auto-hold mode */
@@ -1244,12 +1467,132 @@ void meter_toggle_hold(void)
     }
 }
 
+/* ═══════════════════════════════════════════════════════════════════
+ * Main meter screen draw — dispatches by layout
+ * ═══════════════════════════════════════════════════════════════════ */
+
+/* Bar fill for what the digits show, in the bar's own unit (see meter_modes). */
+static float meter_bar_fraction(const meter_mode_info_t *m,
+                                const meter_view_t *v)
+{
+    meter_unit_t bar_unit;
+    float x;
+
+    if (!v->numeric || m->bar_fs <= 0.0f ||
+        !meter_unit_parse(m->bar_unit, &bar_unit) ||
+        !meter_unit_convert(v->value, v->unit, bar_unit, &x)) {
+        return 0.0f;
+    }
+    if (x < 0.0f) x = -x;
+    x /= m->bar_fs;
+    return x > 1.0f ? 1.0f : x;
+}
+
+/* One indicator box in the small font; returns the next free x. */
+static uint16_t draw_tag(uint16_t x, uint16_t y, const char *text,
+                         uint16_t fg, uint16_t bg)
+{
+    uint16_t w = (uint16_t)(font_string_width(text, &font_small) + 4U);
+    lcd_fill_rect(x, y, w, 13, bg);
+    font_draw_string(x + 2, y + 1, text, fg, bg, &font_small);
+    return (uint16_t)(x + w + 4U);
+}
+
+/*
+ * Indicator row: layout name, REL, HOLD, the function's evidence tag
+ * (meter_tier.c) and a transient banner.
+ *
+ *   SWITCHING  fpga_meter_transition_busy(): the transition restarts the
+ *              SoC and waits for it, 1380 ms on unit #2 (EXP-205 5a), during
+ *              which the reading is "---".
+ *   AUTO SCAN  meter_autoselect_is_running(): main.c suspends meter redraws
+ *              for the whole scan, so this is painted once by the
+ *              DCMD_DRAW_METER the AUTO key sends and stays up until the scan
+ *              ends. The "AUTO DMM" popup it replaces was never visible
+ *              outside the scope screen.
+ *
+ * Drawn after the layout so the layout's own fills cannot clip it. In the
+ * compact layouts (Chart, Stats) the big reading occupies the top row right
+ * of x ~150, so the tag and banner go on the row under it.
+ */
+static void draw_meter_indicators(const theme_t *th, uint8_t mode,
+                                  bool rel_active)
+{
+    bool compact = (meter_layout == METER_LAYOUT_CHART ||
+                    meter_layout == METER_LAYOUT_STATS);
+    uint16_t x = 4;
+    uint16_t y = METER_TOP + 1;
+
+    font_draw_string_right(LCD_WIDTH - 4, METER_TOP + 2,
+                           layout_names[meter_layout],
+                           th->text_secondary, th->background, &font_small);
+
+    if (rel_active) {
+        x = draw_tag(x, y, "REL", th->background, th->highlight);
+    }
+    if (meter_hold_enabled) {
+        uint16_t hold_bg = meter_hold_locked ? th->warning : th->grid_center;
+        x = draw_tag(x, y, meter_hold_locked ? "HOLD" : "hold",
+                     th->background, hold_bg);
+    }
+
+    if (compact) {
+        x = 60;
+        y = METER_TOP + 39;
+    }
+
+    const char *tag = meter_ui_submode_tag(mode);
+    if (tag[0] != '\0') {
+        x = draw_tag(x, y, tag, th->background, th->warning);
+    }
+
+    const char *banner = meter_autoselect_is_running() ? "AUTO SCAN" :
+                         fpga_meter_transition_busy()   ? "SWITCHING" :
+                                                          NULL;
+    meter_transient_shown = (banner != NULL);
+    if (banner != NULL) {
+        (void)draw_tag(x, y, banner, th->text_primary, th->grid_center);
+    }
+}
+
+/*
+ * Fuse layout. fuse_ui.c takes millivolts. Until 2026-10-02 it was handed
+ * reading.value whatever its unit and function: a DC volts reading in "V"
+ * (0.0123 V) went in as 0.0123 mV, a thousand times low, and a Resistance
+ * reading went in as a voltage drop. Now it gets the live DC volts reading
+ * converted to mV, and otherwise says what it needs instead of computing a
+ * current from nothing.
+ */
+static void draw_meter_fuse(uint8_t mode, const meter_view_t *live,
+                            const theme_t *th)
+{
+    const meter_unit_t mv_unit = { METER_UNIT_FAMILY_VOLT, -3 };
+    float mv;
+
+    if (mode == 0 && live->numeric &&
+        meter_unit_convert(live->value, live->unit, mv_unit, &mv)) {
+        draw_fuse_screen(mv);
+        return;
+    }
+
+    lcd_fill_rect(0, METER_TOP, LCD_WIDTH, METER_BOTTOM - METER_TOP,
+                  th->background);
+    font_draw_string_center(LCD_WIDTH / 2, 84, "FUSE TEST",
+                            th->text_primary, th->background, &font_medium);
+    font_draw_string_center(LCD_WIDTH / 2, 110,
+                            "Needs a live DC Voltage reading",
+                            th->text_secondary, th->background, &font_small);
+    font_draw_string_center(LCD_WIDTH / 2, 128,
+                            mode == 0 ? "No DC Voltage reading yet"
+                                      : meter_submode_name(mode),
+                            th->warning, th->background, &font_small);
+}
+
 void draw_meter_screen(void)
 {
     uint32_t draw_start_cycles = meter_draw_cycles_now();
     const theme_t *th = theme_get();
-    uint8_t mode = meter_submode;
-    if (mode >= METER_SUBMODE_COUNT) mode = 0;
+    uint8_t mode = meter_ui_current_submode();
 
     const meter_mode_info_t *m = &meter_modes[mode];
     meter_reading_t reading;
@@ -1267,7 +1610,7 @@ void draw_meter_screen(void)
      * resistance, capacitance, etc. */
     float current_val;
     const char *value_str;
-    float bar_pct;
+    char shown_str[16];
 
     meter_screen_draw_count++;
 
@@ -1286,41 +1629,74 @@ void draw_meter_screen(void)
     if (has_live_reading) {
         current_val = reading.value;
         value_str = reading.display_str;
-        bar_pct = reading.bar_fraction;
     } else {
         current_val = 0.0f;
         value_str = "---";
-        bar_pct = 0.0f;
     }
 
-    /* Apply relative offset if enabled */
-    float display_val = current_val;
-    if (meter_rel_enabled) {
-        display_val = current_val - meter_rel_reference;
+    /* The live NUMBER (not OL / --- / ERR) feeds statistics, HOLD and REL. */
+    meter_view_t live;
+    meter_view_from_reading(&reading, mode, &live);
+    if (live.numeric) {
+        meter_update_stats(&live);
     }
 
-    /* If auto-hold is locked, use the held value */
-    if (meter_hold_enabled && meter_hold_locked) {
-        display_val = meter_hold_value;
-        if (meter_rel_enabled) {
-            display_val = meter_hold_value - meter_rel_reference;
+    /* REL: drop a reference that belongs to another function, then work on
+     * a coherent copy (the input task may toggle it at any time). */
+    meter_rel_t rel;
+    taskENTER_CRITICAL();
+    if (meter_rel_follow_submode(&meter_rel_state, mode)) {
+        meter_rel_mirror_globals();
+    }
+    rel = meter_rel_state;
+    taskEXIT_CRITICAL();
+
+    /* What the big digits show: the held reading while HOLD is locked, else
+     * the live one; with REL on, its difference from the reference, at its
+     * own resolution and in its own unit (meter_rel.h). */
+    meter_view_t shown = live;
+    const char *unit_override = NULL;
+    bool held = meter_hold_enabled && meter_hold_locked;
+    if (held) {
+        shown.value = meter_hold_value;
+        shown.unit = meter_hold_unit;
+        shown.decimals = meter_hold_decimals;
+        shown.numeric = true;
+        unit_override = meter_unit_name(meter_hold_unit);
+        if (unit_override[0] == '\0') unit_override = NULL;
+    }
+    meter_view_t delta;
+    if (meter_rel_delta(&rel, &shown, mode, &delta)) {
+        shown = delta;
+        if (!meter_format_fixed(shown_str, sizeof(shown_str),
+                                shown.value, shown.decimals)) {
+            strcpy(shown_str, "OVER");
         }
+        value_str = shown_str;
+    } else if (held) {
+        if (!meter_format_fixed(shown_str, sizeof(shown_str),
+                                shown.value, shown.decimals)) {
+            strcpy(shown_str, "OVER");
+        }
+        value_str = shown_str;
     }
 
-    if (has_live_reading) {
-        meter_update_stats(current_val);
-    }
+    float bar_pct = shown.numeric ? meter_bar_fraction(m, &shown) :
+                    (has_live_reading &&
+                     reading.result_class == METER_RESULT_OVERLOAD) ? 1.0f :
+                    0.0f;
 
-    /* Continuity visual indicator: flash the entire background green
-     * when continuity is detected (resistance < 50 ohms).
-     * This helps in noisy environments where the buzzer can't be heard. */
-    bool continuity_flash = false;
+    /* Continuity visual indicator: flash the entire background green on a
+     * parser-confirmed continuity frame (see draw_buzzer_indicator for what
+     * does and does not count). Evaluated once per draw: the latch inside
+     * counts frames. */
+    bool continuity_short = false;
     if (mode == 7) {
-        /* Flash green for parser-confirmed continuity/zero-short frames. */
-        continuity_flash = meter_continuity_short_active(&reading,
+        continuity_short = meter_continuity_short_active(&reading,
                                                          has_live_reading,
                                                          current_val);
     }
+    bool continuity_flash = continuity_short;
     uint8_t continuity_flash_u = continuity_flash ? 1U : 0U;
 
     bool full_clear =
@@ -1328,7 +1704,7 @@ void draw_meter_screen(void)
         meter_screen_last_mode != mode ||
         meter_screen_last_layout != meter_layout ||
         meter_screen_last_theme != theme_get_id() ||
-        meter_screen_last_rel_enabled != meter_rel_enabled ||
+        meter_screen_last_rel_enabled != rel.active ||
         meter_screen_last_hold_enabled != meter_hold_enabled ||
         meter_screen_last_hold_locked != meter_hold_locked ||
         meter_screen_last_continuity_flash != continuity_flash_u ||
@@ -1350,66 +1726,33 @@ void draw_meter_screen(void)
     meter_screen_last_mode = mode;
     meter_screen_last_layout = meter_layout;
     meter_screen_last_theme = theme_get_id();
-    meter_screen_last_rel_enabled = meter_rel_enabled;
+    meter_screen_last_rel_enabled = rel.active;
     meter_screen_last_hold_enabled = meter_hold_enabled;
     meter_screen_last_hold_locked = meter_hold_locked;
     meter_screen_last_continuity_flash = continuity_flash_u;
     meter_screen_last_debug_overlay = meter_debug_overlay;
 
-    /* Mode indicators (top of content area) */
-    uint16_t ind_x = 4;
-
-    /* Layout name */
-    font_draw_string_right(LCD_WIDTH - 4, METER_TOP + 2,
-                           layout_names[meter_layout],
-                           th->text_secondary, th->background, &font_small);
-
-    /* REL indicator */
-    if (meter_rel_enabled) {
-        lcd_fill_rect(ind_x, METER_TOP + 1, 28, 13, th->highlight);
-        font_draw_string(ind_x + 2, METER_TOP + 2, "REL",
-                         th->background, th->highlight, &font_small);
-        ind_x += 32;
-    }
-
-    /* HOLD indicator */
-    if (meter_hold_enabled) {
-        uint16_t hold_bg = meter_hold_locked ? th->warning : th->grid_center;
-        lcd_fill_rect(ind_x, METER_TOP + 1, 36, 13, hold_bg);
-        font_draw_string(ind_x + 2, METER_TOP + 2,
-                         meter_hold_locked ? "HOLD" : "hold",
-                         th->background, hold_bg, &font_small);
-        ind_x += 40;
-    }
-
-    /* Use display_val for REL/HOLD-adjusted readings */
-    if (meter_rel_enabled || (meter_hold_enabled && meter_hold_locked)) {
-        /* Format the adjusted value for display */
-        static char adjusted_str[16];
-        int decimals = 2;  /* Default decimal places for adjusted display */
-        fmt_float(adjusted_str, sizeof(adjusted_str), display_val, decimals);
-        value_str = adjusted_str;
-        /* Update bar for adjusted value */
-        float abs_dv = display_val < 0 ? -display_val : display_val;
-        bar_pct = abs_dv / m->bar_max;
-        if (bar_pct > 1.0f) bar_pct = 1.0f;
-    }
-
     switch (meter_layout) {
     case METER_LAYOUT_CHART:
-        draw_meter_chart(m, mode, &reading, current_val, value_str);
+        draw_meter_chart(m, mode, &reading, &live, value_str, unit_override);
         break;
     case METER_LAYOUT_STATS:
-        draw_meter_stats(m, mode, &reading, current_val, value_str);
+        draw_meter_stats(m, mode, &reading, value_str, unit_override);
         break;
     case METER_LAYOUT_FUSE:
-        /* Fuse tester uses the mV reading as voltage drop. */
-        draw_fuse_screen(current_val);
+        draw_meter_fuse(mode, &live, th);
         break;
     default:
-        draw_meter_full(m, mode, &reading, current_val, value_str, bar_pct,
-                        has_live_reading, full_clear);
+        draw_meter_full(m, mode, &reading, current_val, value_str,
+                        unit_override, bar_pct, continuity_short,
+                        full_clear);
         break;
+    }
+
+    if (meter_layout != METER_LAYOUT_FUSE) {
+        draw_meter_indicators(th, mode, rel.active);
+    } else {
+        meter_transient_shown = false;
     }
 
     /* ── DEBUG OVERLAY — FPGA meter frame capture ──
