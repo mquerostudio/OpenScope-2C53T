@@ -42,4 +42,15 @@ void backlight_set_percent(uint8_t percent);
  * (main() leaves PB8 HIGH after the splash). */
 uint8_t backlight_get_percent(void);
 
+/* Put PB8's pin mode back if another driver clobbered it. GPIOB->cfghr also
+ * holds PB9..PB11, which fpga.c and the bench shell reconfigure with a
+ * non-atomic gpio_init() read-modify-write from other tasks; if this task
+ * changes PB8's nibble between that read and that write, the stale nibble is
+ * written back (a PWM backlight then shows the pin's plain output level, full
+ * brightness). Cheap — one register read when nothing is wrong — so the input
+ * task calls it on every pass (system_ctl.c) and a clobber heals within
+ * 100 ms. Does nothing until backlight_set_percent() has first run, since
+ * until then main()'s own setup is the state to keep. */
+void backlight_reassert(void);
+
 #endif /* BACKLIGHT_H */

@@ -100,12 +100,20 @@ static struct {
     uint32_t fail_erases;   /* the next N erases report an I/O error, change nothing */
 } model;
 
+/* What a sector erase the power dies in leaves behind. */
+typedef enum {
+    DISTURB_BITS = 0,   /* every byte |= ERASE_DISTURB: erase pulses part-way */
+    DISTURB_ZERO_HEAD,  /* the first half programmed to 0x00, the rest intact:
+                         * the erase's pre-program phase cut half-way */
+} disturb_t;
+
 static struct {
-    bool     armed;
-    bool     dead;
-    bool     partial_erase;
-    uint32_t program_bytes_left;
-    uint32_t erases_left;
+    bool      armed;
+    bool      dead;
+    bool      partial_erase;
+    disturb_t disturb;
+    uint32_t  program_bytes_left;
+    uint32_t  erases_left;
 } cut;
 
 static struct {
@@ -140,6 +148,12 @@ static void model_cut_power_after(uint32_t program_bytes, uint32_t erases)
 static void model_cut_power_inside_erase(uint32_t erases_before)
 {
     model_arm(UINT32_MAX, erases_before, true);
+}
+
+static void model_cut_power_inside_erase_as(uint32_t erases_before, disturb_t how)
+{
+    model_arm(UINT32_MAX, erases_before, true);
+    cut.disturb = how;
 }
 
 static void model_counters_reset(void)
@@ -199,7 +213,11 @@ static int model_erase(void *ctx, uint32_t addr)
             cut.dead = true;
             if (cut.partial_erase) {
                 for (uint32_t i = 0; i < FLASH_REGION_SECTOR_SIZE; i++) {
-                    model.mem[addr + i] |= ERASE_DISTURB;
+                    if (cut.disturb == DISTURB_ZERO_HEAD) {
+                        if (i < FLASH_REGION_SECTOR_SIZE / 2u) model.mem[addr + i] = 0x00u;
+                    } else {
+                        model.mem[addr + i] |= ERASE_DISTURB;
+                    }
                 }
                 model_touch(addr, FLASH_REGION_SECTOR_SIZE);
                 cut_report.disturbed_sector = addr;
@@ -247,6 +265,14 @@ static const flash_region_backend_t model_backend = {
 flash_region_status_t flash_regions_bind_w25q(void)
 {
     return flash_regions_init(&model_backend);
+}
+
+/* Overrides config.c's weak no-op: the device checks the input task in with
+ * the health monitor here, between the sectors of a whole-log erase. */
+static uint32_t progress_calls;
+void config_erase_progress(void)
+{
+    progress_calls++;
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -651,6 +677,131 @@ static void test_a_reset_cut_inside_an_erase_is_finished_by_a_second_reset(void)
     }
 }
 
+/* The erase's pre-program phase cut half-way: the disturbed sector's first
+ * half reads 0x00 (no header parses), its second half still holds old
+ * records. The boot must load the newest record of the intact sectors below
+ * — never an older one — and a second reset must finish the job. */
+static void test_a_reset_cut_in_the_pre_program_phase_never_resurrects(void)
+{
+    for (uint32_t before = 0; before <= 2; before++) {
+        fresh_device();
+        for (uint32_t i = 0; i < 200; i++) {
+            CHECK(save(i, 1000u + i), "fill %u failed", i);
+        }
+        model_cut_power_inside_erase_as(before, DISTURB_ZERO_HEAD);
+        CHECK(settings_factory_reset() == SETTINGS_RESET_ERASE_FAILED,
+              "[%u] a reset whose power died reported success", before);
+        /* 200 records fill sectors 0..3; the reset erases 3, 2, 1, 0. */
+        const uint32_t sector = 3u - before;
+        CHECK(cut_report.disturbed_sector == settings_region()->start +
+                                             sector * FLASH_REGION_SECTOR_SIZE,
+              "[%u] the cut landed in the wrong sector", before);
+        power_cycle_and_boot();
+        const uint32_t newest_below = sector * 64u - 1u;
+        CHECK(settings_store_get_status()->load_result == CONFIG_LOAD_OK,
+              "[%u] no record loaded", before);
+        CHECK(live_is_save(newest_below), "[%u] the boot did not load save %u, the newest below "
+              "the disturbed sector", before, newest_below);
+
+        /* The disturbed slot wedges the log (#57's state); whatever the next
+         * saves do, no boot may load anything older than that survivor. */
+        for (uint32_t j = 0; j < 3; j++) {
+            (void)save(300u + j, 600000u + j);
+            power_cycle_and_boot();
+            CHECK(live_is_save(newest_below) || live_is_save(300u + j),
+                  "[%u] boot %u after the cut loaded an older record", before, j);
+        }
+
+        CHECK(settings_factory_reset() == SETTINGS_RESET_OK, "[%u] the second reset failed", before);
+        CHECK(settings_region_blank(), "[%u] the second reset left bits behind", before);
+        CHECK(save(150, 900000u), "[%u] save after the second reset failed", before);
+        power_cycle_and_boot();
+        CHECK(live_is_save(150), "[%u] save after the second reset did not survive", before);
+    }
+}
+
+/* A compaction is the other whole-log erase, and it is cut the same way: the
+ * log is full, a save compacts it, the power dies after `erases` sector
+ * erases. Erased top-down, what is left is a valid prefix: the boot loads the
+ * newest record in it (the cut save is lost) and later saves append after it
+ * without an older record ever coming back. */
+static void check_compaction_cut_between_sectors(uint32_t erases)
+{
+    fresh_device();
+    const uint32_t per_log = settings_region()->length / 64u;      /* 1024 slots */
+    const uint32_t sectors = settings_region()->length / FLASH_REGION_SECTOR_SIZE;
+    for (uint32_t i = 0; i < per_log; i++) {
+        if (!save(i, 1000u + i)) {
+            CHECK(false, "[cut after %u erases] fill save %u failed", erases, i);
+            return;
+        }
+    }
+    CHECK(config_persist_stats()->compactions == 0, "the fill compacted already");
+
+    model_cut_power_after(UINT32_MAX, erases);
+    CHECK(!save(per_log, 2000000u), "[cut after %u erases] a cut compaction reported success",
+          erases);
+    power_cycle_and_boot();
+    const uint32_t newest_left = (sectors - erases) * 64u - 1u;
+    CHECK(settings_store_get_status()->load_result == CONFIG_LOAD_OK,
+          "[cut after %u erases] the boot after a cut compaction found no record (\"%s\")",
+          erases, config_load_result_name(settings_store_get_status()->load_result));
+    CHECK(live_is_save(newest_left),
+          "[cut after %u erases] the boot did not load save %u, the newest survivor",
+          erases, newest_left);
+
+    /* More saves than the erased sectors hold, a boot after each: the log
+     * fills, compacts again, and every boot loads the save just made. */
+    const uint32_t more = erases * 64u + 6u;
+    for (uint32_t j = 0; j < more; j++) {
+        uint32_t k = per_log + 1u + j;
+        CHECK(save(k, 3000000u + j), "[cut after %u erases] save %u after the cut failed",
+              erases, j);
+        power_cycle_and_boot();
+        if (!live_is_save(k)) {
+            CHECK(false, "[cut after %u erases] boot %u after the cut compaction loaded an "
+                  "older record", erases, j);
+            break;
+        }
+    }
+}
+
+static void test_a_compaction_cut_between_sectors_leaves_a_working_log(void)
+{
+    check_compaction_cut_between_sectors(1);
+    check_compaction_cut_between_sectors(9);
+}
+
+/* config_erase_progress() runs after every sector of both whole-log erases:
+ * the device keeps the input task's health check-in alive there (a full log
+ * is 16 erases, 6.4 s worst case). */
+static void test_the_erase_reports_progress_after_every_sector(void)
+{
+    const uint32_t sectors = settings_region()->length / FLASH_REGION_SECTOR_SIZE;
+
+    fresh_device();
+    for (uint32_t i = 0; i < 200; i++) {
+        CHECK(save(i, 1000u + i), "fill %u failed", i);
+    }
+    progress_calls = 0;
+    CHECK(settings_factory_reset() == SETTINGS_RESET_OK, "reset failed");
+    CHECK(progress_calls == sectors, "a reset reported %u sectors of %u", progress_calls, sectors);
+
+    fresh_device();
+    const uint32_t per_log = settings_region()->length / 64u;
+    for (uint32_t i = 0; i < per_log; i++) {
+        if (!save(i, 1000u + i)) {
+            CHECK(false, "fill save %u failed", i);
+            return;
+        }
+    }
+    progress_calls = 0;
+    CHECK(save(per_log, 2000000u), "the compacting save failed");
+    CHECK(config_persist_stats()->compactions == 1, "the save did not compact");
+    CHECK(progress_calls == sectors, "a compaction reported %u sectors of %u",
+          progress_calls, sectors);
+}
+
 /* An erase that fails without a power cut (flash I/O error): the person did
  * not get a reset, so nothing they see changes, and their settings are written
  * back at the next flush instead of being left on whatever the log holds. */
@@ -922,6 +1073,12 @@ int main(void)
         test_a_reset_cut_between_sectors_leaves_a_working_log);
     run("a reset cut inside an erase is finished by a second reset",
         test_a_reset_cut_inside_an_erase_is_finished_by_a_second_reset);
+    run("a reset cut in the pre-program phase never resurrects",
+        test_a_reset_cut_in_the_pre_program_phase_never_resurrects);
+    run("a compaction cut between sectors leaves a working log",
+        test_a_compaction_cut_between_sectors_leaves_a_working_log);
+    run("the erase reports progress after every sector",
+        test_the_erase_reports_progress_after_every_sector);
     run("a failed erase keeps the live settings", test_a_failed_erase_keeps_the_live_settings);
 
     run("a reset never leaves the settings region", test_a_reset_never_leaves_the_settings_region);

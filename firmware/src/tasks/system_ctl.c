@@ -10,6 +10,7 @@
 #include "sound_light.h"
 #include "backlight.h"
 #include "settings_store.h"
+#include "config.h"
 #include "theme.h"
 #include "lcd.h"
 #include "font.h"
@@ -57,6 +58,14 @@ static void health_checkin_self(void)
             return;
         }
     }
+}
+
+/* config.c's hook, after each sector of a whole-log erase (a reset, or a
+ * compaction): those run on the input task and can take 6.4 s worst case
+ * (config.h), so keep its health check-in alive between sectors. */
+void config_erase_progress(void)
+{
+    health_checkin_self();
 }
 
 /* The orderly power-off, both causes. Returns only for POWER_OFF_BY_IDLE when
@@ -166,6 +175,7 @@ static void sync_hw(void)
     if (backlight_get_percent() != want) {
         backlight_set_percent(want);
     }
+    backlight_reassert();
 
     if (s_scope_hw_stale && current_mode == MODE_OSCILLOSCOPE) {
         s_scope_hw_stale = false;

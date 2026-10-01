@@ -107,11 +107,18 @@ const settings_store_status_t *settings_store_get_status(void);
  * first real change, and an orderly power-off right after a reset writes
  * nothing (there is nothing to flush). That is also why a reset cannot be
  * re-wedged by the flush paths: they only ever append a complete record to a
- * log this call has just made blank.
+ * log this call has just made blank. (A write block a wedge left set lifts by
+ * itself on the first real change.)
  *
  * Input task only, like the rest of this store (it owns g_live / g_saved).
- * Blocks for the erases: one 4 KB sector per sector the log reached (a typical
- * log is one sector, ~45 ms; a full 64 KB log is 16, ~0.7 s typical).
+ * Blocks the input task for the erases, with no yield: one 4 KB sector per
+ * sector the log reached, W25Q128JV tSE 45 ms typical / 400 ms max. A typical
+ * log is one sector (~45 ms); a full 64 KB log is 16 (~0.7 s typical, 6.4 s
+ * worst case). Lower-priority tasks (USB, FPGA, display) do not run meanwhile;
+ * the input task's health check-in is kept alive between sectors
+ * (config_erase_progress()), so an armed watchdog does not fire mid-reset —
+ * and if the power dies mid-reset, the top-down order leaves a working log and
+ * running the reset again finishes it.
  *
  * LIVE STATE ONLY. This updates scope_state, theme, math, meter and the
  * system settings (sound and light, auto power-off) in RAM; it does not push

@@ -308,10 +308,12 @@ settings_reset_result_t settings_factory_reset(void)
     /* The flash is blank and a blank log boots on these same defaults, so as
      * far as change detection is concerned they are "what flash holds": the
      * first real change writes the first record, and no change writes
-     * nothing. Lifting the write block is what lets that first record land
-     * on a log that was wedged a moment ago (#57). */
+     * nothing. What lets that first record land on a log that was wedged a
+     * moment ago (#57) is the erase itself: a write block left set by the
+     * wedge needs no clearing here, because with g_saved == g_live the next
+     * capture is either MATCHES_FLASH (nothing to write) or NEW_CHANGE, which
+     * lifts the block on its own (settings_store_note_change()). */
     g_saved = g_live;
-    g_write_blocked = false;
     config_autosave_done(&g_auto);
 
     return result;

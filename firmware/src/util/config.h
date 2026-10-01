@@ -231,6 +231,14 @@ bool config_save(const device_config_t *cfg);
  * back into them (issue #58's mechanism). Blank sectors are skipped by the
  * region layer, so a reset of a short log costs one erase.
  *
+ * The compaction in config_save() erases the same way (the same helper).
+ *
+ * TIME: one erase per sector the log reached (blank sectors are skipped), on
+ * the calling task, with no yield — W25Q128JV tSE is 45 ms typical, 400 ms
+ * max, so a one-sector log costs ~45 ms and a full 64 KB log 16 erases:
+ * ~0.7 s typical, 6.4 s worst case. config_erase_progress() runs after each
+ * sector so the device can keep its health check-in alive meanwhile.
+ *
  * Returns FLASH_REGION_OK once every sector reads blank (resets++). Otherwise
  * the status of the erase that failed (also left in last_save_status), with the
  * sectors above it already erased and the ones below untouched.
@@ -238,6 +246,11 @@ bool config_save(const device_config_t *cfg);
  * touching nothing, when SETTINGS_PERSIST_WRITES == 0 (the same chosen refusal
  * as config_save(); settings_factory_reset() reports it as such). */
 flash_region_status_t config_erase_log(void);
+
+/* Called after each sector of a whole-log erase (config_erase_log(), and the
+ * compaction in config_save()). config.c carries a weak no-op; the device
+ * overrides it (tasks/system_ctl.c: health check-in of the calling task). */
+void config_erase_progress(void);
 
 /* Load the newest valid record. Returns false — leaving *cfg BYTE-FOR-BYTE
  * untouched — when there is no storage, no record, or the record fails any

@@ -199,6 +199,41 @@ void config_persist_stats_reset(void)
     g_stats.writes_enabled = (SETTINGS_PERSIST_WRITES != 0);
 }
 
+#if SETTINGS_PERSIST_WRITES
+/* Called after each sector of a whole-log erase (compaction, "Reset
+ * settings"); the default does nothing. The device overrides it
+ * (tasks/system_ctl.c) to check the input task in with the health monitor: a
+ * full log is 16 sectors, up to 400 ms each on a slow W25Q128JV (tSE max),
+ * 6.4 s in all, well past the 2 s health deadline where a watchdog is armed. */
+__attribute__((weak)) void config_erase_progress(void)
+{
+}
+
+/* Erase the whole settings log, TOP sector first, one sector per call — the
+ * only way this file erases (config.h says why the order is the whole point).
+ * Each call is bounded by the region layer to our own append region and
+ * skips a sector that already reads blank. On failure the sectors above the
+ * failing one are erased and the ones below untouched: a valid prefix of the
+ * old log. */
+static flash_region_status_t erase_log_top_down(void)
+{
+    const flash_region_t *r = flash_region_get(CONFIG_REGION);
+    if (r == NULL) {
+        return FLASH_REGION_ERR_BAD_ARG;
+    }
+    for (uint32_t off = r->length; off >= FLASH_REGION_SECTOR_SIZE; ) {
+        off -= FLASH_REGION_SECTOR_SIZE;
+        flash_region_status_t st = flash_region_erase(CONFIG_REGION, off,
+                                                      FLASH_REGION_SECTOR_SIZE);
+        if (st != FLASH_REGION_OK) {
+            return st;
+        }
+        config_erase_progress();
+    }
+    return FLASH_REGION_OK;
+}
+#endif /* SETTINGS_PERSIST_WRITES */
+
 bool config_save(const device_config_t *cfg)
 {
     if (!cfg) {
@@ -240,12 +275,18 @@ bool config_save(const device_config_t *cfg)
     if (st == FLASH_REGION_ERR_FULL) {
         /* The log filled. This is one of the two places this file erases
          * anything (the other is config_erase_log(), "Reset settings"), it
-         * is an explicit whole-region reset of our own append region (the
+         * is an explicit whole-region erase of our own append region (the
          * layer bounds it), and it is the documented way out of a full log.
-         * A power cut between the reset and the re-append costs the settings
-         * and the device comes up on defaults — which is why compaction is
-         * driven by "actually full" and not by a heuristic. */
-        flash_region_status_t rst = flash_region_reset(CONFIG_REGION);
+         * Top down, like the reset: a power cut between sectors (or between
+         * the erase and the re-append) leaves a valid prefix of the old log,
+         * so the device comes up on the newest record that survived — an
+         * older one than this save, which is lost — and later saves append
+         * after it. Bottom-up (flash_region_reset) left blank low sectors
+         * over old CRC-valid ones instead: a boot on defaults, then a
+         * pre-cut record resurrected once the log grew back into them
+         * (#58's mechanism). Compaction stays driven by "actually full",
+         * not by a heuristic. */
+        flash_region_status_t rst = erase_log_top_down();
         if (rst != FLASH_REGION_OK) {
             g_stats.saves_failed++;
             g_stats.last_save_status = (int32_t)rst;
@@ -281,22 +322,10 @@ flash_region_status_t config_erase_log(void)
     if (!flash_regions_ready()) {
         return FLASH_REGION_ERR_NOT_INIT;
     }
-    const flash_region_t *r = flash_region_get(CONFIG_REGION);
-    if (r == NULL) {
-        return FLASH_REGION_ERR_BAD_ARG;
-    }
-
-    /* Top down, one sector per call — see config.h for why the order is the
-     * whole point. Each call is bounded by the region layer to our own append
-     * region and skips a sector that already reads blank. */
-    for (uint32_t off = r->length; off >= FLASH_REGION_SECTOR_SIZE; ) {
-        off -= FLASH_REGION_SECTOR_SIZE;
-        flash_region_status_t st = flash_region_erase(CONFIG_REGION, off,
-                                                      FLASH_REGION_SECTOR_SIZE);
-        if (st != FLASH_REGION_OK) {
-            g_stats.last_save_status = (int32_t)st;
-            return st;
-        }
+    flash_region_status_t st = erase_log_top_down();
+    if (st != FLASH_REGION_OK) {
+        g_stats.last_save_status = (int32_t)st;
+        return st;
     }
     g_stats.resets++;
     return FLASH_REGION_OK;

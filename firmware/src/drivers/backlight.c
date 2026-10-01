@@ -66,6 +66,20 @@ uint8_t backlight_get_percent(void)
     return (s_state == 0u) ? 100u : (uint8_t)(s_state - 1u);
 }
 
+void backlight_reassert(void)
+{
+#ifndef EMULATOR_BUILD
+    if (s_state == 0u) {
+        return;
+    }
+    const uint8_t pct = (uint8_t)(s_state - 1u);
+    const uint32_t want = (pct == 0u || pct >= 100u) ? CFG_OUT_PP_50MHZ : CFG_AF_PP_50MHZ;
+    if (((GPIOB->cfghr >> PB8_CFG_SHIFT) & 0xFu) != want) {
+        pb8_mode(want);
+    }
+#endif
+}
+
 void backlight_set_percent(uint8_t percent)
 {
     if (percent > 100u) percent = 100u;

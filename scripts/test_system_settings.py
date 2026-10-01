@@ -21,7 +21,8 @@ WHAT IT RUNS
 
   firmware/src/tasks/system_ctl.c is device glue (FreeRTOS, PC8/PC9) and is not
   linked on the host, so its power-off tail and its holds are checked as TEXT
-  (power_off_glue_problems), with text mutations that must be caught. The
+  (system_ctl_glue_problems), with text mutations that must be caught; so is
+  the backlight upkeep it runs on every pass (backlight_reassert()). The
   failure that check exists for shipped once: `GPIOC->clr = (1U << 9);` then a
   bare `while (1) { }` on the priority-4 input task, which in GUEST_BUILD (no
   watchdog armed) left a unit on USB on "Goodbye!" with its console dead.
@@ -124,20 +125,34 @@ MUTATIONS: tuple[Mutation, ...] = (
             "        flash_region_status_t st = flash_region_reset(CONFIG_REGION);",
     ),
     Mutation(
+        name="compaction erases bottom-up (flash_region_reset) -> a cut compaction boots on "
+             "defaults over old records and resurrects one later (#58)",
+        suite="settings_reset",
+        file="src/util/config.c",
+        old="        flash_region_status_t rst = erase_log_top_down();",
+        new="        flash_region_status_t rst = flash_region_reset(CONFIG_REGION);",
+    ),
+    Mutation(
+        name="no progress call between erased sectors -> an armed watchdog can fire mid-reset",
+        suite="settings_reset",
+        file="src/util/config.c",
+        old="        config_erase_progress();",
+        new="",
+    ),
+    Mutation(
         name="reset leaves the old saved image as 'what flash holds' -> the power-off "
              "flush writes a record after every reset",
         suite="settings_reset",
         file="src/util/settings_store.c",
-        old="    g_saved = g_live;\n    g_write_blocked = false;\n    config_autosave_done(&g_auto);\n\n"
-            "    return result;",
-        new="    g_write_blocked = false;\n    config_autosave_done(&g_auto);\n\n    return result;",
+        old="    g_saved = g_live;\n    config_autosave_done(&g_auto);\n\n    return result;",
+        new="    config_autosave_done(&g_auto);\n\n    return result;",
     ),
     Mutation(
         name="reset keeps a change that was still settling -> service() writes it after the reset",
         suite="settings_reset",
         file="src/util/settings_store.c",
-        old="    g_write_blocked = false;\n    config_autosave_done(&g_auto);\n\n    return result;",
-        new="    g_write_blocked = false;\n\n    return result;",
+        old="    g_saved = g_live;\n    config_autosave_done(&g_auto);\n\n    return result;",
+        new="    g_saved = g_live;\n\n    return result;",
     ),
     Mutation(
         name="reset does not load defaults into the live state",
@@ -380,7 +395,7 @@ def function_body(text: str, signature: str) -> str | None:
     return text[at:end + 2] if end >= 0 else None
 
 
-def power_off_glue_problems(text: str) -> list[str]:
+def system_ctl_glue_problems(text: str) -> list[str]:
     """What is wrong with system_ctl.c's power-off tail and holds, as text.
 
     The tail after PC9 LOW must poll (vTaskDelay, so lower-priority tasks
@@ -412,6 +427,10 @@ def power_off_glue_problems(text: str) -> list[str]:
     spo = function_body(text, "void system_power_off(void)")
     if spo is None or "NVIC_SystemReset();" not in spo:
         problems.append("system_power_off() must end in NVIC_SystemReset(), it is noreturn")
+    sync = function_body(text, "static void sync_hw(void)")
+    if sync is None or "backlight_reassert();" not in sync:
+        problems.append("sync_hw() must call backlight_reassert() on every pass (PB8's mode "
+                        "shares GPIOB->cfghr with drivers that RMW it from other tasks)")
     holds = function_body(text, "static bool power_off_inhibited(void)")
     if holds is None:
         problems.append("power_off_inhibited() not found")
@@ -441,6 +460,8 @@ GLUE_MUTATIONS: tuple[TextMutation, ...] = (
                  "        health_checkin_self();\n", ""),
     TextMutation("charging is not a hold",
                  "battery_is_charging() != 0u", "false"),
+    TextMutation("PB8's mode is never re-asserted after another driver's cfghr RMW",
+                 "    backlight_reassert();\n", ""),
     TextMutation("an enumerated USB host is not a hold",
                  ".usb_host       = usb_debug_connected(),", ".usb_host       = false,"),
 )
@@ -505,15 +526,16 @@ class TestSystemSettings(unittest.TestCase):
                     f"tested.\n{proc.stdout}")
 
 
-class TestPowerOffGlue(unittest.TestCase):
-    """system_ctl.c's tail and holds, checked as text (see the module docstring)."""
+class TestSystemCtlGlue(unittest.TestCase):
+    """system_ctl.c's power-off tail, holds and backlight upkeep, checked as text
+    (see the module docstring)."""
 
     @classmethod
     def setUpClass(cls):
         cls.text = (FW / SYSTEM_CTL).read_text()
 
     def test_glue_is_sound(self):
-        self.assertEqual(power_off_glue_problems(self.text), [])
+        self.assertEqual(system_ctl_glue_problems(self.text), [])
 
     def test_glue_mutations_are_caught(self):
         for m in GLUE_MUTATIONS:
@@ -521,7 +543,7 @@ class TestPowerOffGlue(unittest.TestCase):
                 self.assertEqual(self.text.count(m.old), 1,
                                  f"mutation string not found exactly once (refactor?): {m.name}")
                 mutated = self.text.replace(m.old, m.new, 1)
-                self.assertNotEqual(power_off_glue_problems(mutated), [],
+                self.assertNotEqual(system_ctl_glue_problems(mutated), [],
                                     f"text mutation '{m.name}' was NOT caught")
 
     def test_input_task_hands_the_display_queue_over(self):
