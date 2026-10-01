@@ -98,7 +98,7 @@ can move on.
 | Where (79fc800 line numbers) | Today | With acceleration |
 |---|---|---|
 | Cursor move, UP `input_handler.c:549` / DOWN `:624` | `scope_cursor_move(∓4)` | `scope_cursor_move(∓(int16_t)(B * k))`. With B = 1 px a hold reaches 10 px/event. B = 2 keeps today's coarse feel at ~x2. The new map also moves cursors with LEFT/RIGHT (`:704`/`:786` today switch cursor, which becomes OK's job): same call. |
-| Trigger level, UP `:561` / DOWN `:636` | `scope_adjust_trigger_level(ss, ±1)` steps ±5 on a ±100 scale (`scope_state.c:170-175`) | Pass `±k`, **and** drop the helper's internal `* 5` (key-map owner's file). Otherwise x10 is 50 counts, half the range per event. Keep the single writer `fpga_apply_trigger_level()` per event. |
+| Trigger level, UP `:561` / DOWN `:636` | `scope_adjust_trigger_level(ss, ±1)` steps ±5 on a ±100 scale (`scope_state.c:170-175`) | Pass `±k`. Passing it unchanged makes x10 equal 50 counts, half the range per event. **Suggestion only:** drop the helper's internal `* 5` so the steps run 1..10. This has a side effect: a single tap would move 1 count instead of today's 5, a behaviour change for every press, not just holds. That is the key-map owner's call (their file). Keep the single writer `fpga_apply_trigger_level()` per event. |
 | Trigger position, LEFT `:738` / RIGHT `:817` | `trig_x ∓ 16` px | `trig_x ∓ (B * k)` with B ≈ 2 px (2..20 px per event), clamp unchanged. |
 | Siggen frequency (piece 19, "free frequency") | Preset cycle only (`:471`) | New control: a digit-or-decade step times `k`. The consumer decides the base. |
 | Channel offset / position (piece 3) | No control today | Same pattern as the cursor. |
@@ -162,17 +162,29 @@ Negative controls: 8 state-machine mutants and 3 accelerator mutants, all
 caught. Separately, 10 mutations of the real `button_scan.c` were tried; 9
 turn the default target red. The tenth, removing the accessor's bounds check,
 is caught by `make test-button-scan-san`, which runs the same test under
-ASan and UBSan.
+ASan and UBSan. The oracle was checked mechanically: diffed against
+`git show 79fc800:firmware/src/drivers/button_scan.c` lines 48-58 and 207-229,
+it differs only in the two `xQueueSendFromISR` lines that became
+`sent |= mask`.
 
 ## Hardware verification (pre-registered, not done: no hardware in this session)
 
 1. **Tick rate (settles every ms figure).**
-   - Flash the image.
-   - Get the address: `arm-none-eabi-nm build/firmware.elf | grep s_scan_ticks`.
-   - Over the shell, run `mem read <addr>`, wait 10.0 s on the host clock, and run it again.
-   - Prediction: Δ ≈ **5,000** means 500 Hz; Δ ≈ **10,000** means 1 kHz.
-   - Anything else (more than ±2 % from both) means the timer config is not
-     what we think, so stop.
+   - Take the address from the ELF of the image **actually flashed**. It
+     moves between images; on this branch's `guest-coldtrace-crumbs` build it
+     was `0x2000EAB0`. Get it with
+     `arm-none-eabi-nm firmware/build/firmware.elf | grep s_scan_ticks`.
+   - Read the 32-bit counter twice, about 10 s apart, noting the host time
+     of each read:
+     `python3 -m openscope shell "mem read 0x2000EAB0"`.
+     The shell's `mem read <hex_addr> [count]` prints 32-bit words
+     (`usb_debug.c:1801`, row at `:7885`). Through the MCP `scope_shell` it
+     is only allowed at `--level unsafe`, because `mem read` has no address
+     guard (`tools/openscope_host/tests/test_mcp_server.py:422-426`). The
+     operator CLI is the intended path.
+   - Prediction: Δcount / Δt ≈ **500 /s** means 500 Hz; ≈ **1000 /s** means
+     1 kHz. Anything more than ±2 % from both means the timer is not
+     configured as we think, so stop.
    - The result turns the time columns above from PROVISIONAL into MEASURED.
 2. **No regression for current consumers** (before any binding).
    - With today's map, hold RIGHT in scope base state.
