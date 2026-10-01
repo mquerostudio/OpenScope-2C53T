@@ -10,6 +10,19 @@ list of call sites for that work.
 Tiers used below: **MEASURED** (bench evidence cited), **PROVISIONAL**
 (evidence partial), **NONE** (assumption, not measured here).
 
+**Summary for the integrator.** Four commits: item 5 (`scope_probe`), a
+`scope_freq` hang fix found by the item 8 tests, item 8 (`scope_autoset`),
+item 10 (`scope_why`). `guest-coldtrace-crumbs`: text 626164 (+112 vs
+626052), data 8 (+0), bss 226608 (+0) — **0 B of RAM**; the +112 is the cursor
+dV going through the probe and the `scope_freq` guard. The new modules are
+dropped by `--gc-sections` until called: when bound they add about 814 +
+4245 + 3400 B of flash and 0 B of data/bss, plus what the binding keeps: 20 B
+autoset session + run state, 1 B `freq_why`. Gate: `python3
+scripts/run_tests.py --strict` with the binaries built and the local stock
+image linked: 19/19 suites, 271 tests, 0 failures, 6 skips (all
+`test_openscope_host.py`: the `mcp` SDK is not installed for any Python here;
+not installed, as that is a download). Not one line ran on hardware.
+
 ---
 
 ## Item 5 — probe x1/x10 (`src/ui/scope_probe.{c,h}`)
@@ -235,6 +248,13 @@ int16_t scope_autoset_level_for_code(uint8_t reg_code, uint8_t (*code_from_level
    (`scope_why_autoset()`).
 6. Add `_Static_assert((int)FPGA_ADC_OFFSET ==
    -SCOPE_AUTOSET_TRIG_OFFSET_CODES, ...)` in a file that sees both headers.
+7. **Flags describe THIS pass only.** `F_ALIAS`, `F_TB_FROM_NONE`,
+   `CF_FROM_NONE_RANGE` (and an `CF_OFF_CENTRE` seen mid-way) are set on the
+   pass that moves and are absent from the terminal `out`, so
+   `SCOPE_WHY_AUTO_ALIAS` is only reachable if the binding keeps a running OR
+   of `flags` / `ch_flags` across passes and hands that to
+   `scope_why_autoset()`. Do that if the history should reach the why text
+   (4 bytes).
 
 RAM for the binding: 20 B session + a few bytes of run state. The module
 itself: `scope_autoset.o` 4225 B text, **0 data, 0 bss**.
@@ -267,3 +287,87 @@ MEASURED rows, +/-1 count noise, a decimating (not averaging) front end at
 slow codes — the last is **NONE (not known)**; the slow-code look is ordered
 after the range search so an averaging front end cannot hide a fast signal
 behind it.
+
+---
+
+## Item 10 — "why not?" (`src/ui/scope_why.{c,h}`)
+
+### What it does
+
+A cause enum (`scope_why_t`, 40 causes), a const two-line text per cause
+(<= 38 chars per line, ASCII, <= 316 px in font_small measured with the real
+glyph advances), and pure classifiers that look at exactly the state the
+renderer used. Popup titles for AUTO fit the 200 px popup in font_large.
+`scope_why.o` 3400 B text, **0 data, 0 bss**.
+
+### Every marker on the screen today, and its classifier
+
+| Marker | Where (base `79fc800`) | Causes | Call |
+|---|---|---|---|
+| V/div `--` / `~` | `status_bar.c:129/158`, popups `input_handler.c:586/661` | CAL_NONE, CAL_PROVISIONAL, (x10 plain: PROBE_RATIO) | `scope_why_vdiv(ch, range, probe)` |
+| `H=--` / `H=~` | `status_bar.c:148-150` | RATE_NONE, RATE_PROVISIONAL | `scope_why_timebase(code)` |
+| Freq `--` | `scope_ui.c:536-565` | CH_OFF, NO_CAPTURE, RATE_MISMATCH, RATE_NONE, FREQ_NO_PEAK, FREQ_FEW_PERIODS, FREQ_NOT_SHARP (answered: OK / RATE_PROVISIONAL) | `scope_why_freq(have1, ss->ch1.enabled, ss->timebase_idx, fpga_acq_rate_idx_get(), fe, &fr)` |
+| Per `--` / `Nsmp` | `scope_ui.c:605-624` | the Freq cause for `Nsmp`; TOO_SMALL / FEW_CROSSINGS for `--` | `scope_why_period(have1, en, freq_hz > 0, freq_why, &m1)` |
+| Vpp / Vrms / CH2pp `--` / `Ncnt` | `scope_ui.c:569-633` | CH_OFF, NO_CAPTURE, CAL_NONE, CLIPPED, CAL_PROVISIONAL, PROBE_RATIO | `scope_why_amplitude(have, en, ch, range, probe, scope_why_record_clipped(buf, FPGA_ADC_BUF_SIZE))` |
+| Duty `--` | `scope_ui.c:590-598` | TOO_SMALL | `scope_why_duty(have1, en, &m1)` |
+| cursor `dt=Nsmp`, `1/dt=--`, `dV=Ncnt`, `dV=Npx`, `~` | `scope_ui.c:1351-1405` | RATE_NONE, CURSOR_SAME_COL, CAL_NONE, CURSOR_NO_SCALE, RATE/CAL_PROVISIONAL, PROBE_RATIO | `scope_why_cursor(&reading, dx, probe)` |
+| FFT `pk bin N  --`, axis `--` | `scope_ui.c:2382-2388, 2606` | RATE_MISMATCH, RATE_NONE | `scope_why_fft(ss->timebase_idx, fpga_acq_rate_idx_get())` |
+| `SPI3:-- n` | `scope_ui.c:2087` | SPI3_TIMEOUT | constant |
+| `DEMO` / `DEMO trace` | `scope_ui.c:1177-1245, 643-648` | DEMO | constant |
+| `... NOT SET` | `input_handler.c:568/643, 588/663, 758/837` | NOT_APPLIED | constant |
+| `Trig %+d  code %u` | `input_handler.c:568/643` | NO_OFFSET_CAL (why it is in codes) | constant |
+| AUTO result | item 8 | 19 AUTO causes by status and flag priority | `scope_why_autoset(&out)`, title `scope_why_autoset_title(st)` |
+
+Meter `---` / `OL` / `ERR` are the meter leaf's.
+
+### Binding (intended)
+
+- **OK on a selected value** (UX proposal §1.4, §4): the binding agent owns
+  focus/selection. On OK over a badge or label, draw `scope_why_line(w, 0)` and
+  `scope_why_line(w, 1)` in font_small in a 320 x ~30 box (the 200 px
+  font_large popup is too narrow for 38-char lines). `SCOPE_WHY_OK` means
+  "nothing to explain" — show nothing or the value's source.
+- **Freq badge state:** keep **1 byte** `static uint8_t freq_why` updated every
+  frame from the same `scope_freq_estimate()` call (`scope_ui.c:536-547`), so
+  the reason survives the 8-frame hold. That is the only RAM this item needs.
+- **AUTO:** popup `scope_why_autoset_title(st)`; OK on it (or a second line)
+  shows `scope_why_autoset(&out)`.
+- The badge legend `"cnt=ADC raw  --=no tb/cal"` (`scope_ui.c:643`) can become
+  `"OK: why"` once selection exists.
+
+### Found on the way (reported, not changed — other files)
+
+1. **Freq / Per / cursor dt trust the display code even when the FPGA is not
+   running it.** When `fpga_apply_timebase()` fails, `input_handler.c:746-758`
+   (and `:825-837`) has already moved `ss->timebase_idx`, so the H= label, the
+   Freq badge, Per and cursor dt all use a rate that is not in force (a 2-2.5x
+   error per step). The FFT refuses on exactly this (`scope_ui.c:2382-2388`);
+   the badges do not. `scope_why_freq()` reports RATE_MISMATCH when given both
+   codes; the binding should also either revert `timebase_idx` on failure or
+   refuse Hz on mismatch like the FFT.
+2. **Vpp on a clipped record is a lower bound printed as a plain number.**
+   `scope_why_amplitude()` explains it (CLIPPED); refusing or marking it
+   (`>1.23V`) is a display decision for the binding.
+3. **Below ~3 bins the sharpness gate cannot fail.** The harmonic comb's
+   +/-1-bin windows tile the whole spectrum when the fundamental bin is under
+   3, so sharpness reads 1.00 even under heavy noise (measured: 2.6 cycles,
+   +/-30 counts noise, 1.00). MIN_BIN = 4 is the only protection there; at
+   4-6 bins the gate is weakened (3/bin coverage). For the Freq owner.
+
+### Verified on host
+
+`make test-scope-why` PASS: text limits and per-cause unique keywords; the
+classifier agrees with the marker the real formatter printed for every
+(channel, range, probe), every timebase code, every cursor case; the freq
+causes reproduced on real `scope_freq_estimate()` refusals (flat, 0.15 period,
+2.6 cycles, broadband noise). Mutants W1-W9 all caught (list in the test
+header).
+
+### Hardware verification
+
+Nothing here touches hardware. What needs the unit: that each documented
+trigger produces the marker the classifier assumes — e.g. H10.1 at code 0x03
+the H= label reads `--` and OK gives "Rate not measured at this timebase";
+H10.2 a 1 kHz sine at 0x08: Freq `--`, OK gives "< 4 periods in record";
+H10.3 range 2: Vpp `Ncnt`, OK gives "No cal for this range (tier NONE)".
+Screenshots via `scripts/screenshot.py` on a HELD screen.

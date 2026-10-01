@@ -223,8 +223,8 @@ typedef struct {
     uint8_t  range_idx[2];     /* apply with fpga_apply_vdiv(ch+1, ...) if changed */
     uint8_t  tb_code;          /* apply with fpga_apply_timebase() if changed      */
     uint8_t  ch_state[2];      /* scope_autoset_ch_state_t                         */
-    uint16_t ch_flags[2];
-    uint16_t flags;
+    uint16_t ch_flags[2];      /* flags describe THIS pass only: OR them   */
+    uint16_t flags;            /* across passes to keep the history        */
     /* Trigger: valid on DONE and CLIPPED only, computed from the record the
      * final settings produced. Mode is always AUTO during and after autoset:
      * NORMAL with a level computed for the previous range could hold the
