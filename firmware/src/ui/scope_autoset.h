@@ -51,7 +51,9 @@
  *   - a frequency is not settled on until it has been seen at two codes:
  *     an alias can sit in band at one (100 kHz is 80 Hz at 0x10). If the
  *     passes so far never measured it elsewhere, one look from the next
- *     slower MEASURED code, then back;
+ *     slower MEASURED code; from there the code is chosen afresh (the one it
+ *     came from, unless another of the same or better tier is nearer 3
+ *     periods, as hysteresis no longer applies once it has moved);
  *   - all channels flat: after the range search, one look at a slow code
  *     (~2.5 kS/s) before NO SIGNAL — a slow square is flat in a fast record;
  *   - frequency comes from scope_freq (the Freq badge's estimator). When it
@@ -60,8 +62,9 @@
  *     crossings means "slower", a period under 8 samples means "faster",
  *     about a decade per pass.
  * Trigger (terminal passes only, from the final record): source = the channel
- * the timebase was set from; level at its mid-level. Mode: AUTO — see
- * scope_autoset_out_t.
+ * the timebase was set from; level at its mid-level, through
+ * scope_autoset_trigger_level(), which says when the control cannot reach it.
+ * Mode: the binding's — see scope_autoset_out_t.
  *
  * WHAT IT DOES NOT CLAIM
  * ----------------------
@@ -211,7 +214,10 @@ typedef enum {
 #define SCOPE_AUTOSET_F_NO_CHANNEL         0x0100u /* both channels disabled */
 #define SCOPE_AUTOSET_F_NO_CAPTURE         0x0200u /* no record on any enabled channel */
 #define SCOPE_AUTOSET_F_PASS_LIMIT         0x0400u /* stopped by SCOPE_AUTOSET_MAX_PASSES */
-#define SCOPE_AUTOSET_F_TRIG_CLAMPED       0x0800u /* mid-level + 28 beyond the level control */
+#define SCOPE_AUTOSET_F_TRIG_CLAMPED       0x0800u /* the level control cannot reach mid + 28:
+                                                    * set by the step when > 255, and by
+                                                    * scope_autoset_trigger_level() whenever
+                                                    * the nearest reachable code is > 1 away */
 #define SCOPE_AUTOSET_F_ALIAS              0x1000u /* frequency moved with the code: re-measured fast */
 #define SCOPE_AUTOSET_F_TB_BOUNCE          0x2000u /* choice alternated between two codes: kept this one */
 #define SCOPE_AUTOSET_F_TB_UNVERIFIED      0x4000u /* frequency seen at one code only (no neighbour) */
@@ -226,9 +232,12 @@ typedef struct {
     uint16_t ch_flags[2];      /* flags describe THIS pass only: OR them   */
     uint16_t flags;            /* across passes to keep the history        */
     /* Trigger: valid on DONE and CLIPPED only, computed from the record the
-     * final settings produced. Mode is always AUTO during and after autoset:
-     * NORMAL with a level computed for the previous range could hold the
-     * acquisition and starve the next pass of a record. */
+     * final settings produced. Get the UI level to apply from
+     * scope_autoset_trigger_level(), never from trig_reg_code directly. The
+     * mode is the binding's (docs/ux-phase-1/scope-logic.md, "Trigger mode"):
+     * AUTO during the passes, because NORMAL with a level computed for the
+     * previous range could hold the acquisition and starve the next pass of a
+     * record. */
     bool     trig_valid;
     uint8_t  trig_source;      /* trigger_source_t: 0 = CH1, 1 = CH2           */
     uint8_t  trig_record_code; /* mid-level of the source record (record units) */
@@ -285,11 +294,27 @@ void scope_autoset_chan_from_record(const uint8_t *rec, uint16_t n,
  * `reg_code`, through the caller's own level->code map — pass
  * fpga_trigger_code_from_level so the mapping exists once, in fpga.c. Ties go
  * to the smaller |level|. *exact (may be NULL) is set when the code is reached
- * within +/-1 count.
+ * within +/-1 count. The search primitive; the binding uses the next one.
  */
 int16_t scope_autoset_level_for_code(uint8_t reg_code,
                                      uint8_t (*code_from_level)(int level),
                                      bool *exact);
+
+/*
+ * The register level for a terminal pass, and the flag that goes with it.
+ * Returns true, with *level set, when there is a reg-0x08 level to apply:
+ * out->trig_valid, and not SCOPE_AUTOSET_F_TRIG_SOFT_ONLY (a CH2 source never
+ * writes reg 0x08). Whenever the control cannot reach out->trig_reg_code within
+ * +/-1 code it ORs SCOPE_AUTOSET_F_TRIG_CLAMPED into out->flags, so
+ * scope_why_autoset(out) explains it with no state kept by the binding. The
+ * control spans codes 4..252 (fpga_trigger_code_from_level, fpga.c:3666-3674:
+ * 128 + level*256/206), so a record mid-level above 225 (reg > 253) is out of
+ * reach. Returns false, changing nothing, when there is nothing to apply or
+ * any pointer is NULL. Call it before scope_why_autoset().
+ */
+bool scope_autoset_trigger_level(scope_autoset_out_t *out,
+                                 uint8_t (*code_from_level)(int level),
+                                 int16_t *level);
 
 /* Short ASCII name of a status, for logs and the shell. */
 const char *scope_autoset_status_name(scope_autoset_status_t st);

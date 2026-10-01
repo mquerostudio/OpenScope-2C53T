@@ -35,6 +35,8 @@
  *   P7  scope_cursor_delta_v_probe() uses scope_cal's gain          -> caught
  *   P8  an uncalibrated label prints "0mV" instead of "--"          -> caught
  *   P9  "-0mV" for a value that rounds to zero                      -> caught
+ *   P10 "-0cnt" for a count difference that rounds to zero          -> caught
+ *       (added after review 2026-10-02: mutant Pb survived P1-P9)
  */
 
 #include "../src/ui/scope_probe.h"
@@ -147,6 +149,12 @@ static void test_counts_are_never_scaled(void)
             scope_probe_format_counts(ch, r, PROBE_10X, -12.4f, s, sizeof(s));
             CHECK(strcmp(s, "-12cnt") == 0,
                   "ch%u r%u x10: -12.4 counts printed as '%s'", ch, r, s);
+            /* A difference that rounds to zero has no sign: "0cnt", not
+             * "-0cnt" (the relative trigger readout in the note produces
+             * small negative counts). */
+            scope_probe_format_counts(ch, r, PROBE_1X, -0.3f, s, sizeof(s));
+            CHECK(strcmp(s, "0cnt") == 0,
+                  "ch%u r%u: -0.3 counts printed as '%s'", ch, r, s);
             CHECK(scope_probe_volts_per_count(ch, r, PROBE_10X) == 0.0f,
                   "ch%u r%u x10: an uncalibrated range must stay at 0 V/count",
                   ch, r);

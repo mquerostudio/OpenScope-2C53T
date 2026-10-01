@@ -27,6 +27,8 @@
  *   W7  record_clipped reads the record head                            [2]
  *   W8  autoset: DONE ignores the rough-timebase flag                   [1]
  *   W9  a line over the length limit                                   [1]
+ *   W10 scope_autoset_trigger_level() never flags an unreachable code  [1]
+ *       (added after review 2026-10-02; drives the helper the binding uses)
  */
 
 #include "../src/ui/scope_why.h"
@@ -404,6 +406,17 @@ static void test_record_clipped(void)
     CHECK(scope_why_record_clipped(rec, N), "low rail");
 }
 
+/* fpga_trigger_code_from_level(), fpga.c:3666-3674, transcribed. */
+static uint8_t why_fpga_map(int level)
+{
+    if (level < -100) level = -100;
+    if (level >  100) level =  100;
+    int code = 128 + (level * 256) / 206;
+    if (code < 1)   code = 1;
+    if (code > 254) code = 254;
+    return (uint8_t)code;
+}
+
 static scope_autoset_out_t as_out(scope_autoset_status_t st, uint16_t f, uint16_t cf0, uint16_t cf1)
 {
     scope_autoset_out_t o;
@@ -450,6 +463,25 @@ static void test_autoset_reasons(void)
     AS(SCOPE_AUTOSET_DONE, SCOPE_AUTOSET_F_TRIG_CLAMPED, 0, 0, SCOPE_WHY_AUTO_TRIG_CLAMPED);
     AS(SCOPE_AUTOSET_DONE, SCOPE_AUTOSET_F_TB_LIMIT_FAST, 0, 0, SCOPE_WHY_AUTO_TB_FAST);
 #undef AS
+
+    /* Through the helper the binding gets the level from: a register code the
+     * control cannot reach (it spans 4..252, fpga.c:3666-3674, transcribed
+     * below) must reach the why text with no state kept by the binding. */
+    {
+        o = as_out(SCOPE_AUTOSET_DONE, 0, 0, 0);
+        o.trig_valid = true;
+        o.trig_reg_code = 254u;
+        int16_t lv = 0;
+        CHECK(scope_autoset_trigger_level(&o, why_fpga_map, &lv) &&
+              scope_why_autoset(&o) == SCOPE_WHY_AUTO_TRIG_CLAMPED,
+              "reg 254 through the helper: why %d", scope_why_autoset(&o));
+        o = as_out(SCOPE_AUTOSET_DONE, 0, 0, 0);
+        o.trig_valid = true;
+        o.trig_reg_code = 156u;
+        CHECK(scope_autoset_trigger_level(&o, why_fpga_map, &lv) &&
+              scope_why_autoset(&o) == SCOPE_WHY_OK,
+              "reg 156 (centred) through the helper: why %d", scope_why_autoset(&o));
+    }
 
     /* And from a real step: no record on the one enabled channel. */
     scope_autoset_session_t s;

@@ -446,7 +446,8 @@ static uint8_t decide_timebase(const scope_autoset_tables_t *t,
          * (|f - k fs|) can sit in band at a single code — 100 kHz reads as
          * 80 Hz at 0x10, 2.05 periods, "perfect" — so look once from the
          * neighbouring code (slower first: the tone has more cycles there and
-         * stays measurable) and come back. A tone reads the same at both. */
+         * stays measurable), then choose again from there. A tone reads the
+         * same at both. */
         if (to == cur && (s->probed & 4u) == 0u && s->verify_from == NO_RANGE) {
             const uint8_t v = neighbour_code(t, cur);
             if (v != NO_RANGE) {
@@ -765,6 +766,22 @@ int16_t scope_autoset_level_for_code(uint8_t reg_code,
     if (exact != NULL)
         *exact = (best_d <= 1);
     return (int16_t)best;
+}
+
+bool scope_autoset_trigger_level(scope_autoset_out_t *out,
+                                 uint8_t (*code_from_level)(int level),
+                                 int16_t *level)
+{
+    if (out == NULL || code_from_level == NULL || level == NULL)
+        return false;
+    if (!out->trig_valid || (out->flags & SCOPE_AUTOSET_F_TRIG_SOFT_ONLY) != 0u)
+        return false;
+    bool exact = false;
+    *level = scope_autoset_level_for_code(out->trig_reg_code, code_from_level,
+                                          &exact);
+    if (!exact)
+        out->flags |= SCOPE_AUTOSET_F_TRIG_CLAMPED;
+    return true;
 }
 
 const char *scope_autoset_status_name(scope_autoset_status_t st)
