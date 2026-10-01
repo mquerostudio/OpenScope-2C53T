@@ -1035,8 +1035,20 @@ guest-coldtrace: clean all
 # MENU+pinhole recovery (EXP-57 follow-up: which of the installer's exits
 # fires on genuine-Winbond units). The trail is ~500 B of RAM code and RAM is
 # full, so this build shrinks the RTT up-buffer (SWD console) 2048 -> 512 B.
+#
+# [UX phase 1, 2026-10-02] Also carries FPGA_METER_SUBMODES=1, so every meter
+# function is selectable here (it is the image unit #3 runs for the UX work).
+# Costs 0 B of RAM (nm diff against the flagless build: only code differs).
+# The guard that matters for a shared frontend -- a meter visit must not break
+# the scope -- is on record on two units: EXP-24 (restore diff empty after the
+# most disruptive function), EXP-28 (SPI3 rate 15.7 -> 16.0/s and CH1 tracking
+# amplitude after a session of meter work), EXP-205 5f (unit #2, 15.3 -> 14.2/s,
+# with the current wait-for-SoC transition). What is NOT on record is listed in
+# guest-coldtrace-meter's comment below; the meter screen tags each function
+# with its evidence (src/ui/meter_tier.c) instead of hiding it.
+# guest-coldtrace (the release image) is deliberately unchanged.
 .PHONY: guest-coldtrace-crumbs
-guest-coldtrace-crumbs: CFLAGS += -DGUEST_BUILD -DFPGA_WARM_HANDOFF_TEST=1 -DFPGA_USART_SILENT_SCOPE=1 -DFPGA_CONFIG_B=1 -DFPGA_CONFIG_B_ARM=1 -DFWL_INSTALL_CRUMBS=1 -DRTT_UP_SIZE=512u
+guest-coldtrace-crumbs: CFLAGS += -DGUEST_BUILD -DFPGA_WARM_HANDOFF_TEST=1 -DFPGA_USART_SILENT_SCOPE=1 -DFPGA_CONFIG_B=1 -DFPGA_CONFIG_B_ARM=1 -DFWL_INSTALL_CRUMBS=1 -DRTT_UP_SIZE=512u -DFPGA_METER_SUBMODES=1
 guest-coldtrace-crumbs: LDSCRIPT = ld/at32f403a_guest.ld
 guest-coldtrace-crumbs: clean all
 
@@ -1061,6 +1073,18 @@ guest-coldtrace-crumbs: clean all
 #   3. mode meter 6, `gpio scan` diff vs step 2 NON-EMPTY    <- the actual fix
 #   4. mode scope, SPI3 OK still climbing, trace still right <- the regression
 # Step 4 is the one that decides whether this ships.
+#
+# On record (2026-10-02 reading): unit #1 ran steps 1-4 on the pre-#33 code
+# (EXP-24 steps 1/3/4, one cycle, by counter; EXP-26 step 2, commanded DCV
+# 1.6144 V; EXP-28 steps 1/4 with CH1 tracking amplitude). Unit #2 ran the
+# current transition (wait-for-SoC, confirmed selector, 11/11 words) with the
+# scope undisturbed (EXP-205). NOT on record: the current transition driven
+# from the BUTTONS on any unit (every bench run used `mode meter N` from the
+# shell), unit #1 or #3 on the post-#33 code, and any reading of AC volts,
+# the four current functions, diode or a thermocouple. The README's fold
+# criterion ("once validated on ours") is therefore still open for
+# guest-coldtrace; guest-coldtrace-crumbs carries the flag for the UX bench
+# work with per-function tags on screen (src/ui/meter_tier.c).
 guest-coldtrace-meter: CFLAGS += -DGUEST_BUILD -DFPGA_WARM_HANDOFF_TEST=1 -DFPGA_USART_SILENT_SCOPE=1 -DFPGA_CONFIG_B=1 -DFPGA_CONFIG_B_ARM=1 -DFPGA_METER_SUBMODES=1
 guest-coldtrace-meter: LDSCRIPT = ld/at32f403a_guest.ld
 guest-coldtrace-meter: clean all
