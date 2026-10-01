@@ -583,11 +583,16 @@ void ui_menu_open(ui_menu_entry_t where)
     g_return_mode = (uint8_t)current_mode;
     g_screen      = UI_MENU_SCREEN_LIST;
 
-    /* Submenu rows 1..5 of the root, in ui_menu_entry_t order. */
-    if (where == UI_MENU_AT_TOP)
-        menu_open(&g_nav, &root_page);
-    else
+    /* ui_menu_entry_t values are root row indices (rows 1..5). Check the row
+     * really is the submenu the shortcut names, so a reorder of root_rows[]
+     * cannot silently send SELECT or PRM somewhere else: fall back to the top. */
+    static const uint8_t want_id[] = { 0, R_CH1, R_CH2, R_TRIG, R_MEAS, R_DISP };
+    if (where != UI_MENU_AT_TOP && (uint8_t)where < sizeof(want_id) &&
+        (uint8_t)where < root_page.count &&
+        root_rows[(uint8_t)where].id == want_id[(uint8_t)where])
         menu_open_at(&g_nav, &root_page, (uint8_t)where);
+    else
+        menu_open(&g_nav, &root_page);
 
     meter_autoselect_cancel();
     current_mode = MODE_SETTINGS;

@@ -765,6 +765,13 @@ typedef struct {
     int16_t y_top, y_bot;
     int     h, span;
     uint8_t mn;
+    /* TRUE SCALE (scope_state.h true_scale): draw_channel_fixed()'s transform,
+     * a fixed SCOPE_H/256 px per count about `center`, instead of autofit.
+     * Lives here so the live compositor and the trigger marker honour the
+     * Display > Scale row too — until 2026-10-02 only the full path did, so
+     * a true-scale trace flipped back to autofit on every live frame. */
+    bool    fixed;
+    uint8_t center;
 } autofit_t;
 
 static void autofit_prep(autofit_t *a, const volatile uint8_t *buf,
@@ -788,11 +795,33 @@ static void autofit_prep(autofit_t *a, const volatile uint8_t *buf,
     a->h     = h;
     a->span  = span;
     a->mn    = mn;
+    a->fixed = false;
+    a->center = 128u;
+}
+
+/* The true-scale variant: exactly draw_channel_fixed()'s mapping and clamp.
+ * h/span are set so autofit_counts_per_pixel() returns its 256/SCOPE_H. */
+static void autofit_fixed_prep(autofit_t *a, int16_t y_top, int16_t y_bot,
+                               uint8_t center)
+{
+    a->on     = true;
+    a->y_top  = y_top;
+    a->y_bot  = y_bot;
+    a->h      = SCOPE_H;
+    a->span   = 256;
+    a->mn     = 0;
+    a->fixed  = true;
+    a->center = center;
 }
 
 static inline int16_t autofit_y(const autofit_t *a, uint8_t v)
 {
-    int yy = (int)(a->y_bot - 2) - ((int)((int)v - a->mn) * a->h) / a->span;
+    int yy;
+    if (a->fixed)
+        yy = (int)(int16_t)((a->y_top + a->y_bot) / 2)
+             - ((int)v - (int)a->center) * SCOPE_H / 256;
+    else
+        yy = (int)(a->y_bot - 2) - ((int)((int)v - a->mn) * a->h) / a->span;
     if (yy < a->y_top) yy = a->y_top;
     if (yy >= a->y_bot) yy = a->y_bot - 1;
     return (int16_t)yy;
@@ -864,8 +893,9 @@ static float autofit_counts_per_pixel(const autofit_t *a)
  * The code is the one fpga.c records as written (fpga_acq_trig_code_get),
  * not recomputed from the UI level: report the wire, not the intent.
  *
- * Not covered: the opt-in true-scale view (the live compositor ignores it
- * too); a band with no data falls back to the old pixel convention.
+ * True scale goes through the same autofit_t (its `fixed` variant), so the
+ * marker sits on the true-scale trace too. A band with no data falls back to
+ * the old pixel convention.
  */
 static uint16_t scope_soft_trigger_offset(const scope_state_t *ss,
                                           const volatile uint8_t *src_buf);
@@ -892,12 +922,19 @@ static int16_t trigger_marker_y_full(const scope_state_t *ss)
     const bool c1 = ss->ch1.enabled, c2 = ss->ch2.enabled;
     const volatile uint8_t *src = src2 ? b2 : b1;
     uint16_t toff = scope_soft_trigger_offset(ss, src);
-    autofit_t a = { false, 0, 0, 0, 8, 0 };
-    if (c1 && c2)
-        autofit_prep(&a, src + toff, src2 ? (int16_t)(SCOPE_MID_Y + 1) : (int16_t)SCOPE_TOP,
-                                     src2 ? (int16_t)SCOPE_BOT : (int16_t)(SCOPE_MID_Y - 1));
-    else if (src2 ? c2 : c1)
-        autofit_prep(&a, src + toff, SCOPE_TOP, SCOPE_BOT);
+    autofit_t a = { false, 0, 0, 0, 8, 0, false, 128 };
+    const bool fx = ss->true_scale &&
+                    scope_cal_true_scale_ok(src2 ? 2u : 1u,
+                                            src2 ? ss->ch2.vdiv_idx : ss->ch1.vdiv_idx);
+    int16_t yt = SCOPE_TOP, yb = SCOPE_BOT;
+    if (c1 && c2) {
+        yt = src2 ? (int16_t)(SCOPE_MID_Y + 1) : (int16_t)SCOPE_TOP;
+        yb = src2 ? (int16_t)SCOPE_BOT : (int16_t)(SCOPE_MID_Y - 1);
+    }
+    if ((c1 && c2) || (src2 ? c2 : c1)) {
+        if (fx) autofit_fixed_prep(&a, yt, yb, 128u);
+        else    autofit_prep(&a, src + toff, yt, yb);
+    }
     return trigger_marker_y(ss, &a);
 }
 
@@ -2209,15 +2246,23 @@ void draw_scope_live_frame(void)
     const bool en1 = ss->ch1.enabled;
     const bool en2 = ss->ch2.enabled;
 
-    autofit_t a1 = { false, 0, 0, 0, 8, 0 };
-    autofit_t a2 = { false, 0, 0, 0, 8, 0 };
+    autofit_t a1 = { false, 0, 0, 0, 8, 0, false, 128 };
+    autofit_t a2 = { false, 0, 0, 0, 8, 0, false, 128 };
+    /* True scale exactly where the full path uses it (draw_demo_waveform):
+     * only on ranges scope_cal calls usable; a NONE range always autofits. */
+    const bool fx1 = ss->true_scale && scope_cal_true_scale_ok(1u, ss->ch1.vdiv_idx);
+    const bool fx2 = ss->true_scale && scope_cal_true_scale_ok(2u, ss->ch2.vdiv_idx);
     if (en1 && en2) {
-        autofit_prep(&a1, b1, SCOPE_TOP, SCOPE_MID_Y - 1);
-        autofit_prep(&a2, b2, SCOPE_MID_Y + 1, SCOPE_BOT);
+        if (fx1) autofit_fixed_prep(&a1, SCOPE_TOP, SCOPE_MID_Y - 1, 128u);
+        else     autofit_prep(&a1, b1, SCOPE_TOP, SCOPE_MID_Y - 1);
+        if (fx2) autofit_fixed_prep(&a2, SCOPE_MID_Y + 1, SCOPE_BOT, 128u);
+        else     autofit_prep(&a2, b2, SCOPE_MID_Y + 1, SCOPE_BOT);
     } else if (en1) {
-        autofit_prep(&a1, b1, SCOPE_TOP, SCOPE_BOT);
+        if (fx1) autofit_fixed_prep(&a1, SCOPE_TOP, SCOPE_BOT, 128u);
+        else     autofit_prep(&a1, b1, SCOPE_TOP, SCOPE_BOT);
     } else if (en2) {
-        autofit_prep(&a2, b2, SCOPE_TOP, SCOPE_BOT);
+        if (fx2) autofit_fixed_prep(&a2, SCOPE_TOP, SCOPE_BOT, 128u);
+        else     autofit_prep(&a2, b2, SCOPE_TOP, SCOPE_BOT);
     }
 
     /* Trigger dotted line, placed exactly as the full path places it: on the

@@ -91,6 +91,8 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
         cmd = ui_menu_handle_key(button);
         if (cmd != UI_MENU_NO_REDRAW)
             send_cmd(dq, cmd);
+        else
+            cmd = 0;            /* "0 if none", as input_handler.h says */
         goto persist;
     }
 

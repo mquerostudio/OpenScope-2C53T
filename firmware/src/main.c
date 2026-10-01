@@ -337,6 +337,10 @@ static uint32_t scope_ui_epoch(const scope_state_t *s)
     h = redraw_epoch_mix(h, (uint32_t)math_enabled
                             | ((uint32_t)math_op         << 1)
                             | ((uint32_t)persist_enabled << 8));
+    /* Display > Scale and Measurements: both change the full-path pixels,
+     * and `fpga scope graticule` flips true_scale from the shell. */
+    h = redraw_epoch_mix(h, (uint32_t)s->true_scale
+                            | ((uint32_t)s->badge_hide << 8));
 
 #ifdef FEATURE_FFT
     h = redraw_epoch_mix(h, (uint32_t)scope_view);
