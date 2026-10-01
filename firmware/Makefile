@@ -35,6 +35,8 @@ C_SOURCES += src/drivers/lcd.c
 C_SOURCES += src/ui/status_bar.c
 C_SOURCES += src/ui/scope_ui.c
 C_SOURCES += src/ui/meter_ui.c
+C_SOURCES += src/ui/meter_rel.c
+C_SOURCES += src/ui/meter_tier.c
 C_SOURCES += src/ui/siggen_ui.c
 C_SOURCES += src/ui/settings_ui.c
 C_SOURCES += src/ui/component_ui.c
@@ -505,6 +507,26 @@ $(BUILD_DIR)/test_meter_voltage_wave: tests/test_meter_voltage_wave.c src/ui/met
 test-meter-voltage-wave: $(BUILD_DIR)/test_meter_voltage_wave
 	$<
 
+# Meter REL (relative) model: reference capture refused without a live
+# reading, units carried across the SoC's autorange, the delta printed at the
+# reading's own resolution. Runs live frames from EXP-205/206 through the
+# shipped decoder. Three broken variants are the negative control.
+$(BUILD_DIR)/test_meter_rel: tests/test_meter_rel.c src/ui/meter_rel.c src/ui/meter_rel.h src/ui/meter_tier.c src/ui/meter_tier.h src/drivers/meter_data.c src/drivers/meter_data.h src/drivers/fpga_meter_plan.c src/drivers/fpga_meter_plan.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -DMETER_DATA_HOST_TESTS -Isrc/ui -Isrc/drivers $< src/ui/meter_rel.c src/ui/meter_tier.c src/drivers/meter_data.c src/drivers/fpga_meter_plan.c -lm -pthread -o $@
+
+test-meter-rel: $(BUILD_DIR)/test_meter_rel
+	$<
+
+# Per-function evidence tier on the meter screen and in the menu (UNVERIFIED /
+# NOT DECODED / NOT IN BUILD), the continuity badge on the EXP-206 frames and
+# the function index. Two broken tier functions and two broken badge rules
+# are the negative control.
+$(BUILD_DIR)/test_meter_tier: tests/test_meter_tier.c src/ui/meter_tier.c src/ui/meter_tier.h src/drivers/meter_data.c src/drivers/meter_data.h src/drivers/fpga_meter_plan.c src/drivers/fpga_meter_plan.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -DMETER_DATA_HOST_TESTS -Isrc/ui -Isrc/drivers $< src/ui/meter_tier.c src/drivers/meter_data.c src/drivers/fpga_meter_plan.c -lm -pthread -o $@
+
+test-meter-tier: $(BUILD_DIR)/test_meter_tier
+	$<
+
 $(BUILD_DIR)/test_fpga_meter_plan: tests/test_fpga_meter_plan.c src/drivers/fpga_meter_plan.c src/drivers/fpga_meter_plan.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Isrc/drivers $< src/drivers/fpga_meter_plan.c -o $@
 
@@ -650,7 +672,7 @@ test-config-persist: $(BUILD_DIR)/test_config_persist
 test-stock-meter-literals:
 	python3 ../scripts/test_stock_meter_literals.py
 
-test-meter: test-meter-data test-meter-auto test-meter-voltage-wave test-fpga-meter-plan test-stock-meter-literals
+test-meter: test-meter-data test-meter-auto test-meter-voltage-wave test-fpga-meter-plan test-meter-rel test-meter-tier test-stock-meter-literals
 
 # Redraw gate (B2): counts full-area repaints for the scope/siggen screens
 # against a transcription of the pre-B2 logic. See tests/test_redraw_gate.c.
@@ -683,7 +705,7 @@ $(BUILD_DIR)/test_trig_edge: tests/test_trig_edge.c src/dsp/trig_edge.c src/dsp/
 test-trig-edge: $(BUILD_DIR)/test_trig_edge
 	$<
 
-.PHONY: all clean disasm size renode soak-test soak-quick flash flash-dfu bootloader flash-bootloader flash-all guest guest-warmtest guest-usart-silent emu test-meter-data test-meter-auto test-meter-voltage-wave test-fpga-meter-plan test-stock-meter-literals test-meter test-scope-measure test-scope-cal test-scope-timebase test-scope-freq test-redraw-gate test-fft-live test-trig-edge test-config-persist guest-persist guest-caldump guest-coldtrace-slow guest-coldtrace-la guest-debugclk guest-configA-gap guest-configA-csdummy guest-configA-gapless guest-bringup guest-bringup-bb guest-bringup-bb-slow guest-coldtrace-hwspi guest-bringup-bb-faithful fpga-alt-header guest-coldtrace-meter
+.PHONY: all clean disasm size renode soak-test soak-quick flash flash-dfu bootloader flash-bootloader flash-all guest guest-warmtest guest-usart-silent emu test-meter-data test-meter-auto test-meter-voltage-wave test-fpga-meter-plan test-meter-rel test-meter-tier test-stock-meter-literals test-meter test-scope-measure test-scope-cal test-scope-timebase test-scope-freq test-redraw-gate test-fft-live test-trig-edge test-config-persist guest-persist guest-caldump guest-coldtrace-slow guest-coldtrace-la guest-debugclk guest-configA-gap guest-configA-csdummy guest-configA-gapless guest-bringup guest-bringup-bb guest-bringup-bb-slow guest-coldtrace-hwspi guest-bringup-bb-faithful fpga-alt-header guest-coldtrace-meter
 
 # ═══════════════════════════════════════════════════════════════════════════
 # BENCH / EXPERIMENT IMAGE INDEX                          (index added 2026-08-13)
