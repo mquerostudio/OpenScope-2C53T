@@ -248,17 +248,6 @@ bool settings_store_flush(uint32_t now_ms)
 
 const settings_store_status_t *settings_store_get_status(void) { return &g_status; }
 
-/* Weak placeholders — see settings_store.h. Overridden by the real reset. */
-__attribute__((weak)) bool settings_factory_reset(void)
-{
-    return false;
-}
-
-__attribute__((weak)) bool settings_factory_reset_available(void)
-{
-    return false;
-}
-
 /* ═══════════════════════════════════════════════════════════════════
  * Boot
  * ═══════════════════════════════════════════════════════════════════ */

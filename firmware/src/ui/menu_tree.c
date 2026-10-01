@@ -336,7 +336,15 @@ static const char *ops_disabled(uint8_t id)
         return NULL;
 #endif
     case R_SYS_RESET:
-        return settings_factory_reset_available() ? NULL : "Pending: not implemented yet";
+        /* No reset exists on this branch. It is ux/leaf-system's
+         * system_settings_reset() (tasks/system_ctl.h), which returns a
+         * settings_reset_result_t and also pushes the reset's timebase, V/div
+         * and trigger level to the FPGA. Wiring point, when that merges:
+         * drop this line, and in run_action() call system_settings_reset(),
+         * keep the result and show settings_reset_result_name(result) in the
+         * footer (SETTINGS_RESET_OK is 0). Until then the row is greyed
+         * with no call behind it, so OK can never reach anything. */
+        return "Pending: not implemented yet";
     default:
         return NULL;
     }
@@ -600,9 +608,9 @@ static uint8_t run_action(uint8_t id)
         return DCMD_REDRAW_ALL;      /* not reached */
 
     case R_SYS_RESET:
-        (void)settings_factory_reset();
-        status_bar_invalidate();
-        return DCMD_REDRAW_ALL;
+        /* Unreachable: ops_disabled() greys the row (see the wiring point
+         * there), and the navigator re-checks that at the second OK. */
+        return UI_MENU_NO_REDRAW;
 
     default:
         return UI_MENU_NO_REDRAW;
