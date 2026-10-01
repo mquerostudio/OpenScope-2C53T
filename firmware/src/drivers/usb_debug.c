@@ -2959,8 +2959,13 @@ static void cmd_fpga_scope_vdiv(const char *args)
  * (the pad) — never just the request. Evidence: scope_frontend_map.h. */
 static const char *const FE_TIER_NAMES[] = { "NONE", "PROVISIONAL", "MEASURED" };
 static const char *const FE_BW_RESULT_NAMES[] = {
-    "not applied", "NOT SENT (USART2 dark)", "SENT unobeyed, unverified", "REFUSED",
+    "not applied", "NOT SENT (USART2 dark)", "QUEUED unobeyed (wire not confirmed by this status)", "REFUSED",
 };
+
+static const char *fe_coupling_name(coupling_t c)
+{
+    return ((unsigned)c < (unsigned)COUPLING_COUNT) ? coupling_labels[c] : "?";
+}
 
 static void fe_print_coupling_pin(uint8_t ch)
 {
@@ -2973,17 +2978,34 @@ static void fe_print_coupling_pin(uint8_t ch)
                      (GPIOD->odt & m) ? 1u : 0u, (GPIOD->idt & m) ? 1u : 0u);
 }
 
+/* One line per channel: the LABEL (scope_state, what the screen shows today),
+ * what is IN FORCE (the driver's record, verified against the pin), the pin,
+ * and the tier. "label != in force" is printed, never inferred: before the
+ * binding lands the CH1/CH2 buttons and menu rows move only the label, and
+ * with FPGA_COUPLING_BOOT_RESTORE=0 a persisted AC/GND label boots over a DC
+ * relay. That line is EXP-69's first-boot precondition. */
 static void fe_print_coupling_status(uint8_t ch)
 {
-    const coupling_t c = fpga_coupling_in_force(ch);
+    const scope_state_t *ss  = scope_state_get();
+    const coupling_t     lab = (ch == 1u) ? ss->ch1.coupling : ss->ch2.coupling;
+    const coupling_t     c   = fpga_coupling_in_force(ch);
+    const coupling_t     rec = fpga_coupling_recorded(ch);
+    const scope_fe_coupling_view_t v = scope_fe_coupling_view(ch, lab, c);
 
-    usb_debug_printf("CH%u coupling in force=%s  ", (unsigned)ch,
-                     (c < COUPLING_COUNT) ? coupling_labels[c] : "never applied");
+    usb_debug_printf("CH%u coupling label=%s in force=%s  ", (unsigned)ch,
+                     fe_coupling_name(lab),
+                     (c < COUPLING_COUNT) ? coupling_labels[c]
+                     : (rec < COUPLING_COUNT) ? "unknown" : "never applied");
     fe_print_coupling_pin(ch);
-    usb_debug_printf("  tier=%s\r\n", FE_TIER_NAMES[fpga_coupling_tier(ch)]);
+    usb_debug_printf("  tier=%s%s\r\n", FE_TIER_NAMES[v.tier],
+                     v.not_set ? "  LABEL != IN FORCE" : "");
+    if (c == COUPLING_COUNT && rec < COUPLING_COUNT)
+        usb_debug_printf("  record said %s but the pin no longer matches it "
+                         "(re-postured or moved by another writer)\r\n",
+                         coupling_labels[rec]);
     if (fpga_coupling_soft_gnd(ch))
         usb_send_str("  soft GND: relay held at DC; the record is NOT grounded, "
-                     "the UI draws the zero line and suppresses measurements\r\n");
+                     "the UI draws a flat line and suppresses measurements\r\n");
 }
 
 /* `fpga scope coupling [<1|2> <dc|ac|gnd>]` — no argument prints both
@@ -2996,6 +3018,10 @@ static void cmd_fpga_scope_coupling(const char *args)
     const char *space;
 
     if (args == NULL || *args == '\0') {
+        usb_debug_printf("boot restore of the persisted coupling: %s "
+                         "(FPGA_COUPLING_BOOT_RESTORE=%d)\r\n",
+                         FPGA_COUPLING_BOOT_RESTORE ? "ON" : "OFF, relays boot DC",
+                         (int)FPGA_COUPLING_BOOT_RESTORE);
         fe_print_coupling_status(1u);
         fe_print_coupling_status(2u);
         return;
@@ -3033,11 +3059,78 @@ static void fe_print_bw_status(uint8_t ch)
                      FE_BW_RESULT_NAMES[fpga_bw_limit_last_result(ch)]);
 }
 
+/* Did the 0x1E word that fpga_apply_bw_limit() QUEUED reach the wire? The
+ * repo's EXP-25 lesson: a status that says "sent" is not evidence; the TX
+ * readback is. dvom_TX records each frame it builds in the control TX ring
+ * (0x1E is not the 0x0509 poll, so it lands there) with the tx_count it was
+ * built at, sets tx_index = 0 and arms TDBEIEN; the USART2 ISR then pumps the
+ * ten bytes and clears TDBEIEN after the last. So, after ~30 ms (10 bytes at
+ * 9600 baud = 10.4 ms, plus the task's 10 ms pacing):
+ *   wire=YES          newest 0x1E frame built after the command, it is the
+ *                     newest frame of all (so the pump state is its), and the
+ *                     pump drained it (tx_index = 10, TDBEIEN clear);
+ *   wire=NO           no such frame (task parked/queue lost), or the pump never
+ *                     drained it (ISR masked: EXP-205's dark-wire state);
+ *   wire=UNCONFIRMED  a later frame went out, so the pump state is not its.
+ * The polled pump (builds without dvom_TX) is not read back here. */
+static void fe_print_bw_wire(uint16_t tx_before, uint8_t want_hi)
+{
+    uint8_t  f[FPGA_TX_FRAME_SIZE];
+    uint16_t at = 0;
+    bool     found = false;
+
+    if (!fpga_usart_tx_task_exists()) {
+        usb_send_str("  wire=UNCONFIRMED (polled pump, no dvom_TX: not read back)\r\n");
+        return;
+    }
+    usb_delay_ms(30);
+
+    uint8_t n = fpga.tx_control_frame_history_count;
+    if (n > FPGA_TX_FRAME_HISTORY) n = FPGA_TX_FRAME_HISTORY;
+    for (uint8_t k = 0; k < n && !found; k++) {
+        uint8_t idx = (uint8_t)((fpga.tx_control_frame_history_head +
+                                 FPGA_TX_FRAME_HISTORY - 1U - k) % FPGA_TX_FRAME_HISTORY);
+        if (fpga.tx_control_frame_history[idx][3] != FPGA_CMD_COUPLING)
+            continue;
+        memcpy(f, (const void *)fpga.tx_control_frame_history[idx], FPGA_TX_FRAME_SIZE);
+        at    = fpga.tx_control_frame_history_tx_count[idx];
+        found = (int16_t)(uint16_t)(at - tx_before) > 0;
+        break;                                   /* only the newest 0x1E counts */
+    }
+
+    const uint16_t now     = fpga.tx_count;
+    const uint8_t  pump    = fpga.tx_index;
+    const bool     armed   = (fpga_usart_ctrl1() & (1u << 7)) != 0u;   /* TDBEIEN */
+    usb_debug_printf("  tx_count %u -> %u  pump idx=%u/%u TDBEIEN=%u\r\n",
+                     (unsigned)tx_before, (unsigned)now, (unsigned)pump,
+                     (unsigned)FPGA_TX_FRAME_SIZE, armed ? 1u : 0u);
+    if (!found) {
+        usb_send_str("  wire=NO (no 0x1E frame built since the command: "
+                     "dvom_TX parked or the queue was reset)\r\n");
+        return;
+    }
+    usb_send_str("  frame:");
+    for (int i = 0; i < FPGA_TX_FRAME_SIZE; i++)
+        usb_debug_printf(" %02X", (unsigned)f[i]);
+    usb_debug_printf("  (tx#%u)\r\n", (unsigned)at);
+    if (f[2] != want_hi)
+        usb_debug_printf("  note: cmd_hi 0x%02X is not the 0x%02X just requested "
+                         "(a later bwlimit/coupling word?)\r\n",
+                         (unsigned)f[2], (unsigned)want_hi);
+    if (at != now)
+        usb_send_str("  wire=UNCONFIRMED (a later frame went out; the pump state is not this one's)\r\n");
+    else if (pump >= FPGA_TX_FRAME_SIZE && !armed)
+        usb_send_str("  wire=YES (built after the command, newest frame, pump drained 10/10)\r\n");
+    else
+        usb_send_str("  wire=NO (frame built but the ISR pump did not drain it)\r\n");
+}
+
 /* `fpga scope bwlimit [<1|2> <on|off>]`. There is NO known hardware path for
- * the 20 MHz limit (tier NONE). What this does: record the request, and send
+ * the 20 MHz limit (tier NONE). What this does: record the request, and queue
  * the legacy 0x1E word unobeyed iff USART2 is up (`fpga usart on`), so EXP-69
- * can test whether that word does anything at all. Prints the exact word and
- * the USART2 state that decided whether it left the MCU. */
+ * can test whether that word does anything at all. Prints the exact word, the
+ * USART2 state that decided whether it was queued, and then the TX readback
+ * that decides whether it reached the wire (fe_print_bw_wire). */
 static void cmd_fpga_scope_bwlimit(const char *args)
 {
     static const char USAGE[] = "Usage: fpga scope bwlimit [<1|2> <on|off>]\r\n";
@@ -3063,6 +3156,7 @@ static void cmd_fpga_scope_bwlimit(const char *args)
     else if (strcmp(space, "off") == 0) on = false;
     else { usb_send_str(USAGE); return; }
 
+    const uint16_t tx_before = fpga.tx_count;
     const fpga_bw_result_t r = fpga_apply_bw_limit((uint8_t)chn, on);
     const uint32_t ctrl1 = fpga_usart_ctrl1();
     usb_debug_printf("bwlimit CH%lu -> %s: tier=%s  word cmd_hi=0x%02X cmd_lo=0x%02X  "
@@ -3074,6 +3168,8 @@ static void cmd_fpga_scope_bwlimit(const char *args)
                      FE_BW_RESULT_NAMES[r]);
     if (r == FPGA_BW_REFUSED)
         return;
+    if (r == FPGA_BW_QUEUED)
+        fe_print_bw_wire(tx_before, fpga_coupling_word_param());
     scope_state_t *ss = scope_state_get();
     ((chn == 1u) ? &ss->ch1 : &ss->ch2)->bw_limit = on;
 }
