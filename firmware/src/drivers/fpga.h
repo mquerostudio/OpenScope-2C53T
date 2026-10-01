@@ -20,6 +20,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "fpga_meter_plan.h"
+#include "scope_frontend_map.h"
 #include "FreeRTOS.h"
 #include "queue.h"
 
@@ -1147,6 +1148,40 @@ uint16_t fpga_acq_pair_gap_get(void);
  * scope_state's vdiv_idx, same split as the timebase pair. Returns false on
  * a bad argument; relays are then untouched. */
 bool    fpga_apply_vdiv(uint8_t ch, uint8_t idx);
+
+/* ── Channel coupling and the 20 MHz limit (UX piece 18) ─────────────────
+ * Evidence and tiers: scope_frontend_map.h. Channel arguments are 1-based.
+ *
+ * Drive channel ch's AC/DC relay (PD12 / PD13, HIGH = DC) for coupling c and
+ * record it as in force. COUPLING_GND is SOFTWARE: the relay is held at DC
+ * and fpga_coupling_soft_gnd() turns true, which is the binding's cue to draw
+ * a flat line at the channel zero and suppress that channel's measurements.
+ * Returns false — nothing recorded — on a bad argument, or when the pin is
+ * not a general-purpose output in this build (only the scope-init family
+ * takes PD12/PD13), or when the output latch does not read back the level.
+ * The caller owns updating scope_state, same split as fpga_apply_vdiv. */
+bool            fpga_apply_coupling(uint8_t ch, coupling_t c);
+coupling_t      fpga_coupling_in_force(uint8_t ch);   /* COUPLING_COUNT = never applied */
+bool            fpga_coupling_soft_gnd(uint8_t ch);
+scope_fe_tier_t fpga_coupling_tier(uint8_t ch);       /* NONE if never applied */
+
+/* What the 20 MHz limit request did. There is NO known hardware path (tier
+ * NONE, scope_fe_bw_limit_tier()); the only thing sent is the legacy 0x1E
+ * USART word, and only when USART2 is up. */
+typedef enum {
+    FPGA_BW_NOT_APPLIED = 0,   /* never applied since boot                     */
+    FPGA_BW_NOT_SENT,          /* recorded; nothing left the MCU (USART2 dark) */
+    FPGA_BW_SENT_UNVERIFIED,   /* 0x1E word transmitted unobeyed; no evidence  */
+    FPGA_BW_REFUSED,           /* bad channel                                  */
+} fpga_bw_result_t;
+fpga_bw_result_t fpga_apply_bw_limit(uint8_t ch, bool on);
+fpga_bw_result_t fpga_bw_limit_last_result(uint8_t ch);
+bool             fpga_bw_limit_requested(uint8_t ch);
+uint8_t          fpga_coupling_word_param(void);      /* cmd_hi of 0x1E right now */
+
+/* Apply scope_state's coupling and adopt its 20M request (not transmitted).
+ * Called from fpga_init's scope path and from fpga_reconcile_frontend_after_arm(). */
+void            fpga_reconcile_coupling_after_arm(void);
 
 /* What the boot-time timebase reconcile did: 0 = never ran (the arm path in
  * this build does not call it — that was a real bug on 2026-08-19), 1 = pushed
