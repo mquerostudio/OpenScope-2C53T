@@ -60,6 +60,8 @@
 
 #include <stdint.h>
 
+#include "scope_state.h"     /* probe_t */
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -118,9 +120,22 @@ scope_cursor_reading_t scope_cursor_delta_t(uint8_t tb_code, int32_t dx_px);
 /* 1/dt — always positive, and NONE when dx is 0 or the code has no rate. */
 scope_cursor_reading_t scope_cursor_one_over_dt(uint8_t tb_code, int32_t dx_px);
 
-/* Voltage between two horizontal cursors, dy screen rows apart (signed). */
+/* Voltage between two horizontal cursors, dy screen rows apart (signed).
+ * At the BNC, i.e. a x1 probe — identical to
+ * scope_cursor_delta_v_probe(map, PROBE_1X, dy_px). */
 scope_cursor_reading_t scope_cursor_delta_v(const scope_cursor_vmap_t *map,
                                             int32_t dy_px);
+
+/*
+ * The same at the PROBE TIP (2026-10-02, UX phase 1 item 5): volts are
+ * multiplied by scope_probe_factor(probe) through scope_probe.c; the counts
+ * and pixels fallbacks are exact quantities measured after the probe and are
+ * returned unscaled; confidence follows scope_cal's tier, which the probe does
+ * not move. An out-of-domain probe value refuses volts (falls back to counts).
+ * This is the call the scope screen should make, with the channel's probe.
+ */
+scope_cursor_reading_t scope_cursor_delta_v_probe(const scope_cursor_vmap_t *map,
+                                                  probe_t probe, int32_t dy_px);
 
 /*
  * Render a reading: "1.23ms", "~213us" (provisional), "-45smp", "37cnt",

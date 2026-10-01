@@ -1,0 +1,134 @@
+# UX phase 1 — leaf `scope-logic`: integration note
+
+Branch `ux/leaf-scope-logic` (base `integration/2026-10-01`, `79fc800`).
+Items 5 (probe x1/x10), 8 (AUTOSET) and 10 ("why not?") of
+`UX/propuesta-ux-2026-10-02.md` §8, as **pure, host-tested modules**. None of
+them touches `scope_ui.c`, `input_handler.c`, `status_bar.c`, `settings_ui.c`,
+`main.c` or `scope_state.*`: the binding agent wires them. This note is the
+list of call sites for that work.
+
+Tiers used below: **MEASURED** (bench evidence cited), **PROVISIONAL**
+(evidence partial), **NONE** (assumption, not measured here).
+
+---
+
+## Item 5 — probe x1/x10 (`src/ui/scope_probe.{c,h}`)
+
+### What was true before
+
+`ch->probe` is persisted (`settings_store.c:76/82/110/116`), cycled by SELECT
+(`input_handler.c:525`) and the Oscilloscope sub-menu (`input_handler.c:69/78,
+148/151`), shown as "1X"/"10X" (`settings_ui.c:169/177`) and mixed into the
+redraw epoch (`main.c:320/326`). **Nothing that prints a volt read it.** The
+only consumer is `fpga_scope_gain_param()` (`fpga.c:2117-2124`), which ORs
+`0x10` into the USART gain byte; that byte is sent by `fpga_send_scope_sequence`
+(`fpga.c:6433`) and two shell commands (`usb_debug.c:3999, 6979`), and
+`fpga_scope_reinit()` returns before any of it in every `FPGA_WARM_HANDOFF_TEST`
+image (`fpga.c:6410-6416`), i.e. the whole coldtrace family including
+`guest-coldtrace-crumbs`. What the FPGA does with bit `0x10` in other builds is
+**unknown (NONE)**.
+
+### What the module does
+
+`volts shown = counts x scope_cal volts/count x probe factor`, with four rules
+(each a host test, `tests/test_scope_probe.c`):
+
+1. **x1 is byte-identical** to `scope_cal_range_label()` for all 20
+   (channel, range) entries — switching a call site changes nothing until x10.
+2. **x10 multiplies volts only.** Ranges 0-3 (cal NONE) stay `--` / `Ncnt` at
+   x10: counts are measured after the probe.
+3. **The tier does not move with the probe.** `~` keeps its one meaning
+   (scope_cal.h: the two channels disagree on that range).
+4. **An out-of-domain probe value refuses** (factor 0 -> counts), never clamps.
+
+x10 labels this produces (literal, pinned by the test):
+
+| range | CH1 x1 | CH1 x10 | CH2 x1 | CH2 x10 |
+|---|---|---|---|---|
+| 4 | ~415mV | ~4.15V | ~279mV | ~2.79V |
+| 5 | 643mV | 6.43V | 617mV | 6.17V |
+| 6 | 1.26V | 12.64V | 1.23V | 12.28V |
+| 7 | 2.60V | 26.03V | 2.47V | 24.67V |
+| 8 | ~8.22V | ~82.15V | ~6.59V | ~65.86V |
+| 9 | ~10.37V | ~103.7V | ~12.51V | ~125.1V |
+
+**What x10 assumes (NONE):** a 10:1 probe divides by ten into the impedance it
+was designed for (1 MOhm by convention). The 2C53T input impedance is not
+measured anywhere in this repo. The factor is applied unmarked because the user
+declared the probe; the gap is stated in the WHY-NOT text (item 10,
+`SCOPE_WHY_PROBE_RATIO`).
+
+**What cannot be volts at all:** `scope_cal` is gain only ("Not offset",
+`scope_cal.h`). The count that means 0 V is wherever DAC1/TMR13 centred it, so
+an **absolute** trigger level or vertical offset in volts would be invented.
+Only count *differences* go through `scope_probe_format_counts()`.
+
+### API
+
+```c
+float scope_probe_factor(probe_t);                                  /* 1, 10, 0 = refuse */
+float scope_probe_volts_per_count(uint8_t ch, uint8_t range, probe_t);
+float scope_probe_volts_per_div(uint8_t ch, uint8_t range, probe_t);
+scope_cal_tier_t scope_probe_tier(uint8_t ch, uint8_t range, probe_t);
+void  scope_probe_format_volts(float v, char *out, uint32_t n);     /* "643mV" "6.43V" "125.1V" */
+void  scope_probe_range_label(uint8_t ch, uint8_t range, probe_t, char *out, uint32_t n); /* 10 B */
+void  scope_probe_format_counts(uint8_t ch, uint8_t range, probe_t, float counts,
+                                char *out, uint32_t n);             /* volts or "Ncnt", 12 B */
+/* scope_cursor.h */
+scope_cursor_reading_t scope_cursor_delta_v_probe(const scope_cursor_vmap_t *, probe_t, int32_t dy);
+```
+
+`scope_cursor_delta_v()` is unchanged in signature and behaviour (it is now
+`..._probe(map, PROBE_1X, dy)`); the vmap struct is untouched, so the
+`{ 0.0f, 0u, 0u }` initializer at `scope_ui.c:1383` needs no edit.
+
+### Call sites to switch (binding agent)
+
+| # | File:line (base `79fc800`) | Today | Switch to |
+|---|---|---|---|
+| P1 | `status_bar.c:129` | `scope_cal_range_label(1u, ss->ch1.vdiv_idx, ...)` | `scope_probe_range_label(1u, ss->ch1.vdiv_idx, ss->ch1.probe, ...)` |
+| P2 | `status_bar.c:158` | same for CH2 | same with `ss->ch2.probe` |
+| P3 | `input_handler.c:586` (UP) and `:661` (DOWN) V/div popups | `scope_cal_range_label(active_channel+1, ...)` | `scope_probe_range_label(active_channel+1, ch->vdiv_idx, ch->probe, ...)` |
+| P4 | `scope_ui.c:569-587` Vpp / Vrms badges | `k1 = scope_cal_volts_per_count(...)`, `fmt_volts`/`fmt_counts` | `scope_probe_format_counts(1u, ss->ch1.vdiv_idx, ss->ch1.probe, (float)m1.pp_robust, buf, sizeof buf)` and the same with `m1.ac_rms` |
+| P5 | `scope_ui.c:628-629` CH2pp badge | `k2`, `fmt_volts`/`fmt_counts` | `scope_probe_format_counts(2u, ss->ch2.vdiv_idx, ss->ch2.probe, (float)m2.pp_robust, ...)` |
+| P6 | `scope_ui.c:1395` cursor dV | `scope_cursor_delta_v(&vm, dy)` | `scope_cursor_delta_v_probe(&vm, vm.channel == 2u ? ss->ch2.probe : ss->ch1.probe, dy)` (channel 0 = no band: pixels, probe irrelevant) |
+| P7 | the badge legend `scope_ui.c:643` | `"cnt=ADC raw  --=no tb/cal"` | unchanged; optionally append `x10` when either probe is x10 |
+| — | trigger-level popup `input_handler.c:568` (UP) / `:643` (DOWN) (`"Trig %+d code %u"`) | counts | **leave in counts**: absolute level has no volts (no offset cal). A *relative* readout is allowed: `scope_probe_format_counts(src_ch, range, probe, (float)(code - 28) - m.mean, ...)` labelled e.g. `rel mean` |
+| — | vertical offset / ground markers (`scope_ui.c:200-235`) | pixels; `position` is always 0 | nothing to switch: no offset readout exists, and none can be volts today |
+| — | true-scale gate `scope_ui.c:1153-1154` | `scope_cal_true_scale_ok` | unchanged: probe-independent |
+| — | shell/protocol `usb_debug.c:2949, 3318-3326, 3449-3553, 8385-8386` | input-referred volts | **recommend: stay input-referred** (bench scripts compare against the source at the BNC) and add a `probe=x1|x10` field so host and agent see the same factor the screen applies |
+
+Behaviour changes the binding introduces, on purpose:
+
+- **Rounding.** `fmt_volts()` (`scope_ui.c:396-403`) rounds to mV and then
+  *truncates* to centivolts (1.2659 V -> `1.26V`); the module rounds once at
+  the printed resolution (`1.27V`), the rule the status-bar labels already use
+  (with truncation CH1 r8 would read `~8.21V` in the bar, mutant P3 below).
+- **`~` in the badges** on PROVISIONAL ranges (the auto-measurements S4 ask,
+  `docs/specs/scope/auto-measurements.md:59`).
+- **Width.** font_small widths (measured with `font_small.c` advances):
+  `Vrms` 28 px + `~103.7V` 43 px = 71 px in a 72 px badge interior — fits;
+  `CH2pp` 37 px + a 7-char value 43 px = 80 px — **overlaps by 8 px** (it is
+  already 2 px over today with `99.70V`). Shorten the label (`2pp`/`CH2`) or
+  drop the badge pad when binding P5. The status bar is unchanged in width
+  (`CH1:~103.7V DC` and `CH1:~10.37V DC` are both 87 px).
+
+### Hardware verification (pre-registered)
+
+| Check | Procedure | Prediction |
+|---|---|---|
+| H5.1 probe bit is display-only | Live signal on CH1, range 6, `guest-coldtrace-crumbs`; toggle x1/x10; read raw counts with `fpga scope measure` | counts unchanged (within read-to-read noise); only the printed volts change by exactly 10x. Repeat on plain `guest`: if counts move there, the FPGA honours bit `0x10` (`fpga.c:2121`) and a display-side x10 would double-apply in that build |
+| H5.2 the x10 ratio | Same source, probe switch at 1X with setting x1, then 10X with setting x10, ranges chosen for >= 4 div | Vpp agree within the probe's ratio tolerance (~3%). A larger gap means the input is not ~1 MOhm and `SCOPE_WHY_PROBE_RATIO` becomes a measured caveat |
+
+### Verified on host
+
+`make test-scope-probe` (PASS) + `test-scope-cursor`, `test-scope-cal`.
+Mutants, each run against a scratch copy and each **caught**: P1 factor
+ignored (39 FAIL lines), P2 factor applied to counts (19), P3 truncating
+formatter (18), P4 x10 demotes the tier (25), P5 bad probe clamps to x10 (13),
+P6 unit chosen on the unrounded value (1), P7 cursor bypasses the probe (13),
+P8 no-cal label `0mV` (27), P9 negative zero (1).
+
+Cost: `scope_probe.o` 814 B text, 0 data, 0 bss. The crumbs image grows
+**text +120 B, data +0, bss +0** (the cursor now goes through it); the rest is
+dropped by `--gc-sections` until the binding calls it.
