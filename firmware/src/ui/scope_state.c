@@ -89,6 +89,7 @@ void scope_state_init(scope_state_t *s)
     s->soft_trigger = true;
     s->trig_x = 160;
     s->badge_hide = 0u;   /* every measurement badge shown */
+    s->focus = SCOPE_FOCUS_BASE;
 
     /* Cursor defaults */
     s->cursor.mode   = CURSOR_OFF;

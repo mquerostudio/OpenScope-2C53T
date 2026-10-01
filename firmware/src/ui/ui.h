@@ -81,6 +81,18 @@ typedef enum {
 } scope_view_t;
 #endif
 
+/* Scope TIME view bottom bar (UX phase 1, piece 2): two lines of font_small
+ * from SCOPE_BAR_TOP to the bottom of the panel — the state line (channels,
+ * trigger, run state, H=) and under it the hint strip. It starts above the
+ * plot's SCOPE_BOT (224): like the badges, it is furniture painted over the
+ * bottom of the 206-px trace transform, which stays untouched (scope_ui.c
+ * asserts the volts/div geometry on it). The badge rows sit just above, and
+ * the live compositor stops at the upper badge row. Other scope views and
+ * the other modes keep the one-line bar at LCD_HEIGHT - 16. */
+#define SCOPE_BAR_TOP      213
+#define SCOPE_BAR_STATE_Y  215   /* glyph rows 215..226 */
+#define SCOPE_BAR_HINT_Y   227   /* glyph rows 227..238 (font.c drops y+12 > 240) */
+
 /* ═══════════════════════════════════════════════════════════════════
  * Extern globals (defined in main.c, used by UI modules)
  * ═══════════════════════════════════════════════════════════════════ */
@@ -168,6 +180,9 @@ void ui_draw_demo_tag(uint16_t x_right, uint16_t y);
 void draw_status_bar(void);
 void status_bar_invalidate(void);
 void draw_info_bar(void);
+/* The hint-strip sentence for the current state (hints.c), or NULL where the
+ * mode has none. A string literal: its address is a redraw-epoch term. */
+const char *ui_hint_now(void);
 void draw_splash(void);
 
 /* scope_ui.c */

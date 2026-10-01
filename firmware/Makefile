@@ -39,6 +39,7 @@ C_SOURCES += src/ui/siggen_ui.c
 C_SOURCES += src/ui/settings_ui.c
 C_SOURCES += src/ui/menu.c
 C_SOURCES += src/ui/menu_tree.c
+C_SOURCES += src/ui/hints.c
 C_SOURCES += src/ui/component_ui.c
 C_SOURCES += src/ui/resistor_calc_ui.c
 C_SOURCES += src/ui/bode_ui.c
@@ -617,6 +618,18 @@ $(BUILD_DIR)/test_menu: tests/test_menu.c src/ui/menu.c src/ui/menu.h | $(BUILD_
 # frozen window must both be caught. Own .PHONY line, as test-fw-loader explains.
 .PHONY: test-menu
 test-menu: $(BUILD_DIR)/test_menu
+	$<
+
+$(BUILD_DIR)/test_hints: tests/test_hints.c src/ui/hints.c src/ui/hints.h src/fonts/font_small.c | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/ui -Isrc/fonts $< src/ui/hints.c src/fonts/font_small.c -o $@
+
+# The hint strip (UX phase 1, piece 2): every string measured in the device's
+# own font_small advances and required to fit the 316-px line (font.c drops a
+# glyph that would cross the edge, silently), and the state -> sentence mapping
+# pinned for every state that changes what a key does. Negative control: an
+# over-long line must be rejected by the same width checker.
+.PHONY: test-hints
+test-hints: $(BUILD_DIR)/test_hints
 	$<
 
 $(BUILD_DIR)/test_scope_cursor: tests/test_scope_cursor.c src/ui/scope_cursor.c src/ui/scope_cursor.h \

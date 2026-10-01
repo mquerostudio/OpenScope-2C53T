@@ -1,0 +1,121 @@
+/*
+ * OpenScope 2C53T - Hint strip text. See hints.h.
+ *
+ * Every sentence describes what input_handler.c / menu_tree.c actually do
+ * with the key in that state; when either changes, this table changes with
+ * it (test_hints.c pins the state -> sentence mapping).
+ */
+
+#include "hints.h"
+
+#include <stddef.h>
+
+enum {
+    /* scope, time view */
+    H_BASE_RUN, H_BASE_STOP, H_TRIG,
+    H_CUR_V1, H_CUR_V2, H_CUR_H1, H_CUR_H2,
+    /* scope, other views */
+    H_SPECTRUM_RUN, H_SPECTRUM_STOP, H_XY,
+    /* menu list */
+    H_M_OPEN_BACK, H_M_OPEN_CLOSE,
+    H_M_ENUM_BACK, H_M_ENUM_CLOSE,
+    H_M_CONF_BACK, H_M_CONF_CLOSE,
+    H_M_INFO_BACK, H_M_INFO_CLOSE,
+    H_M_DIS_BACK,  H_M_DIS_CLOSE,
+    H_M_ARMED,
+    /* menu screens */
+    H_S_BACK, H_S_COMPONENT, H_S_RESISTOR,
+    H_COUNT
+};
+
+static const char *const k_hints[H_COUNT] = {
+    /* Base state: UP/DN = V/div of the highlighted channel and L/R = time/div
+     * are on the state line just above (both boxed), so the strip spends its
+     * room on the keys whose meaning is not printed on them. */
+    [H_BASE_RUN]   = "SEL:Meas  MOVE:Cursor  PRM:Disp  TRIG:Level  OK:Stop",
+    [H_BASE_STOP]  = "STOPPED  OK:Run  SEL:Meas  MOVE:Cursor  PRM:Disp",
+    [H_TRIG]       = "UP/DN:Level  L/R:Position  OK:Mode  TRIG/MENU:Done",
+    /* Cursor focus: the arrows on the cursor's own axis move it 4 px, the
+     * other pair 1 px; OK picks the next cursor; MOVE the next cursor mode. */
+    [H_CUR_V1]     = "V1  L/R:Move  UP/DN:Fine  OK:Next  MOVE:Mode",
+    [H_CUR_V2]     = "V2  L/R:Move  UP/DN:Fine  OK:Next  MOVE:Mode",
+    [H_CUR_H1]     = "H1  UP/DN:Move  L/R:Fine  OK:Next  MOVE:Mode",
+    [H_CUR_H2]     = "H2  UP/DN:Move  L/R:Fine  OK:Next  MOVE:Mode",
+    [H_SPECTRUM_RUN]  = "SEL:Window  L/R:Zoom  UP/DN:Ref  PRM:Disp  OK:Stop",
+    [H_SPECTRUM_STOP] = "SEL:Window  L/R:Zoom  UP/DN:Ref  PRM:Disp  OK:Run",
+    [H_XY]         = "PRM:Disp  OK:Run/Stop  (arrows, SEL, MOVE: none)",
+
+    [H_M_OPEN_BACK]  = "UP/DN:Select  OK:Open  MENU:Back",
+    [H_M_OPEN_CLOSE] = "UP/DN:Select  OK:Open  MENU:Close",
+    [H_M_ENUM_BACK]  = "UP/DN:Select  L/R:Change  MENU:Back",
+    [H_M_ENUM_CLOSE] = "UP/DN:Select  L/R:Change  MENU:Close",
+    [H_M_CONF_BACK]  = "UP/DN:Select  OK:Arm (asks again)  MENU:Back",
+    [H_M_CONF_CLOSE] = "UP/DN:Select  OK:Arm (asks again)  MENU:Close",
+    [H_M_INFO_BACK]  = "UP/DN:Select  MENU:Back",
+    [H_M_INFO_CLOSE] = "UP/DN:Select  MENU:Close",
+    [H_M_DIS_BACK]   = "UP/DN:Select  (not available)  MENU:Back",
+    [H_M_DIS_CLOSE]  = "UP/DN:Select  (not available)  MENU:Close",
+    [H_M_ARMED]      = "OK:Confirm  any other key:Cancel",
+
+    [H_S_BACK]       = "OK/MENU:Back",
+    [H_S_COMPONENT]  = "SEL:Type  OK/MENU:Back",
+    [H_S_RESISTOR]   = "L/R:Band  UP/DN:Colour  SEL:Meas(DEMO)  OK/MENU:Back",
+};
+
+static const char *scope_hint(const hint_ctx_t *c)
+{
+    if (c->view == HINT_VIEW_XY)
+        return k_hints[H_XY];
+    if (c->view != HINT_VIEW_TIME)
+        return c->running ? k_hints[H_SPECTRUM_RUN] : k_hints[H_SPECTRUM_STOP];
+
+    if (c->focus == HINT_FOCUS_TRIGGER)
+        return k_hints[H_TRIG];
+    if (c->focus == HINT_FOCUS_CURSOR && c->cursor_mode != HINT_CURSOR_OFF) {
+        switch (c->cursor_sel) {
+        case HINT_SEL_V2: return k_hints[H_CUR_V2];
+        case HINT_SEL_H1: return k_hints[H_CUR_H1];
+        case HINT_SEL_H2: return k_hints[H_CUR_H2];
+        default:          return k_hints[H_CUR_V1];
+        }
+    }
+    return c->running ? k_hints[H_BASE_RUN] : k_hints[H_BASE_STOP];
+}
+
+static const char *menu_hint(const hint_ctx_t *c)
+{
+    switch (c->screen) {
+    case HINT_SCREEN_LIST:      break;
+    case HINT_SCREEN_COMPONENT: return k_hints[H_S_COMPONENT];
+    case HINT_SCREEN_RESISTOR:  return k_hints[H_S_RESISTOR];
+    default:                    return k_hints[H_S_BACK];
+    }
+
+    if (c->armed)
+        return k_hints[H_M_ARMED];
+    const int close = c->at_floor ? 1 : 0;   /* +1 picks the "Close" twin */
+    if (c->row_disabled)
+        return k_hints[H_M_DIS_BACK + close];
+    switch (c->row_kind) {
+    case HINT_ROW_ENUM:    return k_hints[H_M_ENUM_BACK + close];
+    case HINT_ROW_CONFIRM: return k_hints[H_M_CONF_BACK + close];
+    case HINT_ROW_INFO:    return k_hints[H_M_INFO_BACK + close];
+    default:               return k_hints[H_M_OPEN_BACK + close];  /* submenu, action */
+    }
+}
+
+const char *hint_text(const hint_ctx_t *c)
+{
+    if (c == NULL) return NULL;
+    switch (c->mode) {
+    case HINT_MODE_SCOPE: return scope_hint(c);
+    case HINT_MODE_MENU:  return menu_hint(c);
+    default:              return NULL;
+    }
+}
+
+unsigned hint_all(const char *const **out)
+{
+    if (out) *out = k_hints;
+    return H_COUNT;
+}

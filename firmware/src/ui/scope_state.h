@@ -52,6 +52,15 @@ typedef enum {
     TRIG_SRC_COUNT
 } trigger_source_t;
 
+/* Who owns the arrow keys in the scope time view (UX proposal 2026-10-02,
+ * section 2). One visible state instead of the old invisible MOVE cycle:
+ * the bottom bar boxes the owner and the hint strip names it. */
+typedef enum {
+    SCOPE_FOCUS_BASE = 0,   /* UP/DN = V/div of the active channel, L/R = time/div */
+    SCOPE_FOCUS_TRIGGER,    /* TRIGGER borrowed them: UP/DN level, L/R position    */
+    SCOPE_FOCUS_CURSOR,     /* MOVE borrowed them: they move the active cursor     */
+} scope_focus_t;
+
 /* ═══════════════════════════════════════════════════════════════════
  * Volts/div and timebase tables
  * ═══════════════════════════════════════════════════════════════════ */
@@ -176,6 +185,9 @@ typedef struct {
      * what a settings record written before this field existed decodes to
      * (config.h, scope_badge_hide). Persisted. */
     uint8_t         badge_hide;
+
+    /* scope_focus_t: who owns the arrows. Session state, not persisted. */
+    uint8_t         focus;
 } scope_state_t;
 
 /* Bits of scope_state_t.badge_hide, in the order the badges are laid out. */

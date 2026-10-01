@@ -282,10 +282,18 @@ static uint32_t info_bar_epoch(void)
 {
     uint32_t h = REDRAW_EPOCH_SEED;
     h = redraw_epoch_mix(h, (uint32_t)current_mode | ((uint32_t)theme_get_id() << 8));
+    /* The hint strip (UX piece 2) is a string literal chosen from the mode,
+     * view, arrow owner, run state, cursor and menu row — its address is an
+     * exact term for all of that. */
+    h = redraw_epoch_mix(h, (uint32_t)(uintptr_t)ui_hint_now());
     if (current_mode == MODE_OSCILLOSCOPE) {
         const scope_state_t *s = scope_state_get();
         h = redraw_epoch_mix(h, (uint32_t)scope_view);
-        h = redraw_epoch_mix(h, (uint32_t)s->trigger.mode | ((uint32_t)s->timebase_idx << 8));
+        h = redraw_epoch_mix(h, (uint32_t)s->trigger.mode | ((uint32_t)s->timebase_idx << 8)
+                                | ((uint32_t)s->trigger.edge << 16));
+        /* State line: which channel is boxed, who owns the arrows, STOP. */
+        h = redraw_epoch_mix(h, (uint32_t)active_channel | ((uint32_t)s->focus << 8)
+                                | ((uint32_t)s->running << 16));
         h = redraw_epoch_mix(h, (uint32_t)s->ch1.enabled | ((uint32_t)s->ch1.vdiv_idx << 1)
                                 | ((uint32_t)s->ch1.coupling << 8));
         h = redraw_epoch_mix(h, (uint32_t)s->ch2.enabled | ((uint32_t)s->ch2.vdiv_idx << 1)
@@ -428,6 +436,12 @@ static void scope_render(uint32_t frame, redraw_action_t action)
 #endif
     ui_scope_full_draws++;
     draw_scope_screen(frame);
+    /* The time view's bottom bar starts above SCOPE_BOT (ui.h SCOPE_BAR_TOP),
+     * so the full repaint just painted grid and trace over its state line.
+     * Put it back here — the one renderer entry both the queue and the
+     * periodic path use. The live compositor never reaches those rows. */
+    draw_info_bar();
+    g_info_bar_epoch = info_bar_epoch();
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -460,6 +474,7 @@ static void vDisplayTask(void *pvParameters)
         draw_meter_screen();
     } else {
         draw_scope_screen(0);
+        draw_info_bar();        /* see scope_render(): the bar overlaps the plot */
     }
 
     for (;;) {

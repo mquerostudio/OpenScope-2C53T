@@ -66,9 +66,15 @@
 #define BADGE_ROW_Y     (SCOPE_DBG_Y - BADGE_H - 2)
 #define BADGE_ROW2_Y    (BADGE_ROW_Y - BADGE_H - 1)
 #else
-#define BADGE_ROW_Y     (SCOPE_BOT - BADGE_H - 2)
+/* Directly above the two-line bottom bar (ui.h SCOPE_BAR_TOP). Until
+ * 2026-10-02 row 1 sat at SCOPE_BOT - BADGE_H - 2 = 208 over a one-line bar;
+ * the hint strip needed one more text line, taken here from the bottom of
+ * the trace band (9 px), not from the plot geometry. */
+#define BADGE_ROW_Y     (SCOPE_BAR_TOP - BADGE_H)
 #define BADGE_ROW2_Y    (BADGE_ROW_Y - BADGE_H - 1)
 #endif
+_Static_assert(BADGE_ROW_Y + BADGE_H <= SCOPE_BAR_TOP,
+               "badge row 1 must end above the bottom bar");
 
 /*
  * How many consecutive refusals the Freq badge holds its last reading for.
