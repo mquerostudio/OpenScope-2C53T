@@ -13,7 +13,7 @@
 enum {
     /* scope, time view */
     H_BASE_RUN, H_BASE_STOP, H_TRIG,
-    H_CUR_V1, H_CUR_V2, H_CUR_H1, H_CUR_H2,
+    H_CUR_TIME, H_CUR_VOLTS,
     /* scope, other views */
     H_SPECTRUM, H_XY,
     /* menu list */
@@ -33,31 +33,39 @@ static const char *const k_hints[H_COUNT] = {
      * are on the state line just above (both boxed), so the strip spends its
      * room on the keys whose meaning is not printed on them. */
     [H_BASE_RUN]   = "SEL:Meas  MOVE:Cursor  PRM:Disp  TRIG:Level  OK:Stop",
-    [H_BASE_STOP]  = "STOPPED  OK:Run  SEL:Meas  MOVE:Cursor  PRM:Disp",
+    /* STOP does not pan/zoom the record yet (input_handler.c, piece 6): the
+     * arrows keep their base meaning, and the strip says so rather than
+     * leave the design's "LT/RT desplazar" to be guessed. */
+    [H_BASE_STOP]  = "STOPPED  OK:Run  UP/DN:V/div  L/R:Time  PRM:Disp",
+    /* "OK:Mode" sits under the boxed trigger-mode item of the state line;
+     * "OK:Trig mode" is 317 px, one over the line. */
     [H_TRIG]       = "UP/DN:Level  L/R:Position  OK:Mode  TRIG/MENU:Done",
     /* Cursor focus: both pairs move the cursor along its own axis — the
      * matching pair 4 px, the other pair 1 px (input_handler.c
-     * scope_cursor_arrow); OK picks the next cursor; MOVE the next mode. */
-    [H_CUR_V1]     = "V1  L/R:Move  UP/DN:1px  OK:Next  MOVE:Mode",
-    [H_CUR_V2]     = "V2  L/R:Move  UP/DN:1px  OK:Next  MOVE:Mode",
-    [H_CUR_H1]     = "H1  UP/DN:Move  L/R:1px  OK:Next  MOVE:Mode",
-    [H_CUR_H2]     = "H2  UP/DN:Move  L/R:1px  OK:Next  MOVE:Mode",
+     * scope_cursor_arrow); OK picks the next cursor; MOVE the next mode;
+     * MENU hands the arrows back with the cursors still drawn
+     * (scope_focus_step). The active cursor's name is not repeated here: it
+     * is the boxed tag in the readout row (scope_ui.c draw_cursor_readouts),
+     * and with it "MENU:Done" would not fit (331 px). */
+    [H_CUR_TIME]   = "L/R:Move  UP/DN:1px  OK:Next  MOVE:Mode  MENU:Done",
+    [H_CUR_VOLTS]  = "UP/DN:Move  L/R:1px  OK:Next  MOVE:Mode  MENU:Done",
     /* Shares its line with the FFT window name SEL cycles (status_bar.c), so
      * it leaves HINT_SPECTRUM_MAX_PX free: OK (RUN/STOP, as printed on the
      * key, in every scope view) is not repeated here. */
-    [H_SPECTRUM]   = "SEL:Window  L/R:Zoom  UP/DN:Ref  PRM:Disp",
+    [H_SPECTRUM]   = "SEL:Window  L/R:Zoom  UP/DN:Ref lvl  PRM:Disp",
     [H_XY]         = "PRM:Disp  OK:Run/Stop  (arrows/SEL/MOVE: none)",
 
     [H_M_OPEN_BACK]  = "UP/DN:Select  OK:Open  MENU:Back",
     [H_M_OPEN_CLOSE] = "UP/DN:Select  OK:Open  MENU:Close",
     [H_M_ENUM_BACK]  = "UP/DN:Select  L/R:Change  MENU:Back",
     [H_M_ENUM_CLOSE] = "UP/DN:Select  L/R:Change  MENU:Close",
-    [H_M_CONF_BACK]  = "UP/DN:Select  OK:Arm (asks again)  MENU:Back",
-    [H_M_CONF_CLOSE] = "UP/DN:Select  OK:Arm (asks again)  MENU:Close",
+    [H_M_CONF_BACK]  = "UP/DN:Select  OK twice:Run  MENU:Back",
+    [H_M_CONF_CLOSE] = "UP/DN:Select  OK twice:Run  MENU:Close",
     [H_M_INFO_BACK]  = "UP/DN:Select  MENU:Back",
     [H_M_INFO_CLOSE] = "UP/DN:Select  MENU:Close",
     [H_M_DIS_BACK]   = "UP/DN:Select  (not available)  MENU:Back",
     [H_M_DIS_CLOSE]  = "UP/DN:Select  (not available)  MENU:Close",
+    /* True of every key but POWER since menu_keys.h made the map total. */
     [H_M_ARMED]      = "OK:Confirm  any other key:Cancel",
 
     [H_S_BACK]       = "OK/MENU:Back",
@@ -75,12 +83,9 @@ static const char *scope_hint(const hint_ctx_t *c)
     if (c->focus == HINT_FOCUS_TRIGGER)
         return k_hints[H_TRIG];
     if (c->focus == HINT_FOCUS_CURSOR && c->cursor_mode != HINT_CURSOR_OFF) {
-        switch (c->cursor_sel) {
-        case HINT_SEL_V2: return k_hints[H_CUR_V2];
-        case HINT_SEL_H1: return k_hints[H_CUR_H1];
-        case HINT_SEL_H2: return k_hints[H_CUR_H2];
-        default:          return k_hints[H_CUR_V1];
-        }
+        /* V1/V2 are time cursors (vertical lines), H1/H2 volts cursors. */
+        return (c->cursor_sel == HINT_SEL_H1 || c->cursor_sel == HINT_SEL_H2)
+               ? k_hints[H_CUR_VOLTS] : k_hints[H_CUR_TIME];
     }
     return c->running ? k_hints[H_BASE_RUN] : k_hints[H_BASE_STOP];
 }

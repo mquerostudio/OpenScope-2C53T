@@ -88,9 +88,17 @@ static void test_menu_and_channel(void)
     CHECK(r.focus == SCOPE_FOCUS_BASE && !r.open_menu, "MENU releases TRIGGER, opens nothing");
     r = scope_focus_step(SCOPE_FOCUS_BASE, CURSOR_OFF, SCOPE_FKEY_MENU);
     CHECK(r.open_menu && r.focus == SCOPE_FOCUS_BASE, "MENU in base opens the menu");
-    r = scope_focus_step(SCOPE_FOCUS_CURSOR, CURSOR_BOTH, SCOPE_FKEY_MENU);
-    CHECK(r.open_menu && r.focus == SCOPE_FOCUS_CURSOR && r.cursor_mode == CURSOR_BOTH,
-          "MENU with cursor focus opens the menu and keeps the cursors");
+    /* Review 2026-10-02: MENU gives the CURSORS' arrows back too (the hint
+     * says "MENU:Done"), keeping the cursors drawn; only BASE opens the menu.
+     * It used to open the menu here, leaving MOVE-to-Off (which discards the
+     * cursors) as the only hinted way back. */
+    for (uint8_t m = CURSOR_VERTICAL; m < CURSOR_MODE_COUNT; m++) {
+        r = scope_focus_step(SCOPE_FOCUS_CURSOR, m, SCOPE_FKEY_MENU);
+        CHECK(!r.open_menu && r.focus == SCOPE_FOCUS_BASE && r.cursor_mode == m,
+              "MENU with cursor focus (mode %u) hands the arrows back, cursors kept", m);
+        r = scope_focus_step(r.focus, r.cursor_mode, SCOPE_FKEY_MENU);
+        CHECK(r.open_menu && r.cursor_mode == m, "a second MENU opens the menu");
+    }
 
     for (uint8_t f = 0; f <= SCOPE_FOCUS_CURSOR; f++) {
         r = scope_focus_step(f, CURSOR_BOTH, SCOPE_FKEY_CHANNEL);
@@ -120,6 +128,31 @@ static void test_properties_over_every_state(void)
     CHECK(r.focus == SCOPE_FOCUS_BASE && r.cursor_mode == CURSOR_OFF, "garbage in is clamped");
 }
 
+/* Can every borrowed focus be handed back with MENU without losing the
+ * cursors? As a checker that can be pointed at any step function. */
+static int menu_gives_back_everywhere(scope_focus_step_t (*step)(uint8_t, uint8_t, scope_focus_key_t))
+{
+    int bad = 0;
+    for (uint8_t m = CURSOR_VERTICAL; m < CURSOR_MODE_COUNT; m++) {
+        scope_focus_step_t r = step(SCOPE_FOCUS_CURSOR, m, SCOPE_FKEY_MENU);
+        if (r.open_menu || r.focus != SCOPE_FOCUS_BASE || r.cursor_mode != m) bad++;
+    }
+    scope_focus_step_t r = step(SCOPE_FOCUS_TRIGGER, CURSOR_OFF, SCOPE_FKEY_MENU);
+    if (r.open_menu || r.focus != SCOPE_FOCUS_BASE) bad++;
+    return bad;
+}
+
+/* The MENU arm as it was before the review: only TRIGGER gave back. */
+static scope_focus_step_t step_old_menu(uint8_t focus, uint8_t mode, scope_focus_key_t key)
+{
+    scope_focus_step_t r = scope_focus_step(focus, mode, key);
+    if (key == SCOPE_FKEY_MENU && focus == SCOPE_FOCUS_CURSOR) {
+        r.focus = SCOPE_FOCUS_CURSOR;
+        r.open_menu = true;
+    }
+    return r;
+}
+
 /* The step without its final clamp, as a negative control. */
 static scope_focus_step_t step_without_invariant(uint8_t focus, uint8_t mode)
 {
@@ -134,6 +167,11 @@ static void test_negative_control(void)
     scope_focus_step_t bad = step_without_invariant(SCOPE_FOCUS_CURSOR, CURSOR_BOTH);
     CHECK(!invariant_ok(bad), "negative control: the invariant check must catch "
           "cursor focus left on cursors that are off");
+
+    CHECK(menu_gives_back_everywhere(scope_focus_step) == 0,
+          "MENU must hand back every borrowed focus");
+    CHECK(menu_gives_back_everywhere(step_old_menu) > 0,
+          "negative control: the old MENU arm (cursors kept the arrows) must be caught");
 }
 
 int main(void)

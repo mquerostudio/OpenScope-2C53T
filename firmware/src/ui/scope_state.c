@@ -212,8 +212,13 @@ scope_focus_step_t scope_focus_step(uint8_t focus, uint8_t cursor_mode,
         }
         break;
     case SCOPE_FKEY_MENU:
-        if (r.focus == SCOPE_FOCUS_TRIGGER) r.focus = SCOPE_FOCUS_BASE;
-        else                                r.open_menu = true;
+        /* Borrowed arrows go back first, from either borrower — the hint
+         * strip says "MENU:Done" for both. Only in BASE does MENU open the
+         * menu. (Until 2026-10-02 the cursors kept the arrows and MENU opened
+         * the menu, so the only hinted way back was MOVE all the way to Off,
+         * which threw the cursors away.) */
+        if (r.focus != SCOPE_FOCUS_BASE) r.focus = SCOPE_FOCUS_BASE;
+        else                             r.open_menu = true;
         break;
     case SCOPE_FKEY_CHANNEL:
         r.focus = SCOPE_FOCUS_BASE;

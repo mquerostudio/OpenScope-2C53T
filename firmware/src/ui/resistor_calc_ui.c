@@ -353,8 +353,7 @@ void draw_resistor_calc_screen(void)
                          th->text_secondary, th->background, &font_small);
     }
 
-    /* Navigation hints */
-    font_draw_string_center(LCD_WIDTH / 2, LCD_HEIGHT - 34,
-                            "< > Band   ^ v Color   OK/MENU:Back",
-                            th->text_secondary, th->background, &font_small);
+    /* No navigation line here: the menu's hint strip (hints.c
+     * H_S_RESISTOR) says what the keys do, SELECT included — this line
+     * used to repeat it, minus SELECT and spelled differently. */
 }

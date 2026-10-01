@@ -251,8 +251,9 @@ void scope_toggle_running(scope_state_t *s);
  *            cursors on (Time) if they were off. With the arrows already on
  *            the cursors: next cursor mode Time -> Volts -> Both -> Off; Off
  *            hands the arrows back to BASE.
- *   MENU     while TRIGGER owns the arrows: gives them back, nothing else
- *            (the hint says "TRIG/MENU:Done"). Otherwise: open the menu.
+ *   MENU     while TRIGGER or the cursors own the arrows: gives them back
+ *            to BASE, nothing else (cursors stay drawn; the hints say
+ *            "TRIG/MENU:Done" and "MENU:Done"). In BASE: open the menu.
  *   CH       selecting another channel: the arrows go to its V/div (BASE).
  */
 typedef enum {

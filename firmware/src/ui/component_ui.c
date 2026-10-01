@@ -268,8 +268,6 @@ void draw_component_test_screen(void)
                          th->background, &font_medium);
     }
 
-    /* Navigation hint */
-    font_draw_string_center(LCD_WIDTH / 2, COMP_BOTTOM - 20,
-                            "SELECT:Type  OK/MENU:Back",
-                            th->text_secondary, th->background, &font_small);
+    /* No navigation line here: the menu's hint strip (hints.c
+     * H_S_COMPONENT) says what the keys do, in one place. */
 }

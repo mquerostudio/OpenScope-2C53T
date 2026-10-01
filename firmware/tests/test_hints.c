@@ -107,6 +107,10 @@ static void test_scope_time_view(void)
     c.running = 0;
     h = hint_text(&c);
     CHECK(has(h, "OK:Run") && has(h, "STOPPED"), "stopped: says so and OK runs (\"%s\")", h);
+    /* STOP does not pan/zoom yet: the strip must say the arrows still do
+     * V/div and time/div (review 2026-10-02), not leave it to be guessed. */
+    CHECK(has(h, "UP/DN:V/div") && has(h, "L/R:Time"),
+          "stopped: says what the arrows still do (\"%s\")", h);
 
     c.running = 1;
     c.focus = HINT_FOCUS_TRIGGER;
@@ -121,7 +125,9 @@ static void test_scope_time_view(void)
 
     /* The off-axis pair nudges the SAME cursor along its own axis by 1 px
      * (input_handler.c scope_cursor_arrow); the hint must say "1px", not a
-     * vaguer "Fine" that reads as motion on the other axis. */
+     * vaguer "Fine" that reads as motion on the other axis. And, like every
+     * borrowed-focus strip, it must name the key that gives the arrows back:
+     * MENU (scope_focus_step, review 2026-10-02 — it used to name none). */
     static const struct { uint8_t sel; const char *name; const char *move; const char *nudge; } cur[] = {
         { HINT_SEL_V1, "V1", "L/R:Move",   "UP/DN:1px" }, { HINT_SEL_V2, "V2", "L/R:Move",   "UP/DN:1px" },
         { HINT_SEL_H1, "H1", "UP/DN:Move", "L/R:1px" },   { HINT_SEL_H2, "H2", "UP/DN:Move", "L/R:1px" },
@@ -132,8 +138,8 @@ static void test_scope_time_view(void)
     for (unsigned i = 0; i < 4; i++) {
         c.cursor_sel = cur[i].sel;
         h = hint_text(&c);
-        CHECK(has(h, cur[i].name) && has(h, cur[i].move) && has(h, cur[i].nudge) &&
-              has(h, "OK:Next") && has(h, "MOVE:Mode"), "cursor %s hint: \"%s\"", cur[i].name, h);
+        CHECK(has(h, cur[i].move) && has(h, cur[i].nudge) && has(h, "OK:Next") &&
+              has(h, "MOVE:Mode") && has(h, "MENU:Done"), "cursor %s hint: \"%s\"", cur[i].name, h);
     }
 
     /* Cursor focus with the cursors off is not a state the handler leaves
@@ -152,7 +158,7 @@ static void test_scope_other_views(void)
         c.view = spectral[i];
         c.focus = HINT_FOCUS_TRIGGER;           /* focus is a time-view thing */
         const char *h = hint_text(&c);
-        CHECK(has(h, "SEL:Window") && has(h, "L/R:Zoom") && has(h, "UP/DN:Ref"),
+        CHECK(has(h, "SEL:Window") && has(h, "L/R:Zoom") && has(h, "UP/DN:Ref lvl"),
               "spectrum view %u: \"%s\"", spectral[i], h);
         /* The FFT window name shares this line, and SEL cycles it: if the
          * hint grows into its room the name stops drawing and SEL loses its
@@ -176,7 +182,7 @@ static void test_menu(void)
         { HINT_ROW_SUBMENU, "OK:Open" },
         { HINT_ROW_ACTION,  "OK:Open" },
         { HINT_ROW_ENUM,    "L/R:Change" },
-        { HINT_ROW_CONFIRM, "OK:Arm" },
+        { HINT_ROW_CONFIRM, "OK twice:Run" },
         { HINT_ROW_INFO,    "UP/DN:Select" },
     };
     for (unsigned i = 0; i < 5; i++) {
@@ -225,11 +231,37 @@ static void test_modes_without_a_strip(void)
     CHECK(hint_text(NULL) == NULL, "NULL context");
 }
 
+/* Every borrowed-focus strip names the key that gives the arrows back
+ * (UX proposal section 1.1). As a checker that can be pointed at anything. */
+static int names_give_back(const char *h)
+{
+    return has(h, "MENU:Done") || has(h, "TRIG/MENU:Done");
+}
+
+static void test_borrowed_focus_says_how_back(void)
+{
+    hint_ctx_t c = scope_ctx();
+    c.focus = HINT_FOCUS_TRIGGER;
+    CHECK(names_give_back(hint_text(&c)), "trigger strip: \"%s\"", hint_text(&c));
+    c.focus = HINT_FOCUS_CURSOR;
+    for (uint8_t m = HINT_CURSOR_TIME; m <= HINT_CURSOR_BOTH; m++)
+        for (uint8_t s = HINT_SEL_V1; s <= HINT_SEL_H2; s++) {
+            c.cursor_mode = m;
+            c.cursor_sel = s;
+            CHECK(names_give_back(hint_text(&c)), "cursor strip (mode %u sel %u): \"%s\"",
+                  m, s, hint_text(&c));
+        }
+}
+
 static void test_negative_control(void)
 {
     const char *too_long = "SEL:Measure  MOVE:Cursors  PRM:Display  TRIG:Trigger  OK:Stop";
     unsigned w = width_px(too_long, &font_small);
     CHECK(w > HINT_MAX_PX, "negative control: the checker must reject a %u px line", w);
+
+    /* The cursor strip as it was before the review: it named no way back. */
+    CHECK(!names_give_back("V1  L/R:Move  UP/DN:1px  OK:Next  MOVE:Mode"),
+          "negative control: the give-back checker must reject the old cursor strip");
 }
 
 int main(void)
@@ -239,6 +271,7 @@ int main(void)
     test_scope_other_views();
     test_menu();
     test_modes_without_a_strip();
+    test_borrowed_focus_says_how_back();
     test_negative_control();
 
     if (failures == 0) {
