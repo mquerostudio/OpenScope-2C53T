@@ -25,6 +25,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <signal.h>
+#include <unistd.h>
 
 #define MAXN 1024
 
@@ -129,6 +131,51 @@ static void test_synthetic(void)
     CHECK(!scope_freq_estimate(s, 32, 12575.0f, &r),   "too-short refused");
     CHECK(!scope_freq_estimate(NULL, MAXN, 12575.0f, &r), "NULL refused");
     CHECK(!scope_freq_estimate(s, MAXN, 12575.0f, NULL), "NULL out refused");
+}
+
+/* ── a peak in bin 1 must be refused, not hang (2026-10-02) ───────────── */
+
+static volatile int bin1_case = -1;
+static void bin1_hung(int sig)
+{
+    (void)sig;
+    /* A hang IS the failure: report it as one instead of stalling make. */
+    printf("FAIL %s: scope_freq_estimate() did not return on partial-period "
+           "record %d (peak in bin 1 -> NaN comb)\n", __FILE__, bin1_case);
+    fflush(stdout);
+    _exit(1);
+}
+
+static void test_bin1_peak_terminates(void)
+{
+    /* 0.10-0.20 of a sine period across the record, 400 phases: what a slow
+     * signal looks like at a fast timebase (1 kHz at 5 MS/s is 0.2 of a
+     * period). The spectral peak sits in bin 1, and before the fix about one
+     * phase in three made the estimator loop forever. Each must return, and
+     * refuse with a below-MIN_BIN diagnostic rather than an invented Hz. */
+    uint8_t s[MAXN];
+    scope_freq_t r;
+    int refused_low = 0;
+    signal(SIGALRM, bin1_hung);
+    for (int k = 0; k < 400; k++) {
+        const double ph = k * 0.0157, per = 0.10 + 0.002 * (k % 50);
+        for (int i = 0; i < MAXN; i++)
+            s[i] = (uint8_t)(128.0 + 60.0 * sin(2.0 * M_PI * per * i / MAXN + ph) + 0.5);
+        bin1_case = k;
+        alarm(5);
+        const bool ok = scope_freq_estimate(s, MAXN, 4990070.0f, &r);
+        alarm(0);
+        CHECK(!ok && r.hz == 0.0f,
+              "partial-period record %d answered %.1f Hz (bin %.2f)",
+              k, (double)r.hz, (double)r.bin);
+        if (r.bin > 0.0f && r.bin < SCOPE_FREQ_MIN_BIN) refused_low++;
+    }
+    signal(SIGALRM, SIG_DFL);
+    /* Every one of these is a less-than-one-cycle record; the refusal should
+     * say so through the diagnostic (bin below MIN_BIN), which is what the
+     * "why not" text reads. */
+    CHECK(refused_low == 400,
+          "only %d of 400 partial-period refusals carry a bin < MIN_BIN", refused_low);
 }
 
 /* ── the real records ─────────────────────────────────────────────────── */
@@ -257,6 +304,7 @@ int main(int argc, char **argv)
     const char *path = (argc > 1) ? argv[1]
                                   : "tests/fixtures/scope_records.txt";
     test_synthetic();
+    test_bin1_peak_terminates();
     test_bench_records(path);
 
     /*
