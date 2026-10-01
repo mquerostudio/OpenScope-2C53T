@@ -125,7 +125,7 @@ volts shows `NOT IN BUILD`. The menu should grey those out
 | `>` arrow covered (ui-map §3, v0.4.0 screenshot; design doc §5) | DCV/ACV drew the arrow, then cleared the unit area over it | Arrows are drawn after the unit area. A unit wider than 60 px (`MOhm`) drops to `font_medium`, so it never runs under the arrow |
 | Invisible "AUTO DMM" (design doc §5; ui-map §1) | Popup only drawn on the scope screen; meter redraw suspended during the scan with nothing on screen | `AUTO SCAN` banner, painted by the `DCMD_DRAW_METER` that AUTO already sends; it stays up until the scan ends |
 | Silent transition | `---` for ~1.4 s after every function change with no reason given | `SWITCHING` banner while `fpga_meter_transition_busy()`. The 1 s heartbeat (`meter_screen_needs_periodic_redraw`) takes it down even if no reading follows |
-| Meter fragments over another mode's screen (found here; a consequence of the flag) | On MENU into the meter, the transition's `meter_data_invalidate()` bumps `display_update_count`, so main.c draws the meter while the LCD still shows the previous mode. The draw is partial, because the retained state is from the last visit | Every draw while a transition runs, and the first draw after a banner, repaints the whole content area. No timing heuristic: the first version used "painted in the last 1.5 s", which leaving and cycling MENU back within 1.5 s defeated (review). A function change inside the meter costs one extra blank of a screen that shows `---` and SWITCHING anyway. Real fix: the MENU reorder in section 4 |
+| Meter fragments over another mode's screen (found here; a consequence of the flag) | On MENU into the meter, the transition's `meter_data_invalidate()` bumps `display_update_count`, so main.c draws the meter while the LCD still shows the previous mode. The draw is partial, because the retained state is from the last visit | Every draw while a transition runs, and the first draw after a banner, repaints the whole content area. No timing heuristic: the first version used "painted in the last 1.5 s", which leaving and cycling MENU back within 1.5 s defeated (review). Cost: a function change inside the meter already cleared fully once; it now also clears fully on the 1 s heartbeat draw during the transition and on the first draw after the banner, so two more blanks per ~1.4 s change (about one per second on a 5 s wake timeout), on a screen that shows `---` and SWITCHING anyway. Real fix: the MENU reorder in section 4 |
 | "Auto Range" only when true (design doc §5; ui-map §7) | `Auto DCV`, `Auto 20kOhm`, `Auto 200mA`, `200 Ohm`, `Thermo` | `Auto` where the SoC picks the range: no range word exists in the word table and none is sent, and the bands visibly move (EXP-206). No range block for Continuity, Diode or Temperature. The `status_bar.c` literal is the binding's (section 4) |
 | Bar label (ui-map §3) | DCV/ACV printed `Auto` over a fixed 20 V / 200 V scale; the fill was `reading.value` over a fixed number whatever its unit (the decoder's `bar_fraction`, and the REL/HOLD path), so 0.17 Ω filled the 20 kΩ bar as if it were 0.17 kΩ | Label = scale (`10V` for DCV, see section 2; `200V`, …). The fill is converted into the bar's unit: `meter_bar_fraction()` in `meter_rel.c`, host-tested |
 | Continuity badge (found here; EXP-206 frames) | `OPEN` beside 0.17 Ω | SHORT, OPEN or nothing, as in section 2 |
@@ -301,13 +301,19 @@ main.c is next touched: they are only a mirror now, and nothing reads them.
     first-reading-unit rule).
 - **Sed mutants of the shipped sources: 29, all red, each against a fresh
   build.** The review's three (fuse mV exponent; stats unit conversion; step
-  without availability) and its surviving guard mutant (result class); 14
-  more over `meter_stats.c`, the key gate, the bar, the fuse input and the DCV
-  reason; and the 11 of the first round (REL capture, delta and formatter;
-  tiers, REL policy, badge, index), re-run on this tree.
-- **Builds.** `guest-coldtrace-crumbs` builds; `python3 scripts/run_tests.py
-  --strict` builds `make`, `guest`, `emu`, hwtest and bootloader with the
-  warning ratchet.
+  without availability), re-applied as equivalents where that code now
+  lives, and its surviving guard mutant (result class); 14 more over
+  `meter_stats.c`, the key gate, the bar, the fuse input and the DCV reason;
+  and the 11 of the first round (REL capture, delta and formatter; tiers, REL
+  policy, badge, index), reconstructed from their descriptions (the original
+  sed expressions are not on record) and run on this tree. Two of the 14
+  survived at first (the stats model's own non-number guard; the fuse
+  input's function check); a check was added for each, and both are red.
+- **Builds.** `guest-coldtrace-crumbs` and `guest-coldtrace` build. In
+  `python3 scripts/run_tests.py --strict`, `test_firmware_build.py` (its
+  BuildSpecs: `make`, `make guest`, `make emu`, hwtest, bootloader, with the
+  warning ratchet) passes 7/7; the gate prints 19/19 suites, 271 tests, and
+  exits 1 only for 6 skips ("mcp SDK not installed (needs Python >= 3.10)").
 - **`scripts/validate_dmm_goal.py --skip-live --skip-software`** passes,
   including the meter_ui.c submode-surface contract.
 

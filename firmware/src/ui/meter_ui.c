@@ -1735,9 +1735,12 @@ void draw_meter_screen(void)
      *    meter while the LCD still shows the mode we came from. Nothing tells
      *    this file that the user left the meter; until 2026-10-02 "painted in
      *    the last 1.5 s" stood in for "still on screen", and leaving and
-     *    cycling MENU back within 1.5 s defeated it (review finding). A
-     *    transition inside the meter costs one extra blank of a screen that
-     *    shows "---" and SWITCHING anyway.
+     *    cycling MENU back within 1.5 s defeated it (review finding). Cost:
+     *    a function change inside the meter, which already cleared fully
+     *    once (mode changed), now also clears fully on the 1 s heartbeat
+     *    during the transition and on the first draw after the banner: two
+     *    more blanks per ~1.4 s change, about one per second on a 5 s wake
+     *    timeout, of a screen that shows "---" and SWITCHING anyway.
      *  - right after a SWITCHING / AUTO SCAN banner. The banner has to go
      *    anyway, and a flag left from an earlier visit then makes the first
      *    draw of the next visit full, wherever main.c's heartbeat lands it.
