@@ -87,6 +87,7 @@ C_SOURCES += src/util/cal_dump.c
 C_SOURCES += src/util/cal_backup_core.c
 C_SOURCES += src/util/cal_backup.c
 C_SOURCES += src/util/usb_evidence.c
+C_SOURCES += src/util/safe_boot.c
 C_SOURCES += src/util/cal_reference.c
 C_SOURCES += src/util/settings_store.c
 C_SOURCES += src/util/screenshot.c
@@ -591,6 +592,17 @@ $(BUILD_DIR)/test_usb_evidence: tests/test_usb_evidence.c src/util/usb_evidence.
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -Isrc/util $< src/util/usb_evidence.c -o $@
 
 test-usb-evidence: $(BUILD_DIR)/test_usb_evidence
+	$<
+
+.PHONY: test-safe-boot
+# Crash-streak record behind safe mode (docs/ux-phase-1/safe-boot.md): power-up
+# noise reads as no streak, exactly two crashing boots enter safe mode, entering
+# consumes the streak, a healthy boot clears it only after 20 s.
+# scripts/test_safe_boot.py also deletes each guard and requires this suite to fail.
+$(BUILD_DIR)/test_safe_boot: tests/test_safe_boot.c src/util/safe_boot.c src/util/safe_boot.h | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -Isrc/util $< src/util/safe_boot.c -o $@
+
+test-safe-boot: $(BUILD_DIR)/test_safe_boot
 	$<
 
 $(BUILD_DIR)/test_scope_timebase: tests/test_scope_timebase.c src/ui/scope_timebase.c src/ui/scope_timebase.h | $(BUILD_DIR)
