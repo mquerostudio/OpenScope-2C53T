@@ -209,6 +209,13 @@ C_DEFS  = -DAT32F403AVGT7
 # the strip back.
 C_DEFS += $(FFT_DEFS)
 C_INCLUDES += $(FFT_INCLUDES)
+# UX piece 18: restore the PERSISTED channel coupling to the PD12/PD13 relays
+# at boot. 0 until the menu binding routes every user coupling change through
+# fpga_apply_coupling(); the binding flips this to 1 IN THE SAME COMMIT (fpga.h,
+# docs/ux-phase-1/frontend.md). For EXP-69's restore arm only:
+#   make guest-coldtrace-crumbs FPGA_COUPLING_BOOT_RESTORE=1
+FPGA_COUPLING_BOOT_RESTORE ?= 0
+C_DEFS += -DFPGA_COUPLING_BOOT_RESTORE=$(FPGA_COUPLING_BOOT_RESTORE)
 
 # Compiler flags
 CFLAGS  = $(MCU) $(C_DEFS) $(C_INCLUDES)

@@ -78,6 +78,47 @@ bool scope_fe_coupling_is_soft_gnd(coupling_t c);
  * "writes did nothing" trap), an input, or open-drain all return false. */
 bool scope_fe_nibble_is_gp_pushpull_output(uint32_t nibble);
 
+/* Channel ch's relay nibble out of a whole GPIOD CFGHR value (PD8..PD15 live
+ * in CFGHR, four bits each: PD12 = bits 19:16, PD13 = bits 23:20). A bad
+ * channel returns 0x4, the reset "floating input" nibble, so it can never
+ * read as drivable. */
+uint32_t scope_fe_coupling_cfg_nibble(uint8_t ch, uint32_t cfghr);
+
+/* Valid channel AND its relay pin is a general-purpose push-pull output in
+ * this CFGHR: the precondition fpga_apply_coupling() refuses without. */
+bool scope_fe_coupling_pin_drivable(uint8_t ch, uint32_t cfghr);
+
+/* ── The in-force record ────────────────────────────────────────────────
+ * fpga.c keeps one byte per channel: 0 = never applied, otherwise the
+ * coupling_t + 1. Encode returns 0 for anything that is not DC/AC/GND;
+ * decode returns COUPLING_COUNT for 0 and for any byte it did not encode. */
+uint8_t    scope_fe_in_force_encode(coupling_t c);
+coupling_t scope_fe_in_force_decode(uint8_t rec);
+
+/* What is in force on channel ch, given the record and what the pin shows
+ * NOW (the whole GPIOD CFGHR and ODT values). The record is believed only
+ * while the pin is still a GP push-pull output AND its output latch holds the
+ * level the recorded coupling drives. Anything else means another writer has
+ * moved or re-postured the pin since the apply (`fpga reinit strap_pd1213`,
+ * the shell gpio writer, a bench init) and returns COUPLING_COUNT = unknown.
+ * ODT cannot tell DC from the software GND (both HIGH): that distinction is
+ * the record's alone. Also the readback fpga_apply_coupling() requires after
+ * its write. */
+coupling_t scope_fe_coupling_in_force(uint8_t ch, uint8_t rec,
+                                      uint32_t cfghr, uint32_t odt);
+
+/* What a coupling label may claim. THE SCREEN DRAWS WHAT IS IN FORCE, NEVER
+ * THE REQUEST (scope_state's chX.coupling): a label that shows the request
+ * while the relay does something else is the 2026-08-15 trap. */
+typedef struct {
+    coupling_t      shown;    /* in-force value; COUPLING_COUNT = unknown ("?") */
+    bool            not_set;  /* request != in force: mark it (popup "NOT SET")  */
+    scope_fe_tier_t tier;     /* tier of `shown`; NONE when unknown or GND       */
+} scope_fe_coupling_view_t;
+
+scope_fe_coupling_view_t scope_fe_coupling_view(uint8_t ch, coupling_t requested,
+                                                coupling_t in_force);
+
 /* Evidence tier for channel ch's coupling relay in state c. CH1 DC/AC is
  * MEASURED, CH2 DC/AC PROVISIONAL, GND NONE (it is software), bad ch NONE. */
 scope_fe_tier_t scope_fe_coupling_tier(uint8_t ch, coupling_t c);

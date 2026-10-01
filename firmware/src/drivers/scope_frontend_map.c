@@ -45,6 +45,65 @@ bool scope_fe_nibble_is_gp_pushpull_output(uint32_t nibble)
     return (nibble & 0x3u) != 0u && (nibble & 0xCu) == 0u;
 }
 
+uint32_t scope_fe_coupling_cfg_nibble(uint8_t ch, uint32_t cfghr)
+{
+    const uint8_t pin = scope_fe_coupling_pin(ch);
+
+    if (pin < 8u || pin > 15u)
+        return 0x4u;                            /* reset floating input */
+    return (cfghr >> ((pin - 8u) * 4u)) & 0xFu;
+}
+
+bool scope_fe_coupling_pin_drivable(uint8_t ch, uint32_t cfghr)
+{
+    return scope_fe_coupling_pin_mask(ch) != 0u &&
+           scope_fe_nibble_is_gp_pushpull_output(scope_fe_coupling_cfg_nibble(ch, cfghr));
+}
+
+uint8_t scope_fe_in_force_encode(coupling_t c)
+{
+    if ((unsigned)c >= (unsigned)COUPLING_COUNT)
+        return 0u;
+    return (uint8_t)((unsigned)c + 1u);
+}
+
+coupling_t scope_fe_in_force_decode(uint8_t rec)
+{
+    if (rec == 0u || rec > (uint8_t)COUPLING_COUNT)
+        return COUPLING_COUNT;
+    return (coupling_t)(rec - 1u);
+}
+
+/* Believe the record only while the pin still says so. The latch level is
+ * the one fpga_apply_coupling() drove for that coupling (HIGH for DC and the
+ * soft GND, LOW for AC), so a mismatch can only come from another writer. */
+coupling_t scope_fe_coupling_in_force(uint8_t ch, uint8_t rec,
+                                      uint32_t cfghr, uint32_t odt)
+{
+    const coupling_t c    = scope_fe_in_force_decode(rec);
+    const uint32_t   mask = scope_fe_coupling_pin_mask(ch);
+
+    if (c == COUPLING_COUNT || mask == 0u)
+        return COUPLING_COUNT;
+    if (!scope_fe_coupling_pin_drivable(ch, cfghr))
+        return COUPLING_COUNT;                  /* re-postured: AF, input, OD */
+    if (((odt & mask) != 0u) != scope_fe_coupling_relay_high(c))
+        return COUPLING_COUNT;                  /* latch moved by someone else */
+    return c;
+}
+
+scope_fe_coupling_view_t scope_fe_coupling_view(uint8_t ch, coupling_t requested,
+                                                coupling_t in_force)
+{
+    scope_fe_coupling_view_t v;
+
+    v.shown   = ((unsigned)in_force < (unsigned)COUPLING_COUNT) ? in_force
+                                                                : COUPLING_COUNT;
+    v.not_set = (v.shown == COUPLING_COUNT) || (requested != v.shown);
+    v.tier    = scope_fe_coupling_tier(ch, v.shown);
+    return v;
+}
+
 scope_fe_tier_t scope_fe_coupling_tier(uint8_t ch, coupling_t c)
 {
     if (scope_fe_coupling_pin(ch) == 0xFFu)

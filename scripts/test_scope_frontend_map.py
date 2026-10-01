@@ -110,6 +110,62 @@ MUTATIONS: tuple[Mutation, ...] = (
         old="scope_fe_tier_t scope_fe_bw_limit_tier(void)\n{\n    return SCOPE_FE_TIER_NONE;",
         new="scope_fe_tier_t scope_fe_bw_limit_tier(void)\n{\n    return SCOPE_FE_TIER_PROVISIONAL;",
     ),
+    # ── Review findings 2026-10-02 ──────────────────────────────────────
+    Mutation(
+        name="never-applied channel (COUPLING_COUNT) flagged soft GND (the reviewer's survivor)",
+        old="return c == COUPLING_GND;",
+        new="return c >= COUPLING_GND;",
+    ),
+    Mutation(
+        name="record encode accepts COUPLING_COUNT as a value",
+        old="if ((unsigned)c >= (unsigned)COUPLING_COUNT)\n        return 0u;",
+        new="if ((unsigned)c > (unsigned)COUPLING_COUNT)\n        return 0u;",
+    ),
+    Mutation(
+        name="record decode believes any non-zero byte",
+        old="if (rec == 0u || rec > (uint8_t)COUPLING_COUNT)",
+        new="if (rec == 0u)",
+    ),
+    Mutation(
+        name="record decode off by one (drops the +1)",
+        old="return (coupling_t)(rec - 1u);",
+        new="return (coupling_t)rec;",
+    ),
+    Mutation(
+        name="CFGHR nibble read one pin low (PD11 for PD12)",
+        old="return (cfghr >> ((pin - 8u) * 4u)) & 0xFu;",
+        new="return (cfghr >> ((pin - 9u) * 4u)) & 0xFu;",
+    ),
+    Mutation(
+        name="bad channel's nibble reads as a GP output",
+        old="return 0x4u;",
+        new="return 0x1u;",
+    ),
+    Mutation(
+        name="stale record believed after another writer moved the latch",
+        old="    if (((odt & mask) != 0u) != scope_fe_coupling_relay_high(c))\n        return COUPLING_COUNT;                  /* latch moved by someone else */\n",
+        new="",
+    ),
+    Mutation(
+        name="stale record believed after the pin was re-postured (AF/input/OD)",
+        old="    if (!scope_fe_coupling_pin_drivable(ch, cfghr))\n        return COUPLING_COUNT;                  /* re-postured: AF, input, OD */\n",
+        new="",
+    ),
+    Mutation(
+        name="label view shows the request instead of what is in force",
+        old="v.shown   = ((unsigned)in_force < (unsigned)COUPLING_COUNT) ? in_force\n                                                                : COUPLING_COUNT;",
+        new="v.shown   = requested;",
+    ),
+    Mutation(
+        name="label view: unknown in force counted as set",
+        old="v.not_set = (v.shown == COUPLING_COUNT) || (requested != v.shown);",
+        new="v.not_set = (requested != v.shown);",
+    ),
+    Mutation(
+        name="label view takes the tier of the request, not of what is in force",
+        old="v.tier    = scope_fe_coupling_tier(ch, v.shown);",
+        new="v.tier    = scope_fe_coupling_tier(ch, requested);",
+    ),
 )
 
 
