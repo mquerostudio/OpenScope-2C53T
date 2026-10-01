@@ -292,6 +292,8 @@ are not proof that normal DMM runtime range switching feeds this function.
 
 **Scope Channel Config (Types 0,1):**
 
+> **⚠ CORRECTED 2026-10-02:** this bit layout is the AT32 HAL timer input-capture setup (`tmr_input_channel_init`: CCTRL C*x*P/C*x*CP polarity bits), not scope coupling or bandwidth. Coupling is the PD12/PD13 relay driven directly by stock's menu; no hardware writer for the 20M limit has been recovered. See `stock_channel_menu_coupling_bw_2026-10-02.md`.
+
 ```
 config[0x20] bit layout:
   CH1: bit 1 = AC/DC coupling, bit 3 = bandwidth limit

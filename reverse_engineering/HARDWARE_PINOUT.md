@@ -104,8 +104,8 @@
 | PD9 | EXMC D14 | AF | AF push-pull | 50 MHz | `lcd_gpio_init()` | LCD data bus |
 | PD10 | EXMC D15 | AF | AF push-pull | 50 MHz | `lcd_gpio_init()` | LCD data bus |
 | PD11 | EXMC CLE / A16 | AF | AF push-pull | 50 MHz | `main.c` line 324 configures PD11 as AF-PP | LCD bus; may not be used for address |
-| PD12 | EXMC A17 (RS/DCX) | AF | AF push-pull | 50 MHz | `lcd_gpio_init()`; address decode confirmed | A17=0: command, A17=1: data |
-| PD13 | Signal routing | Output | Push-pull | 50 MHz | `hardware_map.txt` GPIOD BOP writes from `siggen_configure` | |
+| PD12 | **CH1 AC/DC relay, HIGH = DC** (corrected 2026-10-02) | Output | Push-pull | 10 MHz (stock nibble 0x1) | stock menu `0x0800C846`, boot `0x0802E24E`; bench 2026-08-15. NOT used as EXMC A17 by the LCD (RS is A16/PD11, see `fpga.c`) | was listed as EXMC A17 (RS/DCX) |
+| PD13 | **CH2 AC/DC relay, HIGH = DC** (corrected 2026-10-02) | Output | Push-pull | 10 MHz (stock nibble 0x1) | stock menu `0x0800C924..0x0800C93E`, boot `0x0802E262`; not bench-measured | was listed as "signal routing" |
 | PD14 | EXMC D0 | AF | AF push-pull | 50 MHz | `lcd_gpio_init()` | LCD data bus |
 | PD15 | EXMC D1 | AF | AF push-pull | 50 MHz | `lcd_gpio_init()` | LCD data bus |
 
@@ -526,6 +526,8 @@ GPIOC IDR (0x40011008) is read by 5 probe detection functions:
 **Probe detect pin:** PC7 (inferred from USART command 0x07 = "probe detected" when PC7 HIGH).
 
 ### AC/DC Coupling
+
+> **⚠ CORRECTED 2026-10-02:** the text below is superseded. AC/DC coupling is a relay per channel on **PD12 (CH1) / PD13 (CH2), HIGH = DC**, written directly by stock's channel menu (GPIOD BSRR/BRR at `0x0800C846..0x0800C93E`) and boot restore (`0x0802E24E`); CH1 bench-confirmed 2026-08-15. Stock has no GND coupling. The `config[0x20]` bits are an AT32 timer input-capture setup. See `analysis_v120/stock_channel_menu_coupling_bw_2026-10-02.md`.
 
 Controlled via USART2 command to FPGA. Config writer types 0 and 1 (scope channel config) include bit fields:
 - `config[0x20]` bit 1 = CH1 AC/DC coupling
