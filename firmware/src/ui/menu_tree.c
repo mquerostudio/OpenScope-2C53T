@@ -220,6 +220,12 @@ static channel_state_t *chan_of(uint8_t id)
     return (id >= R_CH2_EN && id <= R_CH2_BW) ? &ss->ch2 : &ss->ch1;
 }
 
+/* The 1-based channel number of a Channel N row (fpga_apply_* take it). */
+static uint8_t chan_num(uint8_t id)
+{
+    return (id >= R_CH2_EN && id <= R_CH2_BW) ? 2u : 1u;
+}
+
 static uint8_t badge_bit(uint8_t id)
 {
     return (uint8_t)(1u << (id - R_M_FREQ));
@@ -297,14 +303,19 @@ static const char *option_label(uint8_t id, uint8_t v, char *buf, size_t n)
     switch (id) {
     case R_MODE:                         return (v < 3u) ? mode_labels[v] : "?";
     case R_CH1_EN: case R_CH2_EN:
-    case R_CH1_BW: case R_CH2_BW:
     case R_SYS_SOUND:
     case R_PERSIST:                      return off_on[v ? 1 : 0];
+    /* 20M: "On no hw" — no hardware path is known (menu_values.h). */
+    case R_CH1_BW: case R_CH2_BW:        return menu_bw_value(v != 0u);
     case R_SYS_BRIGHT:                   return menu_bright_label(v);
     case R_SYS_AUTOOFF:                  return menu_autooff_label(v);
     case R_SCALE:                        return (v < 2u) ? scale_labels[v] : "?";
     case R_CH1_PROBE: case R_CH2_PROBE:  return (v < PROBE_COUNT) ? probe_labels[v] : "?";
-    case R_CH1_COUP: case R_CH2_COUP:    return (v < COUPLING_COUNT) ? coupling_labels[v] : "?";
+    case R_CH1_COUP: case R_CH2_COUP:
+        /* THE LABEL RULE (frontend.md item 0): what is IN FORCE on the relay,
+         * verified against the pin, never the stored request `v`. */
+        return menu_coupling_value(chan_num(id), chan_of(id)->coupling,
+                                   fpga_coupling_in_force(chan_num(id)), buf, n);
     case R_TRIG_MODE:                    return (v < TRIG_COUNT) ? trigger_mode_labels[v] : "?";
     case R_TRIG_EDGE:                    return (v < TRIG_EDGE_COUNT) ? trigger_edge_labels[v] : "?";
     case R_TRIG_SRC:                     return (v < TRIG_SRC_COUNT) ? trigger_source_labels[v] : "?";
@@ -344,12 +355,19 @@ static const char *option_label(uint8_t id, uint8_t v, char *buf, size_t n)
 static const char *ops_disabled(uint8_t id)
 {
     switch (id) {
-    /* Coupling and the 20 MHz limit are stored and drawn but reach no relay
-     * yet (UI map section 5: "decorative"); AC/DC is believed to be PD12/PD13
-     * (fpga.c, frontend notes) and is unverified. Piece 18 wires them. */
+    /* Coupling drives the PD12/PD13 relays through fpga_apply_coupling().
+     * Only the warm-handoff family takes those pins as GP outputs; every
+     * other build may still have PD12 as EXMC A17, and the apply refuses
+     * every value there (docs/ux-phase-1/frontend.md), so the row says so
+     * instead of offering values that can never land. The 20 MHz row stays
+     * live everywhere: it records the request (and may queue the legacy
+     * word), and its value and note say there is no known hardware path. */
     case R_CH1_COUP: case R_CH2_COUP:
-    case R_CH1_BW:   case R_CH2_BW:
-        return "Pending hardware: not wired yet";
+#if BUILD_WARM_HANDOFF
+        return NULL;
+#else
+        return menu_note(MENU_NOTE_COUP_NO_PIN);
+#endif
     /* trigger-modes.md D2/D4: the renderer's software trigger reads the
      * source, but no path sets it in the FPGA. Not offered as a trigger
      * control until one exists. */
@@ -466,9 +484,14 @@ const char *ui_menu_row_note(const menu_row_t *r)
     case R_CH1_EN: case R_CH2_EN:
         return "Hides the trace; its badges read \"off\"";
     case R_CH1_PROBE: case R_CH2_PROBE:
-        /* Stored, persisted, not yet applied to any number (UI map 5,
-         * audit P1.1). The scaling is piece 5. */
-        return "x10 does not scale readings yet";
+        /* scope_probe.h: V/div labels, badges and the cursor dV go through
+         * the probe factor (binder B's scaling, piece 5). */
+        return menu_note(MENU_NOTE_PROBE);
+    case R_CH1_COUP: case R_CH2_COUP:
+        return menu_coupling_note(chan_num(r->id), chan_of(r->id)->coupling,
+                                  fpga_coupling_in_force(chan_num(r->id)));
+    case R_CH1_BW: case R_CH2_BW:
+        return menu_bw_note();
     case R_TRIG_EDGE:
         return "Software edge filter (FPGA fires on both)";
     case R_TRIG_LEVEL:
@@ -580,6 +603,27 @@ static void set_persistence(bool on)
     }
 }
 
+/* fpga_apply_bw_limit() as menu_bw_apply() wants it: only a bad channel is a
+ * refusal. NOT_SENT (USART2 dark) and QUEUED both record the request; neither
+ * is a filter (tier NONE, the row's value and note say so). */
+static bool bw_apply(uint8_t ch, bool on)
+{
+    return fpga_apply_bw_limit(ch, on) != FPGA_BW_REFUSED;
+}
+
+/* After a reset the scope_state holds the default coupling and 20M request;
+ * make the relays follow now (plain GPIO, no acquisition pause — unlike the
+ * vdiv/timebase/level push, which system_ctl.c defers to scope mode). A
+ * refused apply shows as "!" / "?" through the label rule. */
+static void push_frontend_defaults(void)
+{
+    const scope_state_t *ss = scope_state_get();
+    (void)fpga_apply_coupling(1u, ss->ch1.coupling);
+    (void)fpga_apply_coupling(2u, ss->ch2.coupling);
+    (void)bw_apply(1u, ss->ch1.bw_limit);
+    (void)bw_apply(2u, ss->ch2.bw_limit);
+}
+
 /* Returns the display command the change needs. */
 static uint8_t apply_value(uint8_t id, uint8_t v)
 {
@@ -591,6 +635,19 @@ static uint8_t apply_value(uint8_t id, uint8_t v)
         break;
     case R_CH1_EN: case R_CH2_EN:       chan_of(id)->enabled  = (v != 0u);            break;
     case R_CH1_PROBE: case R_CH2_PROBE: chan_of(id)->probe    = (probe_t)v;           break;
+    /* Coupling: the relay first, the request only if it took (the
+     * fpga_apply_vdiv split). A refusal leaves the state alone and the
+     * footer reads "CHn coupling NOT SET" until the next key. Every user
+     * coupling change goes through here (or the shell's `fpga scope
+     * coupling`, which applies too), which is what lets the boot restore
+     * (FPGA_COUPLING_BOOT_RESTORE, Makefile) drive the persisted value. */
+    case R_CH1_COUP: case R_CH2_COUP:
+        g_refusal = menu_coupling_apply(chan_of(id), chan_num(id), (coupling_t)v,
+                                        fpga_apply_coupling);
+        break;
+    case R_CH1_BW: case R_CH2_BW:
+        g_refusal = menu_bw_apply(chan_of(id), chan_num(id), v != 0u, bw_apply);
+        break;
     case R_TRIG_MODE:                   ss->trigger.mode      = (trigger_mode_t)v;    break;
     case R_TRIG_EDGE:                   ss->trigger.edge      = (trigger_edge_t)v;    break;
     case R_TRIG_LEVEL:
@@ -676,6 +733,8 @@ static uint8_t run_action(uint8_t id)
          * this (input) task for the log erase, as the leaf documents. The
          * footer says what happened until the next key: OK, or which error. */
         const settings_reset_result_t r = system_settings_reset();
+        if (r != SETTINGS_RESET_ERASE_FAILED)    /* failed: live settings kept */
+            push_frontend_defaults();
         g_refusal = menu_reset_footer(r);
         status_bar_invalidate();
         return DCMD_REDRAW_ALL;      /* the theme may have changed */

@@ -233,11 +233,15 @@ C_DEFS  = -DAT32F403AVGT7
 C_DEFS += $(FFT_DEFS)
 C_INCLUDES += $(FFT_INCLUDES)
 # UX piece 18: restore the PERSISTED channel coupling to the PD12/PD13 relays
-# at boot. 0 until the menu binding routes every user coupling change through
-# fpga_apply_coupling(); the binding flips this to 1 IN THE SAME COMMIT (fpga.h,
-# docs/ux-phase-1/frontend.md). For EXP-69's restore arm only:
-#   make guest-coldtrace-crumbs FPGA_COUPLING_BOOT_RESTORE=1
-FPGA_COUPLING_BOOT_RESTORE ?= 0
+# at boot. ON since the menu binding (binder A, 2026-10-02) routes every user
+# coupling change through fpga_apply_coupling(): Menu > Channel N > Coupling
+# (menu_tree.c, request stored only when the relay took it), Reset settings
+# (re-applies the defaults), and the shell's `fpga scope coupling`. The CH1/CH2
+# keys no longer cycle coupling (phase-1 key map). Flipped in the same commit,
+# per the merge-order rule in fpga.h and docs/ux-phase-1/frontend.md. The old
+# posture (relays boot DC, a persisted AC/GND is a label only) for an A/B:
+#   make guest-coldtrace-crumbs FPGA_COUPLING_BOOT_RESTORE=0
+FPGA_COUPLING_BOOT_RESTORE ?= 1
 C_DEFS += -DFPGA_COUPLING_BOOT_RESTORE=$(FPGA_COUPLING_BOOT_RESTORE)
 
 # Compiler flags
