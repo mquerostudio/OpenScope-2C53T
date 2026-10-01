@@ -10,6 +10,7 @@
 #include "scope_cal.h"
 #include "scope_timebase.h"
 #include "battery.h"
+#include "menu_tree.h"
 #include "at32f403a_407.h"
 #include <stdio.h>
 
@@ -31,7 +32,7 @@ void draw_status_bar(void)
     }
 
     /* Mode indicator (pad to fixed width to overwrite old text) */
-    const char *mode_names[] = { "SCOPE ", "METER ", "SIGGEN", "SETUP " };
+    const char *mode_names[] = { "SCOPE ", "METER ", "SIGGEN", "MENU  " };
     font_draw_string(120, 2, mode_names[current_mode],
                      th->success, th->status_bar_bg, &font_small);
 
@@ -74,6 +75,15 @@ void draw_status_bar(void)
             while (1);
         }
     }
+}
+
+void ui_draw_demo_tag(uint16_t x_right, uint16_t y)
+{
+    const theme_t *th = theme_get();
+    const uint16_t w = (uint16_t)(font_string_width("DEMO", &font_small) + 6);
+    const uint16_t x = (x_right > w) ? (uint16_t)(x_right - w) : 0u;
+    lcd_fill_rect(x, y, w, 13, th->warning);
+    font_draw_string(x + 3, y, "DEMO", th->text_primary, th->warning, &font_small);
 }
 
 /* Force full redraw on next status bar update (call on theme/mode change) */
@@ -177,10 +187,19 @@ void draw_info_bar(void)
         font_draw_string(200, LCD_HEIGHT - 14, "3.3Vpp",
                          th->success, ib, &font_small);
         break;
-    case MODE_SETTINGS:
-        font_draw_string(4, LCD_HEIGHT - 14, "MENU/SELECT to navigate",
-                         th->text_secondary, ib, &font_small);
+    case MODE_SETTINGS: {
+        /* "MENU/SELECT to navigate" was here: navigation was UP/DOWN/OK. */
+        const char *h;
+        switch (ui_menu_screen()) {
+        case UI_MENU_SCREEN_COMPONENT: h = "SEL:Type  OK/MENU:Back"; break;
+        case UI_MENU_SCREEN_RESISTOR:  h = "L/R:Band  UP/DN:Colour  SEL:Measure(DEMO)  MENU:Back"; break;
+        case UI_MENU_SCREEN_ABOUT:
+        case UI_MENU_SCREEN_BODE:      h = "OK/MENU:Back"; break;
+        default:                       h = "UP/DN:Select  L/R:Change  OK:Open  MENU:Back"; break;
+        }
+        font_draw_string(4, LCD_HEIGHT - 14, h, th->text_secondary, ib, &font_small);
         break;
+    }
     default:
         break;
     }

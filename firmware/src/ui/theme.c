@@ -115,3 +115,8 @@ theme_id_t theme_get_id(void)
 {
     return current_theme_id;
 }
+
+const char *theme_name(theme_id_t id)
+{
+    return (id < THEME_COUNT) ? themes[id].name : "?";
+}

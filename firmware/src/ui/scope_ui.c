@@ -481,6 +481,24 @@ _Static_assert(SCOPE_CURSOR_SAMPLES_PER_PIXEL == 1.0f,
  * quantities raw for the bench, from the same sources, so what EXP-19
  * validates is what the screen shows.
  */
+/* Badge cells, filled in order and PACKED: Menu > Measurements can hide any
+ * badge, and a hidden one leaves no hole — the next shown badge takes its
+ * cell. Cells 0-3 are row 1 (lower), 4-7 row 2; what is left of row 2 after
+ * the last badge holds the legend. */
+typedef struct {
+    uint8_t  cell;
+} badge_cursor_t;
+
+static bool badge_place(badge_cursor_t *bc, uint8_t hide, uint8_t bit,
+                        uint16_t *x, uint16_t *y)
+{
+    if (hide & bit) return false;
+    const uint8_t c = bc->cell++;
+    *x = (uint16_t)(2 + (c & 3u) * (BADGE_W + 2));
+    *y = (c < 4u) ? BADGE_ROW_Y : BADGE_ROW2_Y;
+    return true;
+}
+
 static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
 {
     char buf[16];
@@ -491,10 +509,14 @@ static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
     const bool have2 = ss->ch2.enabled &&
                        measure_live_channel(fpga_get_ch2_buf(), &m2);
     const uint16_t na = th->text_secondary;   /* dim: nothing to report */
+    const uint8_t hide = ss->badge_hide;
+    badge_cursor_t bc = { 0u };
+    uint16_t x = 2, y = BADGE_ROW_Y;
 
-    /* ── Row 1 — CH1 ─────────────────────────────────────────────── */
-    uint16_t x = 2;
-    uint16_t y1 = BADGE_ROW_Y;
+    /* The badge rows are fixed furniture: clear both so a badge hidden since
+     * the last paint does not linger. */
+    lcd_fill_rect(0, BADGE_ROW2_Y, LCD_WIDTH, (uint16_t)(BADGE_ROW_Y + BADGE_H - BADGE_ROW2_Y),
+                  th->background);
 
     /*
      * Freq — spectral, not edge-counted, and it declines rather than guess.
@@ -538,7 +560,10 @@ static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
                        "estimator window must match the capture buffer");
 
         bool fe = false;
-        if (have1) {
+        /* Per is 1/Freq, so the estimate runs while either badge is shown. */
+        const bool want_hz = (hide & (SCOPE_BADGE_FREQ | SCOPE_BADGE_PERIOD))
+                             != (SCOPE_BADGE_FREQ | SCOPE_BADGE_PERIOD);
+        if (have1 && want_hz) {
             for (int attempt = 0; attempt < 3; attempt++) {
                 uint32_t g0 = fpga_acq_frame_generation();
                 fe = scope_freq_estimate((const uint8_t *)fpga_get_ch1_buf(),
@@ -556,52 +581,56 @@ static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
             freq_hz = 0.0f;
         }
 
-        if (freq_hz > 0.0f) {
-            fmt_hz(buf, sizeof(buf), freq_hz);
-            draw_one_badge(x, y1, "Freq", buf, th->ch1, th);
-        } else {
-            draw_one_badge(x, y1, "Freq", MEAS_NA, na, th);
+        if (badge_place(&bc, hide, SCOPE_BADGE_FREQ, &x, &y)) {
+            if (freq_hz > 0.0f) {
+                fmt_hz(buf, sizeof(buf), freq_hz);
+                draw_one_badge(x, y, "Freq", buf, th->ch1, th);
+            } else {
+                draw_one_badge(x, y, "Freq", MEAS_NA, na, th);
+            }
         }
     }
-    x += BADGE_W + 2;
 
     /* Calibrated ranges show volts; all others fall back to ADC counts. */
     const float k1 = scope_cal_volts_per_count(1u, ss->ch1.vdiv_idx);
 
-    if (have1) {
+    if (!badge_place(&bc, hide, SCOPE_BADGE_VPP, &x, &y)) {
+        /* hidden */
+    } else if (have1) {
         /* pp_robust, not pp: raw max-min is noise-inflated by +4..+10% of
          * the commanded amplitude (EXP-19) — see scope_measure.h. */
         if (k1 > 0.0f) fmt_volts(buf, sizeof(buf), (float)m1.pp_robust * k1);
         else           fmt_counts(buf, sizeof(buf), m1.pp_robust);
-        draw_one_badge(x, y1, "Vpp", buf, th->ch1, th);
+        draw_one_badge(x, y, "Vpp", buf, th->ch1, th);
     } else {
-        draw_one_badge(x, y1, "Vpp", MEAS_NA, na, th);
+        draw_one_badge(x, y, "Vpp", MEAS_NA, na, th);
     }
-    x += BADGE_W + 2;
 
-    if (have1) {
+    if (!badge_place(&bc, hide, SCOPE_BADGE_VRMS, &x, &y)) {
+        /* hidden */
+    } else if (have1) {
         if (k1 > 0.0f) fmt_volts(buf, sizeof(buf), m1.ac_rms * k1);
         else           fmt_counts(buf, sizeof(buf), (unsigned)(m1.ac_rms + 0.5f));
-        draw_one_badge(x, y1, "Vrms", buf, th->ch1, th);
+        draw_one_badge(x, y, "Vrms", buf, th->ch1, th);
     } else {
-        draw_one_badge(x, y1, "Vrms", MEAS_NA, na, th);
+        draw_one_badge(x, y, "Vrms", MEAS_NA, na, th);
     }
-    x += BADGE_W + 2;
 
-    if (have1 && m1.level_valid) {
+    if (!badge_place(&bc, hide, SCOPE_BADGE_DUTY, &x, &y)) {
+        /* hidden */
+    } else if (have1 && m1.level_valid) {
         fmt_tenths(buf, sizeof(buf), m1.duty_pct, "%");
-        draw_one_badge(x, y1, "Duty", buf, th->ch1, th);
+        draw_one_badge(x, y, "Duty", buf, th->ch1, th);
     } else {
         /* Flat/near-flat record: the mid-level threshold would be sitting
          * inside the noise, so a duty figure would be measuring dither. */
-        draw_one_badge(x, y1, "Duty", MEAS_NA, na, th);
+        draw_one_badge(x, y, "Duty", MEAS_NA, na, th);
     }
 
-    /* ── Row 2 — period, CH2, and the legend ─────────────────────── */
-    x = 2;
-    uint16_t y2 = BADGE_ROW2_Y;
-
-    if (freq_hz > 0.0f) {
+    /* ── Period, CH2, and the legend ─────────────────────────────── */
+    if (!badge_place(&bc, hide, SCOPE_BADGE_PERIOD, &x, &y)) {
+        /* hidden */
+    } else if (freq_hz > 0.0f) {
         /*
          * SECONDS, derived as 1/Freq from the SPECTRAL estimate above — the
          * one estimator this project trusts (S3: held-out fixture, never
@@ -611,28 +640,33 @@ static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
          * badge, so the two can never disagree on the screen.
          */
         fmt_seconds(buf, sizeof(buf), 1.0f / freq_hz);
-        draw_one_badge(x, y2, "Per", buf, th->ch1, th);
+        draw_one_badge(x, y, "Per", buf, th->ch1, th);
     } else if (have1 && m1.period_valid) {
         /* No trustworthy Hz (unmeasured code, or the estimator declined and
          * the hold expired): fall back to the crossing count in honest
          * SAMPLES, never converted (EXP-13). */
         snprintf(buf, sizeof(buf), "%usmp",
                  (unsigned)(m1.period_samples + 0.5f));
-        draw_one_badge(x, y2, "Per", buf, th->ch1, th);
+        draw_one_badge(x, y, "Per", buf, th->ch1, th);
     } else {
-        draw_one_badge(x, y2, "Per", MEAS_NA, na, th);
+        draw_one_badge(x, y, "Per", MEAS_NA, na, th);
     }
-    x += BADGE_W + 2;
 
-    if (have2) {
+    if (!badge_place(&bc, hide, SCOPE_BADGE_CH2PP, &x, &y)) {
+        /* hidden */
+    } else if (have2) {
         const float k2 = scope_cal_volts_per_count(2u, ss->ch2.vdiv_idx);
         if (k2 > 0.0f) fmt_volts(buf, sizeof(buf), (float)m2.pp_robust * k2);
         else           fmt_counts(buf, sizeof(buf), m2.pp_robust);
-        draw_one_badge(x, y2, "CH2pp", buf, th->ch2, th);
+        draw_one_badge(x, y, "CH2pp", buf, th->ch2, th);
     } else {
-        draw_one_badge(x, y2, "CH2pp", MEAS_NA, na, th);
+        draw_one_badge(x, y, "CH2pp", MEAS_NA, na, th);
     }
-    x += BADGE_W + 2;
+
+    /* The legend takes the rest of row 2, after the last shown badge there
+     * (all of row 2 when four or fewer badges are shown). */
+    const uint16_t y2 = BADGE_ROW2_Y;
+    x = (bc.cell <= 4u) ? 2u : (uint16_t)(2 + (bc.cell - 4u) * (BADGE_W + 2));
 
     /*
      * The legend is what makes the "--" and the "cnt" suffix readable

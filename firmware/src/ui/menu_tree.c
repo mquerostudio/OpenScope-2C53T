@@ -1,0 +1,682 @@
+/*
+ * OpenScope 2C53T - The device menu: tree, values, actions. See menu_tree.h.
+ *
+ * RULE FOR EVERY ROW (UX proposal 2026-10-02, "regla de oro"): a row either
+ * moves something real or says why it cannot. Rows whose control does not
+ * reach hardware yet are present, greyed, and carry the reason
+ * (ui_menu_row_disabled); rows that work but do less than their label might
+ * suggest say so in a note (ui_menu_row_note); synthetic data is labelled
+ * DEMO. Nothing here prints a number it did not read from the device.
+ *
+ * RAM: the whole tree is `static const` (flash). Run-time state is the
+ * navigator (16 B) plus four bytes below.
+ */
+
+#include "menu_tree.h"
+
+#include "scope_state.h"
+#include "theme.h"
+#include "math_channel.h"
+#include "component_test.h"
+#include "persistence.h"
+#include "settings_store.h"
+#include "dfu_boot.h"
+#include "battery.h"
+#include "fpga.h"
+#include "meter_autoselect.h"
+#include "at32f403a_407.h"
+#include "FreeRTOS.h"
+#include "task.h"
+#ifdef FEATURE_FFT
+#include "fft.h"
+#endif
+
+#include <stdio.h>
+
+/* ═══════════════════════════════════════════════════════════════════
+ * State
+ * ═══════════════════════════════════════════════════════════════════ */
+
+static menu_nav_t g_nav;
+static uint8_t    g_screen;        /* ui_menu_screen_t                      */
+static uint8_t    g_return_mode;   /* device_mode_t the menu closes into    */
+static uint8_t    g_opened_from;   /* device_mode_t it was opened from      */
+static bool       g_level_ok = true;  /* last menu write of reg 0x08 landed */
+
+static uint32_t now_ms(void)
+{
+    return (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+ * Row ids
+ * ═══════════════════════════════════════════════════════════════════ */
+
+enum {
+    R_MODE = 1,
+    R_CH1, R_CH2, R_TRIG, R_MEAS, R_DISP, R_TOOLS, R_SYS,      /* submenus */
+
+    R_CH1_EN, R_CH1_PROBE, R_CH1_COUP, R_CH1_BW,
+    R_CH2_EN, R_CH2_PROBE, R_CH2_COUP, R_CH2_BW,
+
+    R_TRIG_MODE, R_TRIG_EDGE, R_TRIG_SRC, R_TRIG_LEVEL,
+
+    R_M_FREQ, R_M_VPP, R_M_VRMS, R_M_DUTY, R_M_PER, R_M_CH2PP,   /* in SCOPE_BADGE_* order */
+    R_CURSORS,
+
+    R_VIEW, R_SCALE, R_PERSIST, R_MATH, R_THEME,
+
+    R_T_COMP, R_T_RES, R_T_BODE,
+
+    R_SYS_STARTUP, R_SYS_FWUPD, R_SYS_RESET, R_SYS_ABOUT, R_SYS_BATT,
+};
+
+/* Trigger level as an ENUM: -100..+100 in the existing step of 5 (scope_state.c
+ * scope_adjust_trigger_level), i.e. 41 values. */
+#define TRIG_LEVEL_STEP   5
+#define TRIG_LEVEL_MIN    (-100)
+#define TRIG_LEVEL_VALUES 41u
+
+/* ═══════════════════════════════════════════════════════════════════
+ * The tree (flash)
+ * ═══════════════════════════════════════════════════════════════════ */
+
+#define SUB(lbl, id, page)        { lbl, MENU_ROW_SUBMENU, id, 0, page, NULL }
+#define ENUMR(lbl, id)            { lbl, MENU_ROW_ENUM,    id, 0, NULL, NULL }
+#define ENUMC(lbl, id)            { lbl, MENU_ROW_ENUM,    id, MENU_F_CLAMP, NULL, NULL }
+#define ACT(lbl, id)              { lbl, MENU_ROW_ACTION,  id, 0, NULL, NULL }
+#define CONF(lbl, id, what)       { lbl, MENU_ROW_CONFIRM, id, 0, NULL, what }
+#define INFO(lbl, id)             { lbl, MENU_ROW_INFO,    id, 0, NULL, NULL }
+
+static const menu_row_t ch1_rows[] = {
+    ENUMR("Enabled",      R_CH1_EN),
+    ENUMR("Probe",        R_CH1_PROBE),
+    ENUMR("Coupling",     R_CH1_COUP),
+    ENUMR("20 MHz limit", R_CH1_BW),
+};
+static const menu_row_t ch2_rows[] = {
+    ENUMR("Enabled",      R_CH2_EN),
+    ENUMR("Probe",        R_CH2_PROBE),
+    ENUMR("Coupling",     R_CH2_COUP),
+    ENUMR("20 MHz limit", R_CH2_BW),
+};
+static const menu_row_t trig_rows[] = {
+    ENUMR("Mode",   R_TRIG_MODE),
+    ENUMR("Edge",   R_TRIG_EDGE),
+    ENUMR("Source", R_TRIG_SRC),
+    ENUMC("Level",  R_TRIG_LEVEL),
+};
+static const menu_row_t meas_rows[] = {
+    ENUMR("Frequency", R_M_FREQ),
+    ENUMR("Vpp",       R_M_VPP),
+    ENUMR("Vrms",      R_M_VRMS),
+    ENUMR("Duty",      R_M_DUTY),
+    ENUMR("Period",    R_M_PER),
+    ENUMR("CH2 Vpp",   R_M_CH2PP),
+    ENUMR("Cursors",   R_CURSORS),
+};
+static const menu_row_t disp_rows[] = {
+    ENUMR("View",        R_VIEW),
+    ENUMR("Scale",       R_SCALE),
+    ENUMR("Persistence", R_PERSIST),
+    ENUMR("Math",        R_MATH),
+    ENUMR("Theme",       R_THEME),
+};
+static const menu_row_t tools_rows[] = {
+    ACT("Component tester", R_T_COMP),
+    ACT("Resistor calc",    R_T_RES),
+    ACT("Bode plot",        R_T_BODE),
+};
+
+#if defined(GUEST_BUILD)
+/* A guest image runs under the factory IAP, which ignores our bootloader's RAM
+ * magic: dfu_request_reboot() is a plain reboot there (input_handler.c, the
+ * MENU+POWER note). Say exactly that rather than promise an update mode. */
+#define FWUPD_CONSEQUENCE "Reboots only. Updater: hold MENU, press POWER"
+#else
+#define FWUPD_CONSEQUENCE "Reboots into the update bootloader"
+#endif
+
+static const menu_row_t sys_rows[] = {
+    CONF("Startup on boot",  R_SYS_STARTUP, "Switches it. Writes MCU flash"),
+    CONF("Firmware update",  R_SYS_FWUPD,   FWUPD_CONSEQUENCE),
+    CONF("Reset settings",   R_SYS_RESET,   "Erases saved settings, back to defaults"),
+    ACT("About",             R_SYS_ABOUT),
+    INFO("Battery",          R_SYS_BATT),
+};
+
+#define PAGE(title, rows) { title, rows, (uint8_t)(sizeof(rows) / sizeof((rows)[0])) }
+static const menu_page_t ch1_page   = PAGE("Channel 1",    ch1_rows);
+static const menu_page_t ch2_page   = PAGE("Channel 2",    ch2_rows);
+static const menu_page_t trig_page  = PAGE("Trigger",      trig_rows);
+static const menu_page_t meas_page  = PAGE("Measurements", meas_rows);
+static const menu_page_t disp_page  = PAGE("Display",      disp_rows);
+static const menu_page_t tools_page = PAGE("Tools",        tools_rows);
+static const menu_page_t sys_page   = PAGE("System",       sys_rows);
+
+/* Row order here is the order of ui_menu_entry_t's submenus (see open_row). */
+static const menu_row_t root_rows[] = {
+    ENUMR("Mode",       R_MODE),
+    SUB("Channel 1",    R_CH1,   &ch1_page),
+    SUB("Channel 2",    R_CH2,   &ch2_page),
+    SUB("Trigger",      R_TRIG,  &trig_page),
+    SUB("Measurements", R_MEAS,  &meas_page),
+    SUB("Display",      R_DISP,  &disp_page),
+    SUB("Tools",        R_TOOLS, &tools_page),
+    SUB("System",       R_SYS,   &sys_page),
+};
+static const menu_page_t root_page = PAGE("Menu", root_rows);
+
+/* ═══════════════════════════════════════════════════════════════════
+ * Values
+ * ═══════════════════════════════════════════════════════════════════ */
+
+static const char *const mode_labels[]    = { "Scope", "Meter", "Signal gen" };
+static const char *const off_on[]         = { "Off", "On" };
+static const char *const cursor_labels[]  = { "Off", "Time", "Volts", "Both" };
+static const char *const scale_labels[]   = { "Autofit", "True" };
+#ifdef FEATURE_FFT
+static const char *const view_labels[]    = { "Time", "FFT", "Split", "Waterfall", "XY" };
+#endif
+
+static channel_state_t *chan_of(uint8_t id)
+{
+    scope_state_t *ss = scope_state_get();
+    return (id >= R_CH2_EN && id <= R_CH2_BW) ? &ss->ch2 : &ss->ch1;
+}
+
+static uint8_t badge_bit(uint8_t id)
+{
+    return (uint8_t)(1u << (id - R_M_FREQ));
+}
+
+static uint8_t ops_count(uint8_t id)
+{
+    switch (id) {
+    case R_MODE:                             return 3u;
+    case R_CH1_EN: case R_CH2_EN:            return 2u;
+    case R_CH1_PROBE: case R_CH2_PROBE:      return PROBE_COUNT;
+    case R_CH1_COUP: case R_CH2_COUP:        return COUPLING_COUNT;
+    case R_CH1_BW: case R_CH2_BW:            return 2u;
+    case R_TRIG_MODE:                        return TRIG_COUNT;
+    case R_TRIG_EDGE:                        return TRIG_EDGE_COUNT;
+    case R_TRIG_SRC:                         return TRIG_SRC_COUNT;
+    case R_TRIG_LEVEL:                       return TRIG_LEVEL_VALUES;
+    case R_M_FREQ: case R_M_VPP: case R_M_VRMS:
+    case R_M_DUTY: case R_M_PER: case R_M_CH2PP:
+                                             return 2u;
+    case R_CURSORS:                          return CURSOR_MODE_COUNT;
+#ifdef FEATURE_FFT
+    case R_VIEW:                             return SCOPE_VIEW_COUNT;
+#endif
+    case R_SCALE:                            return 2u;
+    case R_PERSIST:                          return 2u;
+    case R_MATH:                             return (uint8_t)(MATH_COUNT + 1);
+    case R_THEME:                            return THEME_COUNT;
+    default:                                 return 0u;
+    }
+}
+
+static uint8_t ops_get(uint8_t id)
+{
+    const scope_state_t *ss = scope_state_get();
+    switch (id) {
+    case R_MODE:                         return g_return_mode;
+    case R_CH1_EN: case R_CH2_EN:        return chan_of(id)->enabled ? 1u : 0u;
+    case R_CH1_PROBE: case R_CH2_PROBE:  return (uint8_t)chan_of(id)->probe;
+    case R_CH1_COUP: case R_CH2_COUP:    return (uint8_t)chan_of(id)->coupling;
+    case R_CH1_BW: case R_CH2_BW:        return chan_of(id)->bw_limit ? 1u : 0u;
+    case R_TRIG_MODE:                    return (uint8_t)ss->trigger.mode;
+    case R_TRIG_EDGE:                    return (uint8_t)ss->trigger.edge;
+    case R_TRIG_SRC:                     return (uint8_t)ss->trigger.source;
+    case R_TRIG_LEVEL: {
+        int v = (ss->trigger.level - TRIG_LEVEL_MIN + TRIG_LEVEL_STEP / 2) / TRIG_LEVEL_STEP;
+        if (v < 0) v = 0;
+        if (v >= (int)TRIG_LEVEL_VALUES) v = (int)TRIG_LEVEL_VALUES - 1;
+        return (uint8_t)v;
+    }
+    case R_M_FREQ: case R_M_VPP: case R_M_VRMS:
+    case R_M_DUTY: case R_M_PER: case R_M_CH2PP:
+        return (ss->badge_hide & badge_bit(id)) ? 0u : 1u;
+    case R_CURSORS:                      return (uint8_t)ss->cursor.mode;
+#ifdef FEATURE_FFT
+    case R_VIEW:                         return (uint8_t)scope_view;
+#endif
+    case R_SCALE:                        return ss->true_scale ? 1u : 0u;
+    case R_PERSIST:                      return persist_enabled ? 1u : 0u;
+    case R_MATH:                         return math_enabled ? (uint8_t)(math_op + 1u) : 0u;
+    case R_THEME:                        return (uint8_t)theme_get_id();
+    default:                             return 0u;
+    }
+}
+
+/* Label of value `v` of an ENUM row. */
+static const char *option_label(uint8_t id, uint8_t v, char *buf, size_t n)
+{
+    switch (id) {
+    case R_MODE:                         return (v < 3u) ? mode_labels[v] : "?";
+    case R_CH1_EN: case R_CH2_EN:
+    case R_CH1_BW: case R_CH2_BW:
+    case R_PERSIST:                      return off_on[v ? 1 : 0];
+    case R_SCALE:                        return (v < 2u) ? scale_labels[v] : "?";
+    case R_CH1_PROBE: case R_CH2_PROBE:  return (v < PROBE_COUNT) ? probe_labels[v] : "?";
+    case R_CH1_COUP: case R_CH2_COUP:    return (v < COUPLING_COUNT) ? coupling_labels[v] : "?";
+    case R_TRIG_MODE:                    return (v < TRIG_COUNT) ? trigger_mode_labels[v] : "?";
+    case R_TRIG_EDGE:                    return (v < TRIG_EDGE_COUNT) ? trigger_edge_labels[v] : "?";
+    case R_TRIG_SRC:                     return (v < TRIG_SRC_COUNT) ? trigger_source_labels[v] : "?";
+    case R_TRIG_LEVEL: {
+        /* Report the wire, not the intent: the code fpga.c records as written
+         * to reg 0x08 (the same number the old level popup showed). */
+        const int level = TRIG_LEVEL_MIN + (int)v * TRIG_LEVEL_STEP;
+        if (g_level_ok)
+            snprintf(buf, n, "%+d  code %u", level, (unsigned)fpga_acq_trig_code_get());
+        else
+            snprintf(buf, n, "%+d  NOT SET", level);
+        return buf;
+    }
+    case R_M_FREQ: case R_M_VPP: case R_M_VRMS:
+    case R_M_DUTY: case R_M_PER: case R_M_CH2PP:
+        return v ? "Shown" : "Hidden";
+    case R_CURSORS:                      return (v < CURSOR_MODE_COUNT) ? cursor_labels[v] : "?";
+#ifdef FEATURE_FFT
+    case R_VIEW:                         return (v < SCOPE_VIEW_COUNT) ? view_labels[v] : "?";
+#endif
+    case R_MATH:                         return v ? math_channel_name((math_op_t)(v - 1u)) : "Off";
+    case R_THEME:                        return theme_name((theme_id_t)v);
+    default:                             return NULL;
+    }
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+ * Availability — why a row or a value cannot be used
+ * ═══════════════════════════════════════════════════════════════════ */
+
+#if defined(FPGA_WARM_HANDOFF_TEST) && FPGA_WARM_HANDOFF_TEST
+#define BUILD_WARM_HANDOFF 1
+#else
+#define BUILD_WARM_HANDOFF 0
+#endif
+
+static const char *ops_disabled(uint8_t id)
+{
+    switch (id) {
+    /* Coupling and the 20 MHz limit are stored and drawn but reach no relay
+     * yet (UI map section 5: "decorative"); AC/DC is believed to be PD12/PD13
+     * (fpga.c, frontend notes) and is unverified. Piece 18 wires them. */
+    case R_CH1_COUP: case R_CH2_COUP:
+    case R_CH1_BW:   case R_CH2_BW:
+        return "Pending hardware: not wired yet";
+    /* trigger-modes.md D2/D4: the renderer's software trigger reads the
+     * source, but no path sets it in the FPGA. Not offered as a trigger
+     * control until one exists. */
+    case R_TRIG_SRC:
+        return "No hardware path yet (spec D2)";
+#ifndef FEATURE_FFT
+    case R_VIEW:
+        return "FFT views not in this build";
+#endif
+    case R_SYS_STARTUP:
+#if BUILD_WARM_HANDOFF
+        /* main.c forces scope at boot in this build, so writing the record
+         * would be a flash write with no effect. */
+        return "This build always boots Scope";
+#else
+        return NULL;
+#endif
+    case R_SYS_RESET:
+        return settings_factory_reset_available() ? NULL : "Pending: not implemented yet";
+    default:
+        return NULL;
+    }
+}
+
+static const char *ops_option_disabled(uint8_t id, uint8_t v)
+{
+#if BUILD_WARM_HANDOFF
+    /* signal_gen.c / fpga.c: siggen_enable() and fpga_enter_siggen_mode() are
+     * inert here — DAC1 is the CH1 trigger reference this build depends on. */
+    if (id == R_MODE && v == MODE_SIGNAL_GEN)
+        return "Signal gen: not in this build";
+#else
+    (void)id; (void)v;
+#endif
+    return NULL;
+}
+
+static const menu_ops_t g_ops = {
+    ops_disabled, ops_count, ops_get, ops_option_disabled,
+};
+
+/* ═══════════════════════════════════════════════════════════════════
+ * Read side
+ * ═══════════════════════════════════════════════════════════════════ */
+
+uint8_t           ui_menu_screen(void)      { return g_screen; }
+const menu_nav_t *ui_menu_nav(void)         { return &g_nav; }
+device_mode_t     ui_menu_return_mode(void) { return (device_mode_t)g_return_mode; }
+
+const char *ui_menu_row_disabled(const menu_row_t *r)
+{
+    return (r != NULL) ? ops_disabled(r->id) : NULL;
+}
+
+const char *ui_menu_row_value(const menu_row_t *r, char *buf, size_t n)
+{
+    if (r == NULL) return NULL;
+    switch (r->kind) {
+    case MENU_ROW_ENUM:
+        return option_label(r->id, ops_get(r->id), buf, n);
+    case MENU_ROW_ACTION:
+        /* Synthetic data says so before you open it. */
+        if (r->id == R_T_COMP || r->id == R_T_BODE) return "DEMO";
+        return NULL;
+    case MENU_ROW_CONFIRM:
+        if (r->id == R_SYS_STARTUP) return startup_mode_name(startup_mode);
+        return NULL;
+    case MENU_ROW_INFO:
+        if (r->id == R_SYS_BATT) {
+            const uint16_t mv = battery_read_mv();
+            if (mv == 0u) return "no reading yet";
+            if (battery_is_charging())
+                snprintf(buf, n, "CHG  %u.%02uV", mv / 1000u, (mv % 1000u) / 10u);
+            else
+                snprintf(buf, n, "%u%%  %u.%02uV", (unsigned)battery_percent(),
+                         mv / 1000u, (mv % 1000u) / 10u);
+            return buf;
+        }
+        return NULL;
+    default:
+        return NULL;
+    }
+}
+
+const char *ui_menu_row_note(const menu_row_t *r)
+{
+    if (r == NULL) return NULL;
+    switch (r->id) {
+    case R_MODE:
+#if BUILD_WARM_HANDOFF
+        return "Applies when the menu closes. No signal gen here";
+#else
+        return "Applies when the menu closes";
+#endif
+    case R_CH1_EN: case R_CH2_EN:
+        return "Hides the trace and its readings";
+    case R_CH1_PROBE: case R_CH2_PROBE:
+        /* Stored, persisted, not yet applied to any number (UI map 5,
+         * audit P1.1). The scaling is piece 5. */
+        return "x10 does not scale readings yet";
+    case R_TRIG_EDGE:
+        return "Software edge filter (FPGA fires on both)";
+    case R_TRIG_LEVEL:
+        return "Writes FPGA reg 0x08";
+    case R_CURSORS:
+        return "MOVE also cycles them";
+    case R_SCALE:
+        return "True: 1 div = the V/div shown. Needs centring";
+    case R_PERSIST: case R_MATH:
+        return "DEMO: synthetic overlay, not your signal";
+    case R_T_RES:
+        return "Real calculator. 'Measured' is DEMO";
+    case R_SYS_ABOUT:
+        return "Build, MCU, memory";
+    default:
+        return NULL;
+    }
+}
+
+const char *ui_menu_row_consequence(const menu_row_t *r)
+{
+    return (r != NULL && r->kind == MENU_ROW_CONFIRM) ? r->consequence : NULL;
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+ * Applying effects
+ * ═══════════════════════════════════════════════════════════════════ */
+
+#ifdef FEATURE_FFT
+/* View change with the shared-pool lifecycle the PRM cycle used: entering a
+ * spectrum view claims the FFT pool, returning to the time view releases it. */
+void ui_scope_set_view(uint8_t view)
+{
+    if (view >= SCOPE_VIEW_COUNT || view == (uint8_t)scope_view) return;
+    const scope_view_t prev = scope_view;
+    scope_view = (scope_view_t)view;
+
+    if (prev == SCOPE_VIEW_TIME && scope_view != SCOPE_VIEW_TIME) {
+        fft_config_t fft_cfg;
+        fft_cfg.window         = FFT_WINDOW_HANNING;
+        fft_cfg.sample_rate_hz = 44100.0f;
+        fft_cfg.ref_level_db   = 0.0f;
+        fft_cfg.db_range       = 80.0f;
+        fft_cfg.peak_count     = 4;
+        fft_cfg.avg_count      = 0;
+        fft_cfg.max_hold       = false;
+        fft_cfg.zoom_start_bin = 1;
+        fft_cfg.zoom_end_bin   = FFT_BINS - 1;
+        fft_init(&fft_cfg);
+    } else if (prev != SCOPE_VIEW_TIME && scope_view == SCOPE_VIEW_TIME) {
+        fft_deinit();
+    }
+}
+#endif
+
+static void set_persistence(bool on)
+{
+    if (on == persist_enabled) return;
+    persist_enabled = on;
+    if (on) {
+        /* Persistence needs the shared pool — evicts FFT if active. */
+#ifdef FEATURE_FFT
+        if (fft_is_initialized())
+            fft_deinit();
+#endif
+        persist_init();
+        persist_set_mode(PERSIST_MEDIUM);
+    } else {
+        persist_deinit();
+    }
+}
+
+/* Returns the display command the change needs. */
+static uint8_t apply_value(uint8_t id, uint8_t v)
+{
+    scope_state_t *ss = scope_state_get();
+
+    switch (id) {
+    case R_MODE:
+        g_return_mode = v;           /* switched when the menu closes */
+        break;
+    case R_CH1_EN: case R_CH2_EN:       chan_of(id)->enabled  = (v != 0u);            break;
+    case R_CH1_PROBE: case R_CH2_PROBE: chan_of(id)->probe    = (probe_t)v;           break;
+    case R_TRIG_MODE:                   ss->trigger.mode      = (trigger_mode_t)v;    break;
+    case R_TRIG_EDGE:                   ss->trigger.edge      = (trigger_edge_t)v;    break;
+    case R_TRIG_LEVEL:
+        ss->trigger.level = (int16_t)(TRIG_LEVEL_MIN + (int)v * TRIG_LEVEL_STEP);
+        /* Through the ONE writer of reg 0x08 (input_handler.c's rule), so the
+         * register, the persisted level and the marker cannot diverge. */
+        g_level_ok = fpga_apply_trigger_level(ss->trigger.level);
+        break;
+    case R_M_FREQ: case R_M_VPP: case R_M_VRMS:
+    case R_M_DUTY: case R_M_PER: case R_M_CH2PP:
+        if (v) ss->badge_hide &= (uint8_t)~badge_bit(id);
+        else   ss->badge_hide |= badge_bit(id);
+        break;
+    case R_CURSORS:
+        scope_cursor_set_mode((cursor_mode_t)v);
+        break;
+#ifdef FEATURE_FFT
+    case R_VIEW:
+        ui_scope_set_view(v);
+        break;
+#endif
+    case R_SCALE:   ss->true_scale = (v != 0u);  break;
+    case R_PERSIST: set_persistence(v != 0u);    break;
+    case R_MATH:
+        if (v == 0u) { math_enabled = false; math_op = 0u; }
+        else         { math_enabled = true;  math_op = (uint8_t)(v - 1u); }
+        break;
+    case R_THEME:
+        theme_set((theme_id_t)v);
+        status_bar_invalidate();
+        return DCMD_REDRAW_ALL;      /* every colour on screen changed */
+    default:
+        break;
+    }
+    return DCMD_DRAW_SETTINGS;
+}
+
+static uint8_t open_screen(uint8_t screen)
+{
+    g_screen = screen;
+    if (screen == UI_MENU_SCREEN_COMPONENT) comp_test_init();
+    if (screen == UI_MENU_SCREEN_RESISTOR)  resistor_calc_init();
+    return DCMD_REDRAW_ALL;          /* full screen + its own hint line */
+}
+
+static uint8_t run_action(uint8_t id)
+{
+    switch (id) {
+    case R_T_COMP:    return open_screen(UI_MENU_SCREEN_COMPONENT);
+    case R_T_RES:     return open_screen(UI_MENU_SCREEN_RESISTOR);
+    case R_T_BODE:    return open_screen(UI_MENU_SCREEN_BODE);
+    case R_SYS_ABOUT: return open_screen(UI_MENU_SCREEN_ABOUT);
+
+    case R_SYS_STARTUP:
+        startup_mode_adjust(1);      /* erases + programs MCU flash 0x080FF800 */
+        return DCMD_DRAW_SETTINGS;
+
+    case R_SYS_FWUPD:
+        /* Reboot boundary: anything still inside the settle window would be
+         * lost, so flush first (as the old Settings item did). */
+        (void)settings_store_flush(now_ms());
+        dfu_request_reboot();
+        return DCMD_REDRAW_ALL;      /* not reached */
+
+    case R_SYS_RESET:
+        (void)settings_factory_reset();
+        status_bar_invalidate();
+        return DCMD_REDRAW_ALL;
+
+    default:
+        return UI_MENU_NO_REDRAW;
+    }
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+ * Open / close
+ * ═══════════════════════════════════════════════════════════════════ */
+
+/* The FPGA side of entering a mode — the hooks the old MENU cycle called. */
+static void enter_mode_hooks(device_mode_t m)
+{
+    if (m == MODE_MULTIMETER)       fpga_set_meter_mode(meter_submode);
+    else if (m == MODE_SIGNAL_GEN)  fpga_enter_siggen_mode();
+    else if (m == MODE_OSCILLOSCOPE) fpga_enter_scope_mode();
+}
+
+void ui_menu_open(ui_menu_entry_t where)
+{
+    if (current_mode == MODE_SETTINGS) return;
+
+    g_opened_from = (uint8_t)current_mode;
+    g_return_mode = (uint8_t)current_mode;
+    g_screen      = UI_MENU_SCREEN_LIST;
+
+    /* Submenu rows 1..5 of the root, in ui_menu_entry_t order. */
+    if (where == UI_MENU_AT_TOP)
+        menu_open(&g_nav, &root_page);
+    else
+        menu_open_at(&g_nav, &root_page, (uint8_t)where);
+
+    meter_autoselect_cancel();
+    current_mode = MODE_SETTINGS;
+    GPIOC->clr = (1U << 11);   /* PC11 LOW — meter MUX off, as Settings always did */
+}
+
+static void ui_menu_close(void)
+{
+    menu_close(&g_nav);
+    g_screen = UI_MENU_SCREEN_LIST;
+
+    const device_mode_t to = (device_mode_t)g_return_mode;
+    current_mode = to;
+    /* Re-run the FPGA entry hooks when the mode really changes, as the old
+     * MENU cycle did on every step. Closing a menu back into the SCOPE skips
+     * them: a scope re-init (outside the warm-handoff build) clears
+     * data_ready and blanks the badges, and every scope setting the menu
+     * touches is applied live by its own path above. Back into the METER they
+     * run anyway — the menu dropped PC11 (meter MUX) while it was up, and the
+     * submode command is what every entry into the meter has always sent.
+     * PC11 itself follows current_mode in the display task. */
+    if (to != (device_mode_t)g_opened_from || to == MODE_MULTIMETER)
+        enter_mode_hooks(to);
+    /* Leaving the menu is a deliberate boundary: commit now. */
+    (void)settings_store_flush(now_ms());
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+ * Keys
+ * ═══════════════════════════════════════════════════════════════════ */
+
+static uint8_t tool_key(button_id_t b)
+{
+    switch (g_screen) {
+    case UI_MENU_SCREEN_COMPONENT:
+        if (b == BTN_SELECT) { comp_test_cycle_type(); return DCMD_DRAW_SETTINGS; }
+        break;
+    case UI_MENU_SCREEN_RESISTOR:
+        switch (b) {
+        case BTN_UP:     resistor_calc_change_color(1);   return DCMD_DRAW_SETTINGS;
+        case BTN_DOWN:   resistor_calc_change_color(-1);  return DCMD_DRAW_SETTINGS;
+        case BTN_LEFT:   resistor_calc_move_band(-1);     return DCMD_DRAW_SETTINGS;
+        case BTN_RIGHT:  resistor_calc_move_band(1);      return DCMD_DRAW_SETTINGS;
+        case BTN_SELECT: resistor_calc_simulate_measure(); return DCMD_DRAW_SETTINGS;
+        default: break;
+        }
+        break;
+    default:
+        break;
+    }
+    /* OK and MENU leave every tool screen back to the list. */
+    if (b == BTN_OK || b == BTN_MENU) {
+        g_screen = UI_MENU_SCREEN_LIST;
+        return DCMD_REDRAW_ALL;
+    }
+    return UI_MENU_NO_REDRAW;
+}
+
+uint8_t ui_menu_handle_key(button_id_t b)
+{
+    if (g_screen != UI_MENU_SCREEN_LIST)
+        return tool_key(b);
+
+    menu_key_t k;
+    switch (b) {
+    case BTN_UP:    k = MENU_KEY_UP;    break;
+    case BTN_DOWN:  k = MENU_KEY_DOWN;  break;
+    case BTN_LEFT:  k = MENU_KEY_LEFT;  break;
+    case BTN_RIGHT: k = MENU_KEY_RIGHT; break;
+    case BTN_OK:    k = MENU_KEY_OK;    break;
+    case BTN_MENU:  k = MENU_KEY_MENU;  break;
+    default:        return UI_MENU_NO_REDRAW;   /* other keys mean nothing here */
+    }
+
+    if (!menu_is_open(&g_nav))           /* opened by the shell, say */
+        menu_open(&g_nav, &root_page);
+
+    const menu_fx_t fx = menu_input(&g_nav, &g_ops, k);
+    switch (fx.kind) {
+    case MENU_FX_NONE:     return UI_MENU_NO_REDRAW;
+    case MENU_FX_VALUE:    return apply_value(fx.id, fx.value);
+    case MENU_FX_ACTION:   return run_action(fx.id);
+    case MENU_FX_CLOSE:    ui_menu_close(); return DCMD_REDRAW_ALL;
+    case MENU_FX_REFUSED:  /* the footer already shows the reason */
+    case MENU_FX_MOVED:
+    case MENU_FX_ENTER:
+    case MENU_FX_BACK:
+    case MENU_FX_ARMED:
+    case MENU_FX_CANCELLED:
+    default:               return DCMD_DRAW_SETTINGS;
+    }
+}

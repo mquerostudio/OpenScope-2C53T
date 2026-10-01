@@ -20,7 +20,8 @@ typedef enum {
     MODE_OSCILLOSCOPE = 0,
     MODE_MULTIMETER,
     MODE_SIGNAL_GEN,
-    MODE_SETTINGS,
+    MODE_SETTINGS,      /* the single menu is open over one of the above
+                         * (menu_tree.h); the remote STATUS byte reads 3 */
     MODE_COUNT
 } device_mode_t;
 
@@ -87,9 +88,6 @@ typedef enum {
 extern volatile device_mode_t current_mode;
 extern volatile startup_mode_t startup_mode;
 extern volatile uint32_t      uptime_seconds;
-extern volatile int8_t        settings_selected;  /* Selected menu item index */
-extern volatile int8_t        settings_depth;      /* 0=top, 1=sub-menu, 2=about, 3=osc-math, 4=component */
-extern volatile int8_t        settings_sub_selected; /* Sub-menu selection */
 extern volatile uint8_t       active_channel;      /* 0=CH1, 1=CH2 (for scope adjustments) */
 extern volatile uint8_t       meter_submode;       /* 0-10: current meter sub-mode */
 extern volatile uint8_t       meter_layout;        /* 0=full, 1=chart, 2=stats, 3=fuse */
@@ -123,9 +121,6 @@ extern volatile bool          math_enabled;
 extern volatile uint8_t       math_op;        /* math_op_t cast */
 extern volatile bool          persist_enabled;
 
-#define SETTINGS_ITEM_COUNT     12
-#define SETTINGS_OSC_ITEM_COUNT 8
-#define SETTINGS_ABOUT_LINES    5
 #define METER_SUBMODE_COUNT     11
 #define METER_LAYOUT_COUNT      4
 #define METER_LAYOUT_FULL       0
@@ -167,6 +162,9 @@ extern fft_result_t     fft_result;
  * ═══════════════════════════════════════════════════════════════════ */
 
 /* status_bar.c */
+/* A small filled "DEMO" tag whose right edge is at x_right: the label for any
+ * screen whose numbers are synthetic (UX proposal section 7). */
+void ui_draw_demo_tag(uint16_t x_right, uint16_t y);
 void draw_status_bar(void);
 void status_bar_invalidate(void);
 void draw_info_bar(void);

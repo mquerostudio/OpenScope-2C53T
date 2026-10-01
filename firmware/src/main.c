@@ -59,9 +59,6 @@ volatile device_mode_t current_mode = MODE_MULTIMETER;
 #endif
 volatile startup_mode_t startup_mode = STARTUP_METER;
 volatile uint32_t      uptime_seconds = 0;
-volatile int8_t        settings_selected = 0;
-volatile int8_t        settings_depth = 0;
-volatile int8_t        settings_sub_selected = 0;
 volatile uint8_t       active_channel = 0;  /* 0=CH1, 1=CH2 */
 volatile uint8_t       meter_submode = 0;   /* 0-10: current meter sub-mode */
 volatile uint8_t       meter_layout = 0;   /* 0=full, 1=chart, 2=stats, 3=fuse */

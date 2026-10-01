@@ -33,6 +33,7 @@
 #include "at32f403a_407.h"
 #include "button_scan.h"
 #include "settings_store.h"
+#include "menu_tree.h"
 #include "task.h"
 #include <stdio.h>
 
@@ -53,151 +54,6 @@ static uint32_t settings_now_ms(void)
 #include "fft.h"
 #include "fft_test_signals.h"
 #endif
-
-/* ═══════════════════════════════════════════════════════════════════
- * Oscilloscope settings Left/Right handler
- * ═══════════════════════════════════════════════════════════════════ */
-
-static void osc_settings_adjust(int dir)
-{
-    scope_state_t *ss = scope_state_get();
-    switch (settings_sub_selected) {
-    case 0: /* CH1 Coupling */
-        ss->ch1.coupling = (coupling_t)((ss->ch1.coupling + COUPLING_COUNT + dir) % COUPLING_COUNT);
-        break;
-    case 1: /* CH1 Probe */
-        ss->ch1.probe = (probe_t)((ss->ch1.probe + PROBE_COUNT + dir) % PROBE_COUNT);
-        break;
-    case 2: /* CH1 20M Limit */
-        ss->ch1.bw_limit = !ss->ch1.bw_limit;
-        break;
-    case 3: /* CH2 Coupling */
-        ss->ch2.coupling = (coupling_t)((ss->ch2.coupling + COUPLING_COUNT + dir) % COUPLING_COUNT);
-        break;
-    case 4: /* CH2 Probe */
-        ss->ch2.probe = (probe_t)((ss->ch2.probe + PROBE_COUNT + dir) % PROBE_COUNT);
-        break;
-    case 5: /* CH2 20M Limit */
-        ss->ch2.bw_limit = !ss->ch2.bw_limit;
-        break;
-    case 6: /* Trigger Mode */
-        ss->trigger.mode = (trigger_mode_t)((ss->trigger.mode + TRIG_COUNT + dir) % TRIG_COUNT);
-        break;
-    case 7: /* Trigger Edge */
-        ss->trigger.edge = (trigger_edge_t)((ss->trigger.edge + TRIG_EDGE_COUNT + dir) % TRIG_EDGE_COUNT);
-        break;
-    }
-}
-
-/* ═══════════════════════════════════════════════════════════════════
- * Settings OK handler
- * ═══════════════════════════════════════════════════════════════════ */
-
-void input_handle_settings_ok(void)
-{
-    scope_state_t *ss = scope_state_get();
-
-    if (settings_depth == 0) {
-        switch (settings_selected) {
-        case 0: /* Oscilloscope Settings -- enter sub-menu */
-            settings_depth = 1;
-            settings_sub_selected = 0;
-            break;
-        case 3: /* Display Mode -- cycle theme */
-            theme_cycle();
-            break;
-        case 4: /* Math Channel -- enter math sub-menu */
-            settings_depth = 3;
-            settings_sub_selected = 0;
-            break;
-        case 5: /* Component Tester -- enter component test screen */
-            settings_depth = 4;
-            comp_test_init();
-            break;
-        case 6: /* Bode Plot -- enter bode screen */
-            settings_depth = 6;
-            break;
-        case 7: /* Startup on Boot -- cycle target mode */
-            startup_mode_adjust(1);
-            break;
-        case 8: /* About -- display info screen */
-            settings_depth = 2;
-            break;
-        case 9: /* FPGA SPI Scanner -- brute-force activation sweep */
-            {
-                extern void fpga_scanner_run(void);
-                fpga_scanner_run();
-            }
-            break;
-        case 10: /* Firmware Update -- reboot into DFU bootloader */
-            {
-                extern void dfu_request_reboot(void);
-                /* Deliberate boundary: we are about to reboot, so anything
-                 * still inside the settle window would be lost. */
-                (void)settings_store_flush(settings_now_ms());
-                dfu_request_reboot();
-            }
-            break;
-        default:
-            break;
-        }
-    } else if (settings_depth == 1) {
-        /* Oscilloscope settings sub-menu */
-        switch (settings_sub_selected) {
-        case 0: scope_cycle_coupling(&ss->ch1); break;
-        case 1: scope_cycle_probe(&ss->ch1); break;
-        case 2: scope_toggle_bw_limit(&ss->ch1); break;
-        case 3: scope_cycle_coupling(&ss->ch2); break;
-        case 4: scope_cycle_probe(&ss->ch2); break;
-        case 5: scope_toggle_bw_limit(&ss->ch2); break;
-        case 6: scope_cycle_trigger_mode(ss); break;
-        case 7: scope_cycle_trigger_edge(ss); break;
-        default: break;
-        }
-    } else if (settings_depth == 2) {
-        /* About screen -- OK goes back */
-        settings_depth = 0;
-    } else if (settings_depth == 3) {
-        /* Math channel sub-menu */
-        if (settings_sub_selected == 0) {
-            /* Math Channel: cycle Off -> A+B -> A-B -> A*B -> ... -> Off */
-            if (!math_enabled) {
-                math_enabled = true;
-                math_op = 0;
-            } else if (math_op < MATH_COUNT - 1) {
-                math_op++;
-            } else {
-                math_enabled = false;
-                math_op = 0;
-            }
-        } else if (settings_sub_selected == 1) {
-            /* Persistence: toggle on/off with pool lifecycle */
-            persist_enabled = !persist_enabled;
-            if (persist_enabled) {
-                /* Persistence needs the pool — evicts FFT if active */
-                if (fft_is_initialized())
-                    fft_deinit();
-                persist_init();
-                persist_set_mode(PERSIST_MEDIUM);
-            } else {
-                persist_deinit();
-            }
-        } else if (settings_sub_selected == 2) {
-            /* Back */
-            settings_depth = 0;
-        }
-    } else if (settings_depth == 4) {
-        /* Component tester: OK = enter resistor calculator */
-        settings_depth = 5;
-        resistor_calc_init();
-    } else if (settings_depth == 5) {
-        /* Resistor calculator: OK = back to component tester */
-        settings_depth = 4;
-    } else if (settings_depth == 6) {
-        /* Bode plot: OK = back to settings */
-        settings_depth = 0;
-    }
-}
 
 /* ═══════════════════════════════════════════════════════════════════
  * Helper: send a display command
@@ -229,36 +85,27 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
     uint8_t cmd = DCMD_REDRAW_ALL;
     char pb[24];
 
+    /* The menu (MODE_SETTINGS) owns every key but POWER, which keeps its
+     * global meaning (power-off countdown, MENU+POWER -> factory IAP). */
+    if (current_mode == MODE_SETTINGS && button != BTN_POWER) {
+        cmd = ui_menu_handle_key(button);
+        if (cmd != UI_MENU_NO_REDRAW)
+            send_cmd(dq, cmd);
+        goto persist;
+    }
+
     switch (button) {
 
     /* -- Mode / Navigation ---------------------------------------- */
 
     case BTN_MENU:
-        meter_autoselect_cancel();
-        if (current_mode == MODE_SETTINGS && settings_depth > 0) {
-            settings_depth = 0;
-            settings_sub_selected = 0;
-        } else {
-            current_mode = (device_mode_t)((current_mode + 1) % MODE_COUNT);
-            if (current_mode == MODE_SETTINGS) {
-                settings_selected = 0;
-                settings_depth = 0;
-            }
-            /* Tell the FPGA which mode we're entering.
-             * Each mode needs different FPGA commands and analog MUX config. */
-            if (current_mode == MODE_MULTIMETER) {
-                fpga_set_meter_mode(meter_submode);
-            } else if (current_mode == MODE_SIGNAL_GEN) {
-                fpga_enter_siggen_mode();
-            } else if (current_mode == MODE_OSCILLOSCOPE) {
-                fpga_enter_scope_mode();
-            } else {
-                GPIOC->clr = (1U << 11);  /* PC11 LOW — meter disable */
-            }
-        }
-        /* Leaving a mode, or backing out of the settings menu, is a deliberate
-         * boundary: commit now rather than waiting out the settle window. */
+        /* MENU opens the single menu from any mode (UX proposal 2026-10-02,
+         * section 3). It no longer cycles modes: the mode is the first row of
+         * the menu (MENU, RIGHT, MENU), and closing the menu returns to the
+         * mode it was opened from. Opening is a deliberate boundary, as the
+         * mode cycle was: commit pending settings now. */
         (void)settings_store_flush(settings_now_ms());
+        ui_menu_open(UI_MENU_AT_TOP);
         send_cmd(dq, cmd);
         break;
 
@@ -444,28 +291,9 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
 #ifdef FEATURE_FFT
     case BTN_PRM:
         if (current_mode == MODE_OSCILLOSCOPE) {
-            scope_view_t prev_view = scope_view;
-            scope_view = (scope_view_t)((scope_view + 1) % SCOPE_VIEW_COUNT);
-
-            /* Pool lifecycle: claim FFT pool when entering FFT views,
-             * release when returning to time-domain */
-            if (prev_view == SCOPE_VIEW_TIME && scope_view != SCOPE_VIEW_TIME) {
-                /* Entering FFT view — claim pool */
-                fft_config_t fft_cfg;
-                fft_cfg.window         = FFT_WINDOW_HANNING;
-                fft_cfg.sample_rate_hz = 44100.0f;
-                fft_cfg.ref_level_db   = 0.0f;
-                fft_cfg.db_range       = 80.0f;
-                fft_cfg.peak_count     = 4;
-                fft_cfg.avg_count      = 0;
-                fft_cfg.max_hold       = false;
-                fft_cfg.zoom_start_bin = 1;
-                fft_cfg.zoom_end_bin   = FFT_BINS - 1;
-                fft_init(&fft_cfg);
-            } else if (prev_view != SCOPE_VIEW_TIME && scope_view == SCOPE_VIEW_TIME) {
-                /* Returning to time-domain — release pool */
-                fft_deinit();
-            }
+            /* Pool lifecycle (claim FFT pool entering a spectrum view,
+             * release it back in time view) lives in ui_scope_set_view(). */
+            ui_scope_set_view((uint8_t)((scope_view + 1) % SCOPE_VIEW_COUNT));
             send_cmd(dq, cmd);
         } else if (current_mode == MODE_SIGNAL_GEN) {
             /* Cycle frequency presets: 1 -> 10 -> 100 -> 1k -> 10k -> 25k -> 1 Hz */
@@ -508,18 +336,6 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
                 meter_reset_minmaxavg();
             }
             send_cmd(dq, cmd);
-        } else if (current_mode == MODE_SETTINGS &&
-                   settings_depth == 5) {
-            /* Resistor calc: simulate measurement */
-            resistor_calc_simulate_measure();
-            cmd = DCMD_DRAW_SETTINGS;
-            send_cmd(dq, cmd);
-        } else if (current_mode == MODE_SETTINGS &&
-                   settings_depth == 4) {
-            /* Component tester: cycle component type */
-            comp_test_cycle_type();
-            cmd = DCMD_DRAW_SETTINGS;
-            send_cmd(dq, cmd);
         } else if (current_mode == MODE_OSCILLOSCOPE) {
             channel_state_t *ch = (active_channel == 0) ? &ss->ch1 : &ss->ch2;
             scope_cycle_probe(ch);
@@ -530,21 +346,8 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
     /* -- UP / DOWN ------------------------------------------------ */
 
     case BTN_UP:
-        if (current_mode == MODE_SETTINGS) {
-            if (settings_depth == 5) {
-                resistor_calc_change_color(1);
-            } else if (settings_depth == 0) {
-                if (settings_selected > 0) settings_selected--;
-            } else if (settings_depth == 3) {
-                if (settings_sub_selected > 0) settings_sub_selected--;
-            } else if (settings_depth == 1) {
-                if (settings_sub_selected > 0) settings_sub_selected--;
-            }
-            cmd = DCMD_DRAW_SETTINGS;
-            send_cmd(dq, cmd);
-        }
         /* Cursor movement in scope time view */
-        else if (current_mode == MODE_OSCILLOSCOPE &&
+        if (current_mode == MODE_OSCILLOSCOPE &&
                  ss->cursor.mode != CURSOR_OFF) {
             scope_cursor_move(-4);
             cmd = DCMD_DRAW_SCOPE;
@@ -602,24 +405,8 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
         break;
 
     case BTN_DOWN:
-        if (current_mode == MODE_SETTINGS) {
-            if (settings_depth == 5) {
-                resistor_calc_change_color(-1);
-            } else if (settings_depth == 0) {
-                if (settings_selected < SETTINGS_ITEM_COUNT - 1)
-                    settings_selected++;
-            } else if (settings_depth == 3) {
-                /* Math/persist sub-menu: 3 items (0,1,2) */
-                if (settings_sub_selected < 2) settings_sub_selected++;
-            } else if (settings_depth == 1) {
-                if (settings_sub_selected < SETTINGS_OSC_ITEM_COUNT - 1)
-                    settings_sub_selected++;
-            }
-            cmd = DCMD_DRAW_SETTINGS;
-            send_cmd(dq, cmd);
-        }
         /* Cursor movement */
-        else if (current_mode == MODE_OSCILLOSCOPE &&
+        if (current_mode == MODE_OSCILLOSCOPE &&
                  ss->cursor.mode != CURSOR_OFF) {
             scope_cursor_move(4);
             cmd = DCMD_DRAW_SCOPE;
@@ -679,27 +466,8 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
     /* -- LEFT / RIGHT --------------------------------------------- */
 
     case BTN_LEFT:
-        if (current_mode == MODE_SETTINGS && settings_depth == 0 &&
-            (settings_selected == 3 || settings_selected == 7)) {
-            if (settings_selected == 3)
-                theme_cycle_reverse();
-            else
-                startup_mode_adjust(-1);
-            cmd = DCMD_DRAW_SETTINGS;
-            send_cmd(dq, cmd);
-        }
-        else if (current_mode == MODE_SETTINGS && settings_depth == 1) {
-            osc_settings_adjust(-1);
-            cmd = DCMD_DRAW_SETTINGS;
-            send_cmd(dq, cmd);
-        }
-        else if (current_mode == MODE_SETTINGS && settings_depth == 5) {
-            resistor_calc_move_band(-1);
-            cmd = DCMD_DRAW_SETTINGS;
-            send_cmd(dq, cmd);
-        }
         /* Cursor: switch active cursor */
-        else if (current_mode == MODE_OSCILLOSCOPE &&
+        if (current_mode == MODE_OSCILLOSCOPE &&
             ss->cursor.mode != CURSOR_OFF) {
             scope_cursor_next_sel();
             cmd = DCMD_DRAW_SCOPE;
@@ -761,27 +529,8 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
         break;
 
     case BTN_RIGHT:
-        if (current_mode == MODE_SETTINGS && settings_depth == 0 &&
-            (settings_selected == 3 || settings_selected == 7)) {
-            if (settings_selected == 3)
-                theme_cycle();
-            else
-                startup_mode_adjust(1);
-            cmd = DCMD_DRAW_SETTINGS;
-            send_cmd(dq, cmd);
-        }
-        else if (current_mode == MODE_SETTINGS && settings_depth == 1) {
-            osc_settings_adjust(+1);
-            cmd = DCMD_DRAW_SETTINGS;
-            send_cmd(dq, cmd);
-        }
-        else if (current_mode == MODE_SETTINGS && settings_depth == 5) {
-            resistor_calc_move_band(1);
-            cmd = DCMD_DRAW_SETTINGS;
-            send_cmd(dq, cmd);
-        }
         /* Cursor: switch active cursor */
-        else if (current_mode == MODE_OSCILLOSCOPE &&
+        if (current_mode == MODE_OSCILLOSCOPE &&
             ss->cursor.mode != CURSOR_OFF) {
             scope_cursor_next_sel();
             cmd = DCMD_DRAW_SCOPE;
@@ -842,10 +591,7 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
     /* -- OK ------------------------------------------------------- */
 
     case BTN_OK:
-        if (current_mode == MODE_SETTINGS) {
-            input_handle_settings_ok();
-            send_cmd(dq, cmd);
-        } else if (current_mode == MODE_SIGNAL_GEN) {
+        if (current_mode == MODE_SIGNAL_GEN) {
             const siggen_config_t *sc = siggen_get_config();
             siggen_enable(!sc->output_enabled);
             cmd = DCMD_DRAW_SIGGEN;
@@ -941,6 +687,7 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
         break;
     }
 
+persist:
     /* Settings persistence, once per button, after the handler has had its
      * effect. note_change() is a struct compare — no flash access at all when
      * nothing changed, which is the overwhelming majority of presses.

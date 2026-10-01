@@ -56,6 +56,7 @@
 #include "../ui/scope_timebase.h"
 #include "../ui/scope_record.h"
 #include "../ui/meter_voltage_wave.h"
+#include "../ui/menu_tree.h"
 
 #include "fpga_cal_table.h"
 #include "FreeRTOS.h"
@@ -5788,17 +5789,21 @@ static void cmd_ui_dump(void)
     meter_autoselect_status_t auto_st;
     meter_autoselect_get_status(&auto_st);
 
+    /* menu_screen keeps the old settings_depth numbering (menu_tree.h). */
+    const menu_nav_t *mn = ui_menu_nav();
     usb_debug_printf("mode=%lu startup=%s meter_submode=%u (%s) layout=%u (%s) "
-                     "settings_depth=%d selected=%d sub_selected=%d\r\n",
+                     "menu_screen=%u menu_depth=%u menu_row=%u menu_armed=%u menu_return=%u\r\n",
                      (uint32_t)current_mode,
                      startup_mode_name(startup_mode),
                      (unsigned)meter_submode,
                      meter_submode_name(meter_submode),
                      (unsigned)meter_layout,
                      meter_layout_name(meter_layout),
-                     (int)settings_depth,
-                     (int)settings_selected,
-                     (int)settings_sub_selected);
+                     (unsigned)ui_menu_screen(),
+                     (unsigned)mn->depth,
+                     (unsigned)menu_selected(mn),
+                     menu_is_armed(mn) ? 1U : 0U,
+                     (unsigned)ui_menu_return_mode());
     usb_debug_printf("meter_ui draws=%lu full_clears=%lu partial_clears=%lu draw_us=%lu max_draw_us=%lu over_budget=%lu rendered_update=%lu last_full=%u live=%u continuity_flash=%u reading_valid=%u "
                      "reading_submode=%u updates=%lu display_updates=%lu\r\n",
                      meter_screen_draw_count,
@@ -8243,6 +8248,14 @@ static void shell_send_banner(void)
 /* 30 chars ("OpenScope Oct  1 2026 04:59:12"): fits the protocol's version field
  * whole, so two builds a minute apart stay distinguishable. */
 static const char s_fw_version[] = "OpenScope " __DATE__ " " __TIME__;
+
+/* The same string, for Menu > System > About: one copy of the build stamp, so
+ * the screen, STATUS and `version` cannot disagree (two translation units
+ * expanding __DATE__/__TIME__ can, if they compile a second apart). */
+const char *usb_debug_fw_version(void)
+{
+    return s_fw_version;
+}
 
 static void remote_status(esp_status_snapshot_t *st)
 {
