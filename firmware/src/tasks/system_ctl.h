@@ -1,6 +1,7 @@
 /*
  * system_ctl.h — device side of the System menu's features: the orderly
- * power-off, the auto power-off tick, and the backlight following its level.
+ * power-off, the auto power-off tick, the backlight following its level, and
+ * the hardware half of "Reset settings".
  *
  * The decisions live in pure, host-tested modules (util/auto_shutdown.c,
  * util/sound_light.c, util/settings_store.c); this file is the glue that
@@ -13,6 +14,8 @@
  */
 #ifndef SYSTEM_CTL_H
 #define SYSTEM_CTL_H
+
+#include "settings_store.h"   /* settings_reset_result_t */
 
 /* The orderly power-off — the tail of the POWER hold, shared with auto
  * power-off so the two can never drift apart:
@@ -32,8 +35,9 @@ void system_note_activity(void);
 
 /* Call on every pass of the input task loop (<= 100 ms apart). Pushes the
  * backlight level (sound_light_get_brightness()) to PB8 when it changed, and
- * powers off via system_power_off() when the auto power-off timeout has run
- * out with nothing holding it off:
+ * a reset's scope defaults to the FPGA once the scope is the current mode
+ * (system_settings_reset()); powers off via system_power_off() when the auto
+ * power-off timeout has run out with nothing holding it off:
  *   - a host holds the USB port open (DTR, usb_debug_host_port_open());
  *   - a firmware install is streaming (fw_loader_active());
  *   - an SWD/RTT debugger has attached (rtt_host_attached(), latched);
@@ -42,5 +46,21 @@ void system_note_activity(void);
  * so this is not called while it runs, and the press that started it is
  * noted as activity when it returns. */
 void system_idle_service(void);
+
+/* "Reset settings" for the menu row (after its own confirmation):
+ * settings_factory_reset() — erase the log, defaults live — and then the
+ * hardware follows the defaults the way the buttons make it follow a change:
+ *   - the scope's timebase, both vdiv relay banks and the trigger level are
+ *     pushed with fpga_apply_* on the first idle pass in scope mode (now, if
+ *     the scope is the current mode; otherwise when it next is, so a reset
+ *     made from the meter never moves relays the meter is using). One
+ *     attempt, like a button press: if the acquisition task will not park,
+ *     the FPGA keeps its previous rate/level, as after a "NOT SET" press;
+ *   - in meter mode the meter submode is re-sent (fpga_set_meter_mode);
+ *   - the backlight follows on the next idle pass (sound_light.h).
+ * Not on ERASE_FAILED: the live settings were kept, nothing to push.
+ * The caller still redraws (the theme may have changed): send
+ * DCMD_REDRAW_ALL. Input task only. */
+settings_reset_result_t system_settings_reset(void);
 
 #endif /* SYSTEM_CTL_H */
