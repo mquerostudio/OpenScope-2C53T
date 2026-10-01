@@ -123,7 +123,7 @@ procedures are absent.
 | Scope timebase | The selector does not set a known sweep rate yet. Horizontal axis is relative. |
 | Scope auto-measure badges (Freq/Vpp/Vrms/Duty/Period) | **Hardcoded display strings.** `measurement_compute()` has zero call sites. |
 | Scope cursors | `time_per_pixel` / `volts_per_pixel` are fixed constants, not derived from the timebase. Same problem. |
-| Signal generator output | Works in `make guest`; **inert in `guest-coldtrace`** (shares DAC1/PA4 with the CH1 trigger reference). |
+| Signal generator output | Drives DAC2/PA5, which is what reaches the GEN connector (static levels bench-measured 2026-10-02; the old driver used DAC1/PA4, which never reached it). The timed waveform path and the output stage's volts are not bench-verified yet: see `docs/ux-phase-1/siggen.md`. |
 | Meter in `guest-coldtrace` | Inactive — that build holds USART2 dark. |
 | Protocol decoders (CAN/I2C/SPI/UART/K-Line) | Code exists, not reachable from any UI. |
 | Bode / roll / XY modes | Code exists, not reachable from any UI. |

@@ -5697,9 +5697,9 @@ void fpga_init(void)
      * comparator loses its reference, and every capture reads flat zeros
      * until it is restored. Arm mid-scale. Touches only MCU-internal state
      * (CRM clocks, PA4 analog, DAC registers) — cannot disturb the FPGA.
-     * Ordering: main() ran dac_output_init() (siggen) before fpga_init(), so
-     * this write is not clobbered at boot; do NOT start siggen output in
-     * this build, it shares DAC1 and would drop the reference. */
+     * The signal generator does not share this channel: it drives DAC2/PA5
+     * (dac_output.c; GEN follows DAC2, not DAC1 — bench 2026-10-02, see
+     * docs/ux-phase-1/siggen.md) and never writes DAC1. */
     scope_trigger_dac_raw(2048);
 
 #if FPGA_CH2_TRIGGER
@@ -6479,8 +6479,9 @@ void fpga_enter_scope_mode(void)
 void fpga_enter_siggen_mode(void)
 {
 #if FPGA_WARM_HANDOFF_TEST
-    /* Warm-handoff: siggen shares DAC1 with the trigger reference this build
-     * depends on; entering it would drop the reference and kill capture. */
+    /* Warm-handoff: the stock siggen-entry sequence below sends USART2 frames
+     * and re-postures PC11/PC12/PE4-6, none of which this build may do. The
+     * generator itself needs none of it (DAC2/PA5, dac_output.c). */
     return;
 #endif
     if (!fpga.initialized) return;

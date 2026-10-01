@@ -62,11 +62,18 @@ void scope_trigger_dac_init(void)
      * faithfulness bug; stock's net CH1 CTRL is 0x3D, buffered). D1EN is set
      * LAST, in its own write, so the first software trigger cannot latch
      * against an unconfigured trigger select.
-     * Preserve channel-2 bits (siggen / CH2 path may use them). */
+     * Preserve channel-2 bits: they belong to the signal generator
+     * (dac_output.c, DAC2/PA5), which can be running while this re-arms.
+     * The read-modify-write is done with interrupts masked so a task switch
+     * cannot land between the read and the write and hand back a stale copy
+     * of the generator's half (dac_output.c masks its own RMW the same way). */
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
     uint32_t ctrl = DAC_CTRL & 0xFFFF0000u;
     ctrl |= DAC_D1TSEL_SW | DAC_D1TEN;   /* trigger config, D1EN still clear */
     DAC_CTRL = ctrl;
     DAC_CTRL = ctrl | DAC_D1EN;          /* enable last (stock order) — 0x3D */
+    __set_PRIMASK(primask);
 
     inited = 1;
 }

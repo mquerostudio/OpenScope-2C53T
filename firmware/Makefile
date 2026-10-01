@@ -36,6 +36,7 @@ C_SOURCES += src/ui/status_bar.c
 C_SOURCES += src/ui/scope_ui.c
 C_SOURCES += src/ui/meter_ui.c
 C_SOURCES += src/ui/siggen_ui.c
+C_SOURCES += src/ui/siggen_form.c
 C_SOURCES += src/ui/settings_ui.c
 C_SOURCES += src/ui/component_ui.c
 C_SOURCES += src/ui/resistor_calc_ui.c
@@ -71,6 +72,7 @@ C_SOURCES += src/drivers/fw_loader.c
 C_SOURCES += src/drivers/rtt.c
 C_SOURCES += src/drivers/fault.c
 C_SOURCES += src/dsp/signal_gen.c
+C_SOURCES += src/dsp/siggen_plan.c
 C_SOURCES += src/dsp/shared_mem.c
 C_SOURCES += src/ui/persistence.c
 C_SOURCES += src/ui/theme.c
@@ -638,11 +640,13 @@ $(BUILD_DIR)/test_config_persist: tests/test_config_persist.c src/util/config.c 
                                   src/util/settings_store.c src/util/settings_store.h \
                                   src/drivers/flash_regions.c src/drivers/flash_regions.h \
                                   src/ui/theme.c src/ui/scope_state.c \
-                                  src/ui/scope_cal.c src/ui/scope_timebase.c | $(BUILD_DIR)
+                                  src/ui/scope_cal.c src/ui/scope_timebase.c \
+                                  src/dsp/signal_gen.c src/dsp/siggen_plan.c tests/fake_dac_output.c | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O1 -DSETTINGS_PERSIST_WRITES=1 \
-		-Isrc/util -Isrc/drivers -Isrc/ui -Isrc/dsp \
+		-Isrc/util -Isrc/drivers -Isrc/ui -Isrc/dsp -Itests \
 		$< src/util/config.c src/util/settings_store.c src/drivers/flash_regions.c \
-		src/ui/theme.c src/ui/scope_state.c src/ui/scope_cal.c src/ui/scope_timebase.c -o $@
+		src/ui/theme.c src/ui/scope_state.c src/ui/scope_cal.c src/ui/scope_timebase.c \
+		src/dsp/signal_gen.c src/dsp/siggen_plan.c tests/fake_dac_output.c -lm -o $@
 
 test-config-persist: $(BUILD_DIR)/test_config_persist
 	$<
@@ -683,7 +687,41 @@ $(BUILD_DIR)/test_trig_edge: tests/test_trig_edge.c src/dsp/trig_edge.c src/dsp/
 test-trig-edge: $(BUILD_DIR)/test_trig_edge
 	$<
 
-.PHONY: all clean disasm size renode soak-test soak-quick flash flash-dfu bootloader flash-bootloader flash-all guest guest-warmtest guest-usart-silent emu test-meter-data test-meter-auto test-meter-voltage-wave test-fpga-meter-plan test-stock-meter-literals test-meter test-scope-measure test-scope-cal test-scope-timebase test-scope-freq test-redraw-gate test-fft-live test-trig-edge test-config-persist guest-persist guest-caldump guest-coldtrace-slow guest-coldtrace-la guest-debugclk guest-configA-gap guest-configA-csdummy guest-configA-gapless guest-bringup guest-bringup-bb guest-bringup-bb-slow guest-coldtrace-hwspi guest-bringup-bb-faithful fpga-alt-header guest-coldtrace-meter
+# Signal generator (UX phase 1, piece 19): rate plan and timer-clock rule,
+# the model's DAC refresh contract against a recording driver double
+# (tests/fake_dac_output.c), persistence packing, the form model the key
+# binding calls, the same model with the output compiled out, and the
+# generator's fields through the real settings_store.c capture/apply.
+SIGGEN_TEST_SRCS = src/dsp/signal_gen.c src/dsp/siggen_plan.c src/ui/siggen_form.c \
+                   tests/fake_dac_output.c
+SIGGEN_TEST_HDRS = src/dsp/signal_gen.h src/dsp/siggen_plan.h src/ui/siggen_ui.h \
+                   src/drivers/dac_output.h tests/fake_dac_output.h
+SIGGEN_TEST_INC  = -Isrc/dsp -Isrc/ui -Isrc/drivers -Isrc/util -Itests
+$(BUILD_DIR)/test_siggen: tests/test_siggen.c $(SIGGEN_TEST_SRCS) $(SIGGEN_TEST_HDRS) \
+                          src/util/config.c src/drivers/flash_regions.c | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -O1 -Wall -Wextra -Werror $(SIGGEN_TEST_INC) $< $(SIGGEN_TEST_SRCS) \
+		src/util/config.c src/drivers/flash_regions.c -lm -o $@
+
+$(BUILD_DIR)/test_siggen_nooutput: tests/test_siggen_nooutput.c $(SIGGEN_TEST_SRCS) \
+                                   $(SIGGEN_TEST_HDRS) | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -O1 -Wall -Wextra -Werror -DSIGGEN_OUTPUT_ENABLE=0 $(SIGGEN_TEST_INC) \
+		$< $(SIGGEN_TEST_SRCS) -lm -o $@
+
+$(BUILD_DIR)/test_siggen_persist: tests/test_siggen_persist.c $(SIGGEN_TEST_SRCS) $(SIGGEN_TEST_HDRS) \
+                                  src/util/config.c src/util/settings_store.c \
+                                  src/drivers/flash_regions.c src/ui/theme.c src/ui/scope_state.c \
+                                  src/ui/scope_cal.c src/ui/scope_timebase.c | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -O1 -Wall -Wextra -Werror $(SIGGEN_TEST_INC) $< $(SIGGEN_TEST_SRCS) \
+		src/util/config.c src/util/settings_store.c src/drivers/flash_regions.c \
+		src/ui/theme.c src/ui/scope_state.c src/ui/scope_cal.c src/ui/scope_timebase.c -lm -o $@
+
+.PHONY: test-siggen
+test-siggen: $(BUILD_DIR)/test_siggen $(BUILD_DIR)/test_siggen_nooutput $(BUILD_DIR)/test_siggen_persist
+	$(BUILD_DIR)/test_siggen
+	$(BUILD_DIR)/test_siggen_nooutput
+	$(BUILD_DIR)/test_siggen_persist
+
+.PHONY: all clean disasm size renode soak-test soak-quick flash flash-dfu bootloader flash-bootloader flash-all guest guest-warmtest guest-usart-silent emu test-meter-data test-meter-auto test-meter-voltage-wave test-fpga-meter-plan test-stock-meter-literals test-meter test-scope-measure test-scope-cal test-scope-timebase test-scope-freq test-redraw-gate test-fft-live test-trig-edge test-siggen test-config-persist guest-persist guest-caldump guest-coldtrace-slow guest-coldtrace-la guest-debugclk guest-configA-gap guest-configA-csdummy guest-configA-gapless guest-bringup guest-bringup-bb guest-bringup-bb-slow guest-coldtrace-hwspi guest-bringup-bb-faithful fpga-alt-header guest-coldtrace-meter
 
 # ═══════════════════════════════════════════════════════════════════════════
 # BENCH / EXPERIMENT IMAGE INDEX                          (index added 2026-08-13)
