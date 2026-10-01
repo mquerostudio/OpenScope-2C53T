@@ -63,6 +63,9 @@ BUTTONS = {
     "RIGHT": 13, "OK": 14, "POWER": 15,
 }
 
+# 3 = "settings": since the single device menu (2026-10-02) this means the menu
+# or one of its tool screens is open over another mode (remote_protocol.md,
+# "STATUS mode 3"). The name stays: the MCP server's press gate keys on it.
 MODES = {0: "scope", 1: "meter", 2: "siggen", 3: "settings"}
 
 FLAG_CHARGING = 0x01

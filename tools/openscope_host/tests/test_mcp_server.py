@@ -368,10 +368,11 @@ class TestShellLevels(unittest.TestCase):
 
     def test_settings_acting_presses_refused_below_unsafe(self):
         """In the Settings menu (STATUS mode 3) OK/LEFT/RIGHT can rewrite the
-        boot-mode flash sector, reboot into DFU or start the FPGA sweep. Below
-        unsafe they are refused there, the navigation keys are not, and a
-        sequence is cut exactly at the acting key with what already acted
-        named. At unsafe nothing but POWER is filtered."""
+        boot-mode flash sector or reboot (and, on older images, start the FPGA
+        sweep). Below unsafe they are refused there, the navigation keys are
+        not, and a sequence is cut exactly at the acting key with what already
+        acted named. The refusal says how to change mode at this level. At
+        unsafe nothing but POWER is filtered."""
         for lvl in ("readonly", "bench"):
             for acting in (["OK"], ["LEFT"], ["right"]):
                 s, d = session(level=lvl)
@@ -380,6 +381,7 @@ class TestShellLevels(unittest.TestCase):
                     s.press(acting)
                 self.assertIn("Settings", str(cm.exception))
                 self.assertIn(f"--level {lvl}", str(cm.exception))
+                self.assertIn('scope_shell "mode scope"', str(cm.exception))
                 self.assertEqual(d.link.L.shim_presses(), 0, f"{lvl}: {acting} acted in Settings")
             s, d = session(level=lvl)
             d.link.L.shim_set_status(3, 80, 0, 4000, 1000, 0, 0)
@@ -564,9 +566,11 @@ class TestLevelsOverMcp(unittest.TestCase):
             self.assertNotIn("Never available over MCP", sh.description)
             press = " ".join(t["scope_press"].description.split())
             self.assertIn("POWER is refused at every server level", press)
-            for item in ('"Startup on Boot" erases and rewrites an MCU flash sector',
-                         '"Firmware Update" reboots the scope into the DFU bootloader',
-                         '"FPGA SPI Scanner"'):
+            for item in ('"Startup on boot" erases and rewrites an MCU flash sector',
+                         '"Firmware update" reboots the scope',
+                         'OK, OK',
+                         '"FPGA SPI Scanner"',                   # older images
+                         'scope_shell "mode scope" / "mode meter"'):
                 self.assertIn(item, press)
         bench = self.tools("bench")["scope_shell"].description
         self.assertIn("fpga scope timebase", bench)

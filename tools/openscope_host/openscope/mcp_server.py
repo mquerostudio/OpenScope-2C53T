@@ -16,11 +16,14 @@ of it the agent may reach (device.py owns the tables):
     --level unsafe     the whole shell, for bench work with a human watching
 
 scope_shell never sends NEVER_SHELL (see NEVER_SHELL_WHAT) at any level, and
-scope_press refuses POWER at every level. Other presses are NOT filtered: they
-can reach Settings > Startup on Boot (OK/LEFT/RIGHT erase and rewrite an MCU
-flash sector), Settings > Firmware Update (OK reboots into DFU) and Settings >
-FPGA SPI Scanner (OK starts a long SPI3/USART sweep that only the physical
-POWER button stops). `--allow-raw-shell` is a deprecated alias for
+scope_press refuses POWER at every level. Below `unsafe`, OK/LEFT/RIGHT are
+refused while STATUS reports mode 3 ("settings": the device menu or one of its
+tool screens is open). Since the single menu (UX phase 1, 2026-10-02) that is
+where Menu > System > Startup on boot (OK, OK rewrites an MCU flash sector;
+greyed in warm-handoff/guest builds) and Firmware update (OK, OK reboots,
+ending the session) live; older images' Settings menu rewrote the boot sector
+on LEFT/RIGHT and ran the FPGA SPI Scanner on OK, and the host cannot tell
+which menu it is talking to. `--allow-raw-shell` is a deprecated alias for
 `--level unsafe`.
 """
 from __future__ import annotations
@@ -155,19 +158,22 @@ class ScopeSession:
             }
         return self._call(run)
 
-    #: Buttons that ACT on a Settings item (OK applies it; LEFT/RIGHT adjust
-    #: "Startup on Boot", which erases and rewrites an MCU flash sector). MENU,
-    #: UP and DOWN only move around the menu and are always allowed.
+    #: Buttons that ACT on a menu row: OK opens, runs, arms and confirms
+    #: (a confirm row fires on OK, OK), LEFT/RIGHT change a value in place
+    #: (RIGHT also opens a submenu). On older images' Settings menu LEFT/RIGHT
+    #: on "Startup on Boot" rewrote an MCU flash sector. MENU, UP and DOWN only
+    #: move around the menu (MENU at the top closes it) and are always allowed.
     SETTINGS_ACTING = ("OK", "LEFT", "RIGHT")
 
     def press(self, buttons: List[str]) -> str:
         """POWER is refused at every level. Below `unsafe`, a button that would
-        act on a Settings item (OK, LEFT, RIGHT) is refused while STATUS reports
-        the scope in the Settings menu (mode 3): that is where "Startup on Boot"
-        (MCU flash write), "Firmware Update" (DFU reboot) and "FPGA SPI Scanner"
-        (an hour-long sweep) live. STATUS is read right before each such press,
-        so a sequence like MENU OK is caught at the OK. At `unsafe` nothing but
-        POWER is filtered."""
+        act on a menu row (OK, LEFT, RIGHT) is refused while STATUS reports the
+        Settings menu (mode 3: the device menu or a tool screen is open). There
+        OK, OK on "Startup on boot" rewrites an MCU flash sector and on
+        "Firmware update" reboots the scope; on older images LEFT/RIGHT on
+        "Startup on Boot" rewrote flash and OK started the FPGA SPI Scanner.
+        STATUS is read right before each such press, so a sequence like MENU OK
+        is caught at the OK. At `unsafe` nothing but POWER is filtered."""
         ids = [proto.button_id(b) for b in buttons]      # validate all before pressing any
         if proto.BUTTONS["POWER"] in ids:
             raise Refused("POWER is refused at every --level: it can switch the scope off and "
@@ -182,11 +188,14 @@ class ScopeSession:
                         already = ("pressed " + " ".join(done) + "; ") if done else ""
                         raise Refused(
                             f"{already}{b.upper()} refused at --level {self.level}: the scope is "
-                            "in the Settings menu, where OK/LEFT/RIGHT can rewrite the MCU's "
-                            "boot-mode flash sector (Startup on Boot), reboot into DFU "
-                            "(Firmware Update) or start an hour-long FPGA sweep (FPGA SPI "
-                            "Scanner). MENU/UP/DOWN still work; start the server with "
-                            "--level unsafe to act on Settings items.")
+                            "in its Settings menu (STATUS mode 3: the menu or a tool screen is "
+                            "open), where OK confirms rows that rewrite the MCU's boot-mode flash "
+                            "sector (Startup on boot) or reboot the scope (Firmware update), and "
+                            "LEFT/RIGHT change values (on older images they rewrote that flash "
+                            "sector too). MENU/UP/DOWN still work; MENU at the top closes the "
+                            "menu. To change mode: at --level bench use scope_shell \"mode "
+                            "scope\" or \"mode meter\"; at readonly ask the human; --level unsafe "
+                            "allows MENU, LEFT/RIGHT on the Mode row, MENU.")
                 try:
                     dev.press(b)
                 except Exception as e:
@@ -276,7 +285,9 @@ def build_server(session: ScopeSession):
     @mcp.tool(annotations=read_only)
     def scope_info() -> dict:
         """Status of the OpenScope 2C53T: firmware build, current mode (scope/meter/
-        siggen/settings), battery, whether real capture data exists yet, USB health."""
+        siggen/settings - "settings" means the device menu or one of its tool screens is
+        open over another mode), battery, whether real capture data exists yet, USB
+        health."""
         return expected(lambda: session.info())()
 
     @mcp.tool(annotations=read_only)
@@ -284,7 +295,10 @@ def build_server(session: ScopeSession):
         """Current multimeter reading (the scope must be in meter mode; the release
         coldtrace build measures DC volts). update_count increases ~4 times a second;
         call again to see whether the value moved. NOT_READY means no reading yet;
-        UNSUPPORTED_IN_MODE means the scope is not in meter mode (press MENU to change)."""
+        UNSUPPORTED_IN_MODE means the scope is not in meter mode. MENU no longer cycles
+        modes: the mode is the first row of the device menu. To switch: at --level bench,
+        scope_shell "mode meter"; at readonly, ask the human; at unsafe, scope_press MENU,
+        RIGHT/LEFT until the Mode row reads Meter, MENU."""
         return expected(lambda: session.meter())()
 
     @mcp.tool(annotations=read_only)
@@ -295,7 +309,9 @@ def build_server(session: ScopeSession):
         counts, approximate Vpp, period and frequency estimate - computed after the
         record-head defect), and the 1024 raw ADC-count samples. Call again: a new
         frame_id means a new capture. NO_CAPTURE_DATA means the scope has no real capture
-        (it never sends its demo trace); UNSUPPORTED_IN_MODE means it is not in scope mode."""
+        (it never sends its demo trace); UNSUPPORTED_IN_MODE means it is not in scope mode -
+        if scope_info says "settings", the device menu is open: MENU closes it (a press per
+        level) and returns to the mode it was opened from."""
         return expected(lambda: session.waveform(channels))()
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
@@ -303,15 +319,23 @@ def build_server(session: ScopeSession):
     def scope_press(buttons: List[str]) -> str:
         """Press front-panel buttons in order, like a person would. Names: CH1 CH2 MOVE
         SELECT TRIGGER PRM AUTO SAVE MENU UP DOWN LEFT RIGHT OK. POWER is refused at
-        every server level (it can switch the scope off and end the session). Below
-        --level unsafe, OK, LEFT and RIGHT are refused while the scope is in the
-        Settings menu (STATUS mode 3), because there OK/LEFT/RIGHT on "Startup on
-        Boot" erases and rewrites an MCU flash sector, OK on "Firmware Update" reboots
-        the scope into the DFU bootloader (ending the session), and OK on "FPGA SPI
-        Scanner" starts a sweep of over an hour that only the physical POWER button
-        stops; MENU/UP/DOWN still navigate. At unsafe nothing but POWER is filtered:
-        do not activate those items unless the human asked for it. Take a screenshot
-        afterwards to see the effect."""
+        every server level (it can switch the scope off and end the session).
+        The device menu is STATUS mode 3 ("settings"): MENU opens it from any mode (in
+        the scope it first hands back arrows that TRIGGER or MOVE borrowed), and in the
+        scope CH1/CH2 pressed twice, SELECT and PRM open it at a submenu. In it UP/DOWN
+        select, LEFT/RIGHT/OK change a value row in place, OK opens a submenu or a tool,
+        a confirm row fires only on OK, OK (any other key cancels), MENU goes back and
+        at the top closes the menu. Below --level unsafe, OK, LEFT and RIGHT are refused
+        while the scope is in the Settings menu (STATUS mode 3), because there OK, OK on
+        "Startup on boot" erases and rewrites an MCU flash sector and on "Firmware
+        update" reboots the scope (ending the session); on older firmware images
+        LEFT/RIGHT on "Startup on Boot" rewrote that sector and OK on "FPGA SPI
+        Scanner" started an hour-long sweep. MENU/UP/DOWN still navigate. So below
+        unsafe the mode cannot be changed from the panel: at --level bench use
+        scope_shell "mode scope" / "mode meter", at readonly ask the human. At unsafe
+        nothing but POWER is filtered: change mode with MENU, LEFT/RIGHT on the Mode
+        row, MENU, and do not confirm those rows unless the human asked for it. Take a
+        screenshot afterwards to see the effect."""
         return expected(lambda: session.press(buttons))()
 
     @mcp.tool(annotations=read_only)

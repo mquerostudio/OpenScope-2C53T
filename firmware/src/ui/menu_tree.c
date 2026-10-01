@@ -654,6 +654,13 @@ void ui_menu_open(ui_menu_entry_t where)
     GPIOC->clr = (1U << 11);   /* PC11 LOW — meter MUX off, as Settings always did */
 }
 
+void ui_menu_force_close(void)
+{
+    menu_close(&g_nav);
+    g_screen  = UI_MENU_SCREEN_LIST;
+    g_refusal = NULL;
+}
+
 static void ui_menu_close(void)
 {
     menu_close(&g_nav);

@@ -13,8 +13,13 @@
  * what MODE_SETTINGS means, and the remote STATUS byte keeps reporting 3
  * ("settings") while the menu is up, which is what the host-side MCP filter
  * (tools/openscope_host mcp_server.py) keys its refusal of OK/LEFT/RIGHT on.
- * The cost, unchanged from the old Settings screen: scope acquisition is not
- * re-armed and the meter is not polled while the menu covers the screen.
+ * While the menu covers the screen the scope is not DRAWN and its display-
+ * task heartbeat stops (main.c), and the meter is not polled (fpga.c polls
+ * only in MODE_MULTIMETER). Acquisition itself is NOT stopped in warm-handoff
+ * builds (guest-coldtrace*): fpga_warmtest_acq_task never checks current_mode
+ * and keeps polling SPI3 under the menu, as it did under the old Settings
+ * screen. Menu > Trigger > Level still writes reg 0x08 through
+ * fpga_acq_pause(), which waits at most 1 s.
  */
 
 #ifndef MENU_TREE_H
@@ -59,6 +64,13 @@ uint8_t ui_menu_handle_key(button_id_t b);
 
 /* The mode the menu will return to (Mode row / where it was opened from). */
 device_mode_t ui_menu_return_mode(void);
+
+/* For a path that sets current_mode itself while the menu may be open (the
+ * shell's `mode scope` / `mode meter` / `meter autoscan`): forget the menu's
+ * navigation state so it is not left "open" under another mode. Nothing else
+ * — no mode hooks (the caller runs its own) and no settings flush (only the
+ * input task flushes; its settle timer still commits a pending change). */
+void ui_menu_force_close(void);
 
 /* ── Read side, for settings_ui.c and the hint strip ───────────────── */
 uint8_t           ui_menu_screen(void);            /* ui_menu_screen_t */
