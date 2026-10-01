@@ -53,7 +53,7 @@ FW = REPO / "firmware"
 
 BASE_CFLAGS = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-O1"]
 MUTANT_CFLAGS = ["-std=c11", "-Wall", "-Wextra", "-O1"]   # a mutant may leave an unused name
-INCLUDES = ("src/util", "src/drivers", "src/ui", "src/dsp")
+INCLUDES = ("src/util", "src/drivers", "src/ui", "src/dsp", "tests")
 
 
 @dataclass(frozen=True)
@@ -74,6 +74,10 @@ SETTINGS_RESET_SRCS = (
     "src/ui/scope_timebase.c",
     "src/util/auto_shutdown.c",
     "src/util/sound_light.c",
+    # settings_store.c owns the siggen block since the ux/leaf-siggen merge
+    "src/dsp/signal_gen.c",
+    "src/dsp/siggen_plan.c",
+    "tests/fake_dac_output.c",
 )
 
 SUITES = {
@@ -483,7 +487,7 @@ def build_and_run(suite_name: str, workdir: Path,
     cmd = ["gcc", *(cflags or BASE_CFLAGS), *suite.defines]
     for inc in INCLUDES:
         cmd += ["-I", str(FW / inc)]
-    cmd += [*sources, "-o", str(binary)]
+    cmd += [*sources, "-lm", "-o", str(binary)]
     built = subprocess.run(cmd, capture_output=True, text=True)
     if built.returncode != 0:
         raise BuildFailed(built.stderr)
