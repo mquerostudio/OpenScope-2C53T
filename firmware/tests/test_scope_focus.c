@@ -128,6 +128,51 @@ static void test_properties_over_every_state(void)
     CHECK(r.focus == SCOPE_FOCUS_BASE && r.cursor_mode == CURSOR_OFF, "garbage in is clamped");
 }
 
+/* ── Volts cursors stay in the VISIBLE plot band ──────────────────────
+ * Rows 184.. are always covered by the badge rows and the bottom bar
+ * (scope_ui.c BADGE_ROW2_Y), so a cursor parked there is invisible while its
+ * dV keeps changing (review 2026-10-02: H2 at y=187). */
+#define FIRST_COVERED_ROW 184
+
+static int lowest_reachable_row(int16_t (*clamp)(int16_t))
+{
+    int16_t y = 155;                       /* H2's old default */
+    for (int i = 0; i < 100; i++) y = clamp((int16_t)(y + 4));   /* DOWN, held */
+    return y;
+}
+
+static int16_t clamp_now(int16_t y)
+{
+    /* The real path: scope_cursor_move() on the active volts cursor. */
+    scope_state_t *ss = scope_state_get();
+    ss->cursor.h2_y = (uint16_t)(y - 4);
+    scope_cursor_move(4);
+    return (int16_t)ss->cursor.h2_y;
+}
+
+static int16_t clamp_old(int16_t y)        /* CURSOR_SCOPE_BOT was 224 */
+{
+    return (y > 224) ? 224 : y;
+}
+
+static void test_volts_cursor_stays_visible(void)
+{
+    scope_state_init(scope_state_get());
+    scope_cursor_set_mode(CURSOR_HORIZONTAL);
+    scope_cursor_next_sel();               /* H1 -> H2 */
+    CHECK(scope_state_get()->cursor.active == CURSOR_SEL_H2, "setup: H2 active");
+    const cursor_state_t *c = &scope_state_get()->cursor;
+    CHECK(c->h1_y < FIRST_COVERED_ROW && c->h2_y < FIRST_COVERED_ROW,
+          "default volts cursors start in covered rows (%u, %u)", c->h1_y, c->h2_y);
+
+    const int low = lowest_reachable_row(clamp_now);
+    CHECK(low < FIRST_COVERED_ROW, "H2 held DOWN reaches covered row %d", low);
+    CHECK(low == FIRST_COVERED_ROW - 1, "H2 should stop on the last visible row, got %d", low);
+
+    CHECK(lowest_reachable_row(clamp_old) >= FIRST_COVERED_ROW,
+          "negative control: the old clamp (224) must reach the covered rows");
+}
+
 /* Can every borrowed focus be handed back with MENU without losing the
  * cursors? As a checker that can be pointed at any step function. */
 static int menu_gives_back_everywhere(scope_focus_step_t (*step)(uint8_t, uint8_t, scope_focus_key_t))
@@ -180,6 +225,7 @@ int main(void)
     test_move();
     test_menu_and_channel();
     test_properties_over_every_state();
+    test_volts_cursor_stays_visible();
     test_negative_control();
 
     if (failures == 0) {

@@ -231,9 +231,12 @@ static void draw_scope_time_bar(const theme_t *th)
         const uint16_t hx = (uint16_t)(LCD_WIDTH - w - 8);
         (void)bar_item(hx, buf, th->text_primary, base, th);
 
-        /* Worst case (two provisional ~10 V ranges, "Normal", stopped,
-         * "H=63.97ms") still fits with 3 px to spare; the guard keeps any
-         * future label from overprinting H=. STOP is also on the trace. */
+        /* STOP does NOT always fit. Measured over every range, trigger and
+         * timebase label in font_small (review 2026-10-02), the worst case
+         * "CH1 ~415mV | CH2 ~279mV | Normal v | STOP | H=25.59ms" is 3 px
+         * short, so this guard drops STOP there rather than overprint H=.
+         * STOP stays visible on the trace (draw_run_stop) and in the hint
+         * strip ("STOPPED ..."). */
         if (!ss->running && x + font_string_width("STOP", &font_small) + 6 <= hx)
             (void)bar_item(x, "STOP", th->warning, false, th);
     }

@@ -92,9 +92,12 @@ typedef struct {
  * Cursor measurement types
  * ═══════════════════════════════════════════════════════════════════ */
 
-/* Scope waveform area boundaries (for cursor clamping) */
+/* Scope waveform area boundaries (for cursor clamping). BOT is the last
+ * VISIBLE plot row: the upper badge row starts at 184 (scope_ui.c
+ * BADGE_ROW2_Y, asserted there), and a volts cursor moved below it used to
+ * vanish under the badges while its dV kept changing. */
 #define CURSOR_SCOPE_TOP       18
-#define CURSOR_SCOPE_BOT       224
+#define CURSOR_SCOPE_BOT       183
 #define CURSOR_SCOPE_LEFT      0
 #define CURSOR_SCOPE_RIGHT     319
 #define CURSOR_SCOPE_HEIGHT    (CURSOR_SCOPE_BOT - CURSOR_SCOPE_TOP)

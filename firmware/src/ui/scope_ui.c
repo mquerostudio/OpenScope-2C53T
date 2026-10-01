@@ -76,6 +76,19 @@
 _Static_assert(BADGE_ROW_Y + BADGE_H <= SCOPE_BAR_TOP,
                "badge row 1 must end above the bottom bar");
 
+/* The VISIBLE plot band ends where the upper badge row starts: the trace
+ * transform still spans SCOPE_TOP..SCOPE_BOT (the V/div geometry is asserted
+ * on it), but rows BADGE_ROW2_Y.. are always covered by the badges and the
+ * bar, and the live compositor stops there. Anything the user steers — the
+ * trigger-level marker, the volts cursors — is pinned inside the visible
+ * band, so it cannot vanish while its readout keeps changing (review
+ * 2026-10-02: H2 at y=187, the level line below the badges). */
+#define TRIG_MARK_BOT   (BADGE_ROW2_Y - 3)   /* the marker's arrow is 5 rows tall */
+#ifndef SCOPE_DEBUG_OVERLAY
+_Static_assert(CURSOR_SCOPE_BOT == BADGE_ROW2_Y - 1,
+               "volts cursors must clamp to the last visible plot row (scope_state.h)");
+#endif
+
 /*
  * How many consecutive refusals the Freq badge holds its last reading for.
  * At the measured ~46% refusal rate a hold of 8 frames makes a dropout
@@ -160,7 +173,7 @@ static void draw_trigger_indicator(const scope_state_t *ss, const theme_t *th,
                                    int16_t trig_y)
 {
     if (trig_y < SCOPE_TOP + 2) trig_y = SCOPE_TOP + 2;
-    if (trig_y > SCOPE_BOT - 3) trig_y = SCOPE_BOT - 3;
+    if (trig_y > TRIG_MARK_BOT) trig_y = TRIG_MARK_BOT;   /* pinned at the edge */
 
     /* Right-edge arrow: small triangle pointing left */
     uint16_t ax = LCD_WIDTH - 1;
@@ -516,6 +529,10 @@ static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
     const bool have2 = ss->ch2.enabled &&
                        measure_live_channel(fpga_get_ch2_buf(), &m2);
     const uint16_t na = th->text_secondary;   /* dim: nothing to report */
+    /* A channel switched off in the menu reads "off", not "--": the legend
+     * explains "--" as missing timebase/calibration, which is not why. */
+    const char *const na1 = ss->ch1.enabled ? MEAS_NA : "off";
+    const char *const na2 = ss->ch2.enabled ? MEAS_NA : "off";
     const uint8_t hide = ss->badge_hide;
     badge_cursor_t bc = { 0u };
     uint16_t x = 2, y = BADGE_ROW_Y;
@@ -594,11 +611,11 @@ static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
         }
 
         if (badge_place(&bc, hide, SCOPE_BADGE_FREQ, &x, &y)) {
-            if (freq_hz > 0.0f) {
+            if (freq_hz > 0.0f && ss->ch1.enabled) {   /* no held reading of an off channel */
                 fmt_hz(buf, sizeof(buf), freq_hz);
                 draw_one_badge(x, y, "Freq", buf, th->ch1, th);
             } else {
-                draw_one_badge(x, y, "Freq", MEAS_NA, na, th);
+                draw_one_badge(x, y, "Freq", na1, na, th);
             }
         }
     }
@@ -615,7 +632,7 @@ static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
         else           fmt_counts(buf, sizeof(buf), m1.pp_robust);
         draw_one_badge(x, y, "Vpp", buf, th->ch1, th);
     } else {
-        draw_one_badge(x, y, "Vpp", MEAS_NA, na, th);
+        draw_one_badge(x, y, "Vpp", na1, na, th);
     }
 
     if (!badge_place(&bc, hide, SCOPE_BADGE_VRMS, &x, &y)) {
@@ -625,7 +642,7 @@ static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
         else           fmt_counts(buf, sizeof(buf), (unsigned)(m1.ac_rms + 0.5f));
         draw_one_badge(x, y, "Vrms", buf, th->ch1, th);
     } else {
-        draw_one_badge(x, y, "Vrms", MEAS_NA, na, th);
+        draw_one_badge(x, y, "Vrms", na1, na, th);
     }
 
     if (!badge_place(&bc, hide, SCOPE_BADGE_DUTY, &x, &y)) {
@@ -636,13 +653,13 @@ static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
     } else {
         /* Flat/near-flat record: the mid-level threshold would be sitting
          * inside the noise, so a duty figure would be measuring dither. */
-        draw_one_badge(x, y, "Duty", MEAS_NA, na, th);
+        draw_one_badge(x, y, "Duty", na1, na, th);
     }
 
     /* ── Period, CH2, and the legend ─────────────────────────────── */
     if (!badge_place(&bc, hide, SCOPE_BADGE_PERIOD, &x, &y)) {
         /* hidden */
-    } else if (freq_hz > 0.0f) {
+    } else if (freq_hz > 0.0f && ss->ch1.enabled) {
         /*
          * SECONDS, derived as 1/Freq from the SPECTRAL estimate above — the
          * one estimator this project trusts (S3: held-out fixture, never
@@ -661,7 +678,7 @@ static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
                  (unsigned)(m1.period_samples + 0.5f));
         draw_one_badge(x, y, "Per", buf, th->ch1, th);
     } else {
-        draw_one_badge(x, y, "Per", MEAS_NA, na, th);
+        draw_one_badge(x, y, "Per", na1, na, th);
     }
 
     if (!badge_place(&bc, hide, SCOPE_BADGE_CH2PP, &x, &y)) {
@@ -672,7 +689,7 @@ static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
         else           fmt_counts(buf, sizeof(buf), m2.pp_robust);
         draw_one_badge(x, y, "CH2pp", buf, th->ch2, th);
     } else {
-        draw_one_badge(x, y, "CH2pp", MEAS_NA, na, th);
+        draw_one_badge(x, y, "CH2pp", na2, na, th);
     }
 
     /* The legend takes the rest of row 2, after the last shown badge there
@@ -686,12 +703,18 @@ static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
      * trace is real and why the missing values are missing.
      */
     {
-        const char *note = (have1 || have2) ? "cnt=ADC raw  --=no tb/cal"
-                                            : "DEMO trace - no capture";
+        /* Real or DEMO is a property of the CAPTURE, not of whether a channel
+         * produced a badge: with both channels off there are no badges, but
+         * the capture is still live and no demo trace is drawn — the legend
+         * used to claim "DEMO trace" there. draw_demo_waveform() keys on the
+         * same latch. */
+        const bool live = scope_acquisition_ready();
+        const char *note = live ? "cnt=ADC raw  --=no tb/cal"
+                                : "DEMO trace - no capture";
         lcd_fill_rect(x, y2, (uint16_t)(LCD_WIDTH - x), BADGE_H,
                       th->background);
         if (font_string_width(note, &font_small) > LCD_WIDTH - x)
-            note = (have1 || have2) ? "--=no tb/cal" : "DEMO trace";
+            note = live ? "--=no tb/cal" : "DEMO trace";
         font_draw_string(x, y2 + 1, note, na, th->background, &font_small);
     }
 }
@@ -2359,7 +2382,7 @@ void draw_scope_live_frame(void)
      * trigger source's autofit, at the record code where the hardware fires. */
     int16_t trig_y = trigger_marker_y(ss, (ss->trigger.source == TRIG_SRC_CH2) ? &a2 : &a1);
     if (trig_y < SCOPE_TOP + 2) trig_y = SCOPE_TOP + 2;
-    if (trig_y > SCOPE_BOT - 3) trig_y = SCOPE_BOT - 3;
+    if (trig_y > TRIG_MARK_BOT) trig_y = TRIG_MARK_BOT;   /* as the full path */
     const uint16_t trig_step = (ss->focus == SCOPE_FOCUS_TRIGGER) ? 1u : 3u;   /* dot mask */
 
     int16_t p1 = 0, p2 = 0;  /* previous column's y — vertical continuity */

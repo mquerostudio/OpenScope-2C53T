@@ -143,15 +143,21 @@ static const menu_row_t tools_rows[] = {
 #if defined(GUEST_BUILD)
 /* A guest image runs under the factory IAP, which ignores our bootloader's RAM
  * magic: dfu_request_reboot() is a plain reboot there (input_handler.c, the
- * MENU+POWER note). Say exactly that rather than promise an update mode. */
-#define FWUPD_CONSEQUENCE "Reboots only. Updater: hold MENU, press POWER"
+ * MENU+POWER note). So the row is what it does — "Reboot" — and its
+ * consequence says where the updater really is, rather than a "Firmware
+ * update" label promising an update mode this build cannot enter. */
+#define FWUPD_LABEL       "Reboot"
+#define FWUPD_CONSEQUENCE "Restarts. Updater: hold MENU, press POWER"
 #else
+#define FWUPD_LABEL       "Firmware update"
 #define FWUPD_CONSEQUENCE "Reboots into the update bootloader"
 #endif
 
 static const menu_row_t sys_rows[] = {
-    CONF("Startup on boot",  R_SYS_STARTUP, "Switches it. Writes MCU flash"),
-    CONF("Firmware update",  R_SYS_FWUPD,   FWUPD_CONSEQUENCE),
+    /* Consequence text chosen at run time: it names the mode it switches TO
+     * (ui_menu_row_consequence). */
+    CONF("Startup on boot",  R_SYS_STARTUP, "Writes MCU flash"),
+    CONF(FWUPD_LABEL,        R_SYS_FWUPD,   FWUPD_CONSEQUENCE),
     CONF("Reset settings",   R_SYS_RESET,   "Erases saved settings, back to defaults"),
     ACT("About",             R_SYS_ABOUT),
     INFO("Battery",          R_SYS_BATT),
@@ -409,7 +415,10 @@ const char *ui_menu_row_value(const menu_row_t *r, char *buf, size_t n)
         if (r->id == R_T_COMP || r->id == R_T_BODE) return "DEMO";
         return NULL;
     case MENU_ROW_CONFIRM:
-        if (r->id == R_SYS_STARTUP) return startup_mode_name(startup_mode);
+        if (r->id == R_SYS_STARTUP)
+            /* Greyed in this build (ops_disabled): show what it really does
+             * at boot, not the stored record's mode that it would contradict. */
+            return BUILD_WARM_HANDOFF ? "Scope (fixed)" : startup_mode_name(startup_mode);
         return NULL;
     case MENU_ROW_INFO:
         if (r->id == R_SYS_BATT) {
@@ -439,7 +448,7 @@ const char *ui_menu_row_note(const menu_row_t *r)
         return "Applies when the menu closes";
 #endif
     case R_CH1_EN: case R_CH2_EN:
-        return "Hides the trace and its readings";
+        return "Hides the trace; its badges read \"off\"";
     case R_CH1_PROBE: case R_CH2_PROBE:
         /* Stored, persisted, not yet applied to any number (UI map 5,
          * audit P1.1). The scaling is piece 5. */
@@ -451,7 +460,15 @@ const char *ui_menu_row_note(const menu_row_t *r)
     case R_CURSORS:
         return "MOVE also cycles them";
     case R_SCALE:
-        return "True: 1 div = the V/div shown. Needs centring";
+        /* scope_cal_true_scale_ok(): ranges whose V/div reads "--" have no
+         * gain, and True silently autofits there. */
+        return "True: 1 div = V/div, calibrated ranges only (not --)";
+    case R_M_FREQ: case R_M_VPP: case R_M_VRMS:
+    case R_M_DUTY: case R_M_PER: case R_M_CH2PP:
+        /* scope_ui.c layer 10: with cursors on, the badge rows carry the
+         * cursor readouts instead, so "Shown" would show nothing. */
+        return (scope_state_get()->cursor.mode != CURSOR_OFF)
+               ? "Cursors on: their readouts replace the badges" : NULL;
     case R_PERSIST: case R_MATH:
         return scope_acquisition_ready() ? "DEMO overlay: hidden while capture runs"
                                          : "DEMO: synthetic overlay, not your signal";
@@ -464,9 +481,15 @@ const char *ui_menu_row_note(const menu_row_t *r)
     }
 }
 
+_Static_assert(STARTUP_COUNT == 2, "the Startup consequence names the one other mode");
+
 const char *ui_menu_row_consequence(const menu_row_t *r)
 {
-    return (r != NULL && r->kind == MENU_ROW_CONFIRM) ? r->consequence : NULL;
+    if (r == NULL || r->kind != MENU_ROW_CONFIRM) return NULL;
+    if (r->id == R_SYS_STARTUP)      /* startup_mode_adjust(1) steps to the next */
+        return (startup_mode == STARTUP_SCOPE) ? "Switches to Meter. Writes MCU flash"
+                                               : "Switches to Scope. Writes MCU flash";
+    return r->consequence;
 }
 
 /* ═══════════════════════════════════════════════════════════════════

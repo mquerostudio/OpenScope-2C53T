@@ -131,6 +131,15 @@ static uint8_t scope_channel_key(scope_state_t *ss, uint8_t ch_idx)
 static void scope_step_vdiv(scope_state_t *ss, int dir)
 {
     channel_state_t *ch = (active_channel == 0) ? &ss->ch1 : &ss->ch2;
+    if (!ch->enabled) {
+        /* The bar shows only "CH2 off" for a disabled channel, so a V/div
+         * step (and the relay write behind it) would be invisible. Refuse
+         * and say how to turn it on: pressing the selected channel's key
+         * again opens its menu, Enabled first (scope_channel_key). */
+        scope_show_popup(active_channel == 0 ? "CH1 off: CH1 opens its menu"
+                                             : "CH2 off: CH2 opens its menu");
+        return;
+    }
     scope_adjust_vdiv(ch, dir);
     /* Push it to the RELAYS. Before 2026-08-20 (EXP-19) this line did
      * not exist and the button only changed the label and the
