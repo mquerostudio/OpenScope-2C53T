@@ -188,11 +188,14 @@ static void draw_frame(uint8_t view)
     }
 }
 
+static int g_release_phosphor = 1;   /* 0 = the mutant that never gives X-Y's pool back */
+
 /* The device, reduced to what touches the pool: start settled in `start`,
- * then for each view of `walk` ui_scope_set_view() under `rule` and one frame.
- * Checked right after each switch (before the frame can paper over it): a
- * spectrum view has a live FFT that SELECT can act on; no other view holds an
- * FFT claim. Returns the number of violations. */
+ * then for each view of `walk` ui_scope_set_view() under `rule` (persistence
+ * off) and one frame. Checked right after each switch (before the frame can
+ * paper over it): a spectrum view has a live FFT that SELECT can act on; no
+ * other view holds an FFT claim; and the time view leaves the pool FREE (the
+ * meter's panel only takes a free pool). Returns the number of violations. */
 static int view_walk_violations(rule_fn rule, uint8_t start, const uint8_t *walk, unsigned n)
 {
     int bad = 0;
@@ -202,6 +205,8 @@ static int view_walk_violations(rule_fn rule, uint8_t start, const uint8_t *walk
     draw_frame(view);
     for (unsigned i = 0; i < n; i++) {
         const uint8_t next = walk[i];
+        if (g_release_phosphor && scope_view_releases_phosphor(view, next, false))
+            persist_deinit();
         const scope_view_pool_action_t a = rule(view, next);
         if (a == SVP_CLAIM_FFT)   fft_start();
         if (a == SVP_RELEASE_FFT) fft_deinit();
@@ -213,6 +218,8 @@ static int view_walk_violations(rule_fn rule, uint8_t start, const uint8_t *walk
         } else if (fft_is_initialized()) {
             bad++;                                   /* a claim no view uses */
         }
+        if (view == SVP_VIEW_TIME && shared_mem_owner() != SHMEM_OWNER_NONE)
+            bad++;                                   /* a pool nobody here uses */
         draw_frame(view);
     }
     return bad;
@@ -253,6 +260,18 @@ static void test_view_rule(void)
           "negative control: the old rule's missing claim in FFT (from X-Y) went unnoticed");
     CHECK(view_walk_violations(scope_view_pool_action, SVP_VIEW_XY, to_fft, 1) == 0,
           "X-Y -> FFT must claim the FFT");
+
+    /* Leaving X-Y frees the phosphor's pool (persistence off) ... */
+    const uint8_t to_time[] = { SVP_VIEW_TIME };
+    CHECK(view_walk_violations(scope_view_pool_action, SVP_VIEW_XY, to_time, 1) == 0,
+          "X-Y -> TIME must leave the pool free");
+    CHECK(!scope_view_releases_phosphor(SVP_VIEW_XY, SVP_VIEW_TIME, true),
+          "...but not while the time view's persistence overlay is on");
+    /* MUTANT: never giving it back keeps persistence on the pool in TIME. */
+    g_release_phosphor = 0;
+    CHECK(view_walk_violations(scope_view_pool_action, SVP_VIEW_XY, to_time, 1) > 0,
+          "negative control: X-Y's pool kept after leaving X-Y went unnoticed");
+    g_release_phosphor = 1;
 }
 
 /* The blocker's own sequence through the menu, with and without the gate:

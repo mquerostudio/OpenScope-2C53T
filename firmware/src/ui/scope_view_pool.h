@@ -63,6 +63,19 @@ static inline scope_view_pool_action_t scope_view_pool_action(uint8_t prev, uint
     return SVP_KEEP;
 }
 
+/* Leaving X-Y, give back the pool its phosphor trail borrowed — unless the
+ * time view's persistence overlay is on and will keep using it. Otherwise
+ * persistence would hold the pool indefinitely (it only releases what it
+ * owns), and the meter's waveform panel, which only takes a FREE pool
+ * (meter_ui.c), would fall back to slow direct drawing after any X-Y visit.
+ * (The old TIME-based rule freed it by accident: its fft_deinit() released
+ * the pool whoever held it.) */
+static inline bool scope_view_releases_phosphor(uint8_t prev, uint8_t next,
+                                                bool persist_on)
+{
+    return prev == SVP_VIEW_XY && next != SVP_VIEW_XY && !persist_on;
+}
+
 /* May persistence be switched on while `view` is shown? Only in the time
  * view: elsewhere it would evict the FFT (spectrum views) or fight the X-Y
  * view, which borrows the same buffer for its phosphor trail. */

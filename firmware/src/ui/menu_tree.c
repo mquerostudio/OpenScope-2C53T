@@ -513,6 +513,9 @@ void ui_scope_set_view(uint8_t view)
     if (scope_view != SCOPE_VIEW_TIME)
         scope_state_get()->focus = SCOPE_FOCUS_BASE;
 
+    if (scope_view_releases_phosphor((uint8_t)prev, (uint8_t)scope_view, persist_enabled))
+        persist_deinit();            /* X-Y's borrowed pool back to free */
+
     const scope_view_pool_action_t act =
         scope_view_pool_action((uint8_t)prev, (uint8_t)scope_view);
     if (act == SVP_CLAIM_FFT) {
