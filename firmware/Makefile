@@ -48,6 +48,7 @@ C_SOURCES += src/ui/scope_timebase.c
 C_SOURCES += src/ui/scope_cursor.c
 C_SOURCES += src/ui/scope_freq.c
 C_SOURCES += src/tasks/input_handler.c
+C_SOURCES += src/tasks/system_ctl.c
 C_SOURCES += src/drivers/flash_fs.c
 C_SOURCES += src/drivers/flash_regions.c
 C_SOURCES += src/drivers/flash_regions_w25q.c
@@ -93,6 +94,10 @@ C_SOURCES += src/util/usb_evidence.c
 C_SOURCES += src/util/safe_boot.c
 C_SOURCES += src/util/cal_reference.c
 C_SOURCES += src/util/settings_store.c
+C_SOURCES += src/util/auto_shutdown.c
+C_SOURCES += src/util/power_off.c
+C_SOURCES += src/util/sound_light.c
+C_SOURCES += src/drivers/backlight.c
 C_SOURCES += src/util/screenshot.c
 C_SOURCES += src/decode/decode_uart.c
 C_SOURCES += src/decode/decode_i2c.c
@@ -653,13 +658,62 @@ $(BUILD_DIR)/test_config_persist: tests/test_config_persist.c src/util/config.c 
                                   src/util/settings_store.c src/util/settings_store.h \
                                   src/drivers/flash_regions.c src/drivers/flash_regions.h \
                                   src/ui/theme.c src/ui/scope_state.c \
-                                  src/ui/scope_cal.c src/ui/scope_timebase.c | $(BUILD_DIR)
+                                  src/ui/scope_cal.c src/ui/scope_timebase.c \
+                                  src/util/auto_shutdown.c src/util/sound_light.c | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O1 -DSETTINGS_PERSIST_WRITES=1 \
 		-Isrc/util -Isrc/drivers -Isrc/ui -Isrc/dsp \
 		$< src/util/config.c src/util/settings_store.c src/drivers/flash_regions.c \
-		src/ui/theme.c src/ui/scope_state.c src/ui/scope_cal.c src/ui/scope_timebase.c -o $@
+		src/ui/theme.c src/ui/scope_state.c src/ui/scope_cal.c src/ui/scope_timebase.c \
+		src/util/auto_shutdown.c src/util/sound_light.c -o $@
 
 test-config-persist: $(BUILD_DIR)/test_config_persist
+	$<
+
+# Reset settings (settings_factory_reset / config_erase_log): wedges the log the
+# issue-#57 way through a power-cut NOR model, then requires the reset to bring
+# saves back; also cuts the reset itself. scripts/test_system_settings.py builds
+# it in both SETTINGS_PERSIST_WRITES modes and mutates the guards.
+SETTINGS_RESET_SRCS = src/util/config.c src/util/settings_store.c src/drivers/flash_regions.c \
+                      src/ui/theme.c src/ui/scope_state.c src/ui/scope_cal.c src/ui/scope_timebase.c \
+                      src/util/auto_shutdown.c src/util/sound_light.c
+$(BUILD_DIR)/test_settings_reset: tests/test_settings_reset.c $(SETTINGS_RESET_SRCS) \
+                                  src/util/config.h src/util/settings_store.h | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O1 -DSETTINGS_PERSIST_WRITES=1 \
+		-Isrc/util -Isrc/drivers -Isrc/ui -Isrc/dsp $< $(SETTINGS_RESET_SRCS) -o $@
+
+.PHONY: test-settings-reset
+test-settings-reset: $(BUILD_DIR)/test_settings_reset
+	$<
+
+# Auto power-off idle timer (pure): never early, once per idle, Off and unknown
+# values never fire, inhibitors hold it off and restart the window, tick wrap.
+$(BUILD_DIR)/test_auto_shutdown: tests/test_auto_shutdown.c src/util/auto_shutdown.c \
+                                 src/util/auto_shutdown.h | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O1 -Isrc/util $< src/util/auto_shutdown.c -o $@
+
+.PHONY: test-auto-shutdown
+test-auto-shutdown: $(BUILD_DIR)/test_auto_shutdown
+	$<
+
+# Orderly power-off (pure): what holds auto power-off off (external power, a
+# USB host, ...), and the tail after PC9 LOW — never reset while POWER is held,
+# reset after a POWER hold on external power, resume after an auto power-off.
+$(BUILD_DIR)/test_power_off: tests/test_power_off.c src/util/power_off.c \
+                             src/util/power_off.h | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O1 -Isrc/util $< src/util/power_off.c -o $@
+
+.PHONY: test-power-off
+test-power-off: $(BUILD_DIR)/test_power_off
+	$<
+
+# Sound and light (pure half): buzzer on/off, the backlight levels, unknown
+# stored values never dimming, the PWM compare mapping drivers/backlight.c uses.
+$(BUILD_DIR)/test_sound_light: tests/test_sound_light.c src/util/sound_light.c \
+                               src/util/sound_light.h | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O1 -Isrc/util $< src/util/sound_light.c -o $@
+
+.PHONY: test-sound-light
+test-sound-light: $(BUILD_DIR)/test_sound_light
 	$<
 
 test-stock-meter-literals:

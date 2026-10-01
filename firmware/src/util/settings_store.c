@@ -17,6 +17,8 @@
 #include "scope_state.h"
 #include "math_channel.h"
 #include "ui.h"
+#include "auto_shutdown.h"
+#include "sound_light.h"
 
 #include <string.h>
 
@@ -58,10 +60,12 @@ static void stamp(device_config_t *cfg)
  *
  * The two functions must stay symmetric: a field captured but not applied is a
  * setting that silently does not restore, which is the exact failure this
- * whole task was fixing. Fields NOT listed here (fft_*, siggen_*, brightness,
- * language, auto-shutdown, sound) are carried through untouched — they are
- * stored and round-tripped but nothing in the firmware owns them yet, and
- * config.h says so.
+ * whole task was fixing. Fields NOT listed here (fft_*, siggen_*, language,
+ * display_persist_mode, startup_mode) are carried through untouched — they
+ * are stored and round-tripped but nothing in the firmware owns them through
+ * this record, and config.h says so. auto_shutdown_mins (auto_shutdown.c),
+ * sound_enabled and display_brightness (sound_light.c) are owned since
+ * 2026-10-02.
  * ═══════════════════════════════════════════════════════════════════ */
 
 void settings_store_capture(device_config_t *cfg)
@@ -94,6 +98,10 @@ void settings_store_capture(device_config_t *cfg)
 
     cfg->meter_submode = meter_submode;
     cfg->meter_layout  = meter_layout;
+
+    cfg->auto_shutdown_mins = auto_shutdown_get_minutes();
+    cfg->sound_enabled      = sound_light_buzzer_enabled() ? 1u : 0u;
+    cfg->display_brightness = sound_light_get_brightness();
 
     stamp(cfg);
 }
@@ -131,6 +139,19 @@ void settings_store_apply(const device_config_t *cfg)
 
     meter_submode = clamp_idx(cfg->meter_submode, METER_SUBMODE_COUNT, 0);
     meter_layout  = clamp_idx(cfg->meter_layout, METER_LAYOUT_COUNT, METER_LAYOUT_FULL);
+
+    /* Not a level -> 100 %: an unknown value must never dim the screen. That
+     * includes the 80 every record before 2026-10-02 holds (a default nothing
+     * applied); the first saved change rewrites it as 100. The backlight pin
+     * follows from the input task (system_ctl.c), not from here. */
+    sound_light_set_buzzer(cfg->sound_enabled != 0u);
+    const bool owned_record = sound_light_set_brightness(cfg->display_brightness);
+
+    /* Not one of Off/5/15/30/60 -> Off: an unknown value must never switch
+     * the device off. Nor may a pre-2026-10-02 record's 30, the old default
+     * nobody chose: such a record is the one whose brightness is not a level
+     * (it holds the old 80), so its timeout is not applied (auto_shutdown.h). */
+    (void)auto_shutdown_set_minutes(owned_record ? cfg->auto_shutdown_mins : 0u);
 
     /* Deliberately NOT restored: ss->running (a scope always boots running),
      * the cursor state, and channel position — session state, not settings.
@@ -242,6 +263,61 @@ bool settings_store_flush(uint32_t now_ms)
 }
 
 const settings_store_status_t *settings_store_get_status(void) { return &g_status; }
+
+/* ═══════════════════════════════════════════════════════════════════
+ * Reset settings
+ * ═══════════════════════════════════════════════════════════════════ */
+
+const char *settings_reset_result_name(settings_reset_result_t r)
+{
+    switch (r) {
+    case SETTINGS_RESET_OK:              return "settings reset";
+    case SETTINGS_RESET_NO_STORAGE:      return "defaults loaded (no storage)";
+    case SETTINGS_RESET_WRITES_DISABLED: return "defaults loaded (writes off)";
+    case SETTINGS_RESET_ERASE_FAILED:    return "reset failed: erase";
+    }
+    return "unknown";
+}
+
+settings_reset_result_t settings_factory_reset(void)
+{
+    settings_reset_result_t result = SETTINGS_RESET_OK;
+
+    if (!config_persist_stats()->writes_enabled) {
+        result = SETTINGS_RESET_WRITES_DISABLED;
+    } else if (!flash_regions_ready()) {
+        result = SETTINGS_RESET_NO_STORAGE;
+    } else if (config_erase_log() != FLASH_REGION_OK) {
+        /* Part of the log may be gone (the sectors above the one that failed)
+         * and what is left is a valid prefix of it, so the newest record on
+         * flash may now be an OLDER one than the live settings. Keep the live
+         * settings — the person asked for a reset and did not get one, so
+         * nothing they see should change — and forget what flash holds: the
+         * next press or flush writes them back (capture() then sees "differs
+         * from flash" and re-arms the settle window by itself). */
+        memset(&g_saved, 0, sizeof g_saved);
+        g_write_blocked = false;
+        return SETTINGS_RESET_ERASE_FAILED;
+    }
+
+    /* Defaults, exactly as a boot on a blank log produces them
+     * (config_load_or_defaults() -> config_init_defaults() -> apply). */
+    config_init_defaults(&g_live);
+    settings_store_apply(&g_live);
+
+    /* The flash is blank and a blank log boots on these same defaults, so as
+     * far as change detection is concerned they are "what flash holds": the
+     * first real change writes the first record, and no change writes
+     * nothing. What lets that first record land on a log that was wedged a
+     * moment ago (#57) is the erase itself: a write block left set by the
+     * wedge needs no clearing here, because with g_saved == g_live the next
+     * capture is either MATCHES_FLASH (nothing to write) or NEW_CHANGE, which
+     * lifts the block on its own (settings_store_note_change()). */
+    g_saved = g_live;
+    config_autosave_done(&g_auto);
+
+    return result;
+}
 
 /* ═══════════════════════════════════════════════════════════════════
  * Boot

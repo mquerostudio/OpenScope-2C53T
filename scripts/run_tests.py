@@ -46,6 +46,7 @@ SUITES = (
     "test_cal_backup.py",
     "test_usb_evidence.py",
     "test_safe_boot.py",
+    "test_system_settings.py",
     "test_flash_switcher.py",
     "test_flash_preflight.py",
     "test_bootloader_updater.py",

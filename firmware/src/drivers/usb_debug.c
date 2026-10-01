@@ -51,6 +51,7 @@
 #include "ui.h"
 #include "../ui/scope_state.h"
 #include "../util/settings_store.h"
+#include "../util/auto_shutdown.h"
 #include "../util/usb_evidence.h"
 #include "../util/safe_boot.h"
 #include "../ui/scope_cal.h"
@@ -3273,8 +3274,33 @@ static void cmd_settings(void)
                      (unsigned long)cs->saves_failed,
                      (unsigned long)cs->saves_disabled,
                      (long)cs->last_save_status);
+    usb_debug_printf("log compactions/resets: %lu/%lu\r\n",
+                     (unsigned long)cs->compactions, (unsigned long)cs->resets);
     usb_send_str("(a change carries only if a later button press or an "
                  "orderly power-off follows it - see settings_store.h)\r\n");
+}
+
+/* `autooff [off|5|15|30|60]` — read or set the auto power-off timeout (the
+ * System menu's setting, util/auto_shutdown.h). Off by default. A change is
+ * live at once and is saved like any setting, with the next button press or
+ * orderly power-off. It cannot fire during this session: auto power-off is
+ * held while a USB host is attached or the cell is charging
+ * (util/power_off.h). A value that is not an option is refused here and
+ * changes nothing (auto_shutdown_set_minutes() would read it as Off). */
+static void cmd_autooff(const char *args)
+{
+    while (args && *args == ' ') args++;
+    if (args && *args) {
+        uint8_t m;
+        if (!auto_shutdown_parse(args, &m)) {
+            usb_send_str("usage: autooff [off|5|15|30|60]\r\n");
+            return;
+        }
+        (void)auto_shutdown_set_minutes(m);
+    }
+    usb_debug_printf("auto power-off: %s (held while USB is attached or charging; "
+                     "saved with the next press or orderly power-off)\r\n",
+                     auto_shutdown_label(auto_shutdown_get_minutes()));
 }
 
 /* `fpga scope timebase [code]` — change the timebase the way the UI button
@@ -8032,6 +8058,8 @@ static const shell_cmd_t shell_cmds[] = {
           "fpga scope softtrig [on|off|toggle]      Lock trace to trigger crossing vs free-run\r\n"),
     CMD_V("settings", cmd_settings, SC_EXACT,
           "settings                        Persistence status: bound, load result, writes, failures\r\n"),
+    CMD_A("autooff", cmd_autooff, 0,
+          "autooff [off|5|15|30|60]        Auto power-off timeout, minutes (default off)\r\n"),
     CMD_A("fpga postedge", cmd_fpga_postedge, 0,
           "fpga postedge [ms]              Poll start after a handover, ms (EXP-54; derived fill + 100)\r\n"),
     CMD_A("fpga scope hpos", cmd_fpga_scope_hpos, 0,

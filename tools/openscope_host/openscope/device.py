@@ -70,6 +70,9 @@ BENCH_SHELL = (
     "fpga scope timebase", "fpga scope range", "fpga scope center", "fpga scope vdiv",
     "fpga scope trigmode", "fpga scope level", "fpga scope edge", "fpga scope hpos",
     "fpga scope softtrig", "fpga scope graticule", "trig", "trig2", "mode",
+    # System settings in RAM, saved by the input task like a menu change; auto
+    # power-off is held while USB is attached, so it cannot end the session
+    "autooff",
     # acquisition knobs of the seam/poll experiments (EXP-29..54)
     "fpga postedge", "fpga pollgap", "fpga autowait", "fpga rearmwait", "fpga rearm",
     "fpga acqgate", "fpga acqbr", "fpga pairgap", "fpga unrotate", "fpga edgefilter",
