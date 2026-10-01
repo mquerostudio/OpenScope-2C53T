@@ -70,6 +70,14 @@ const char *menu_bright_label(uint8_t index);
 /* Footer line after "Reset settings" ran: OK, or which error. Never NULL. */
 const char *menu_reset_footer(settings_reset_result_t r);
 
+/* ── Mode row ────────────────────────────────────────────────────────── */
+
+/* Why Mode value `mode` (0 scope, 1 meter, 2 signal gen; ui.h device_mode_t)
+ * cannot be picked, or NULL. Every mode is offered in every build since the
+ * generator drives DAC2 (siggen.md); only an out-of-range value is refused. */
+#define MENU_MODE_COUNT  3u
+const char *menu_mode_option_refusal(uint8_t mode);
+
 /* ── Channel rows ────────────────────────────────────────────────────── */
 
 /* Value text of a coupling row (ch 1-based) under the label rule:

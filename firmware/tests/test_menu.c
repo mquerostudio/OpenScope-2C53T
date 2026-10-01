@@ -730,6 +730,31 @@ static void test_reset_footer(void)
     CHECK(menu_reset_footer((settings_reset_result_t)99) != NULL, "unknown result");
 }
 
+/* Mode row: every mode offered (the generator is real since siggen.md). */
+static int modes_refused(const char *(*refusal)(uint8_t))
+{
+    int n = 0;
+    for (uint8_t m = 0; m < MENU_MODE_COUNT; m++)
+        if (refusal(m) != NULL) n++;
+    return n;
+}
+
+/* The policy this replaced: warm-handoff builds refused the generator. */
+static const char *old_mode_refusal(uint8_t m)
+{
+    return (m == 2u) ? "Signal gen: not in this build" : NULL;
+}
+
+static void test_mode_row(void)
+{
+    CHECK(modes_refused(menu_mode_option_refusal) == 0, "a mode is refused");
+    CHECK(menu_mode_option_refusal(MENU_MODE_COUNT) != NULL, "out-of-range mode must be refused");
+    CHECK(modes_refused(old_mode_refusal) == 1,
+          "negative control: the old generator refusal must be caught");
+    CHECK(strstr(menu_note(MENU_NOTE_MODE), "gen") == NULL,
+          "the Mode note must not say the generator is missing");
+}
+
 /* frontend.md item 0, the label rule's own examples, plus the rest. */
 static void test_coupling_value(void)
 {
@@ -917,6 +942,7 @@ int main(void)
     test_negative_controls();
     test_system_rows();
     test_reset_footer();
+    test_mode_row();
     test_coupling_value();
     test_coupling_and_bw_apply();
     test_texts_fit();
