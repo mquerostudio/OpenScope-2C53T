@@ -13,6 +13,7 @@
  */
 
 #include "menu_tree.h"
+#include "menu_keys.h"
 
 #include "scope_state.h"
 #include "theme.h"
@@ -692,16 +693,10 @@ uint8_t ui_menu_handle_key(button_id_t b)
     if (g_screen != UI_MENU_SCREEN_LIST)
         return tool_key(b);
 
-    menu_key_t k;
-    switch (b) {
-    case BTN_UP:    k = MENU_KEY_UP;    break;
-    case BTN_DOWN:  k = MENU_KEY_DOWN;  break;
-    case BTN_LEFT:  k = MENU_KEY_LEFT;  break;
-    case BTN_RIGHT: k = MENU_KEY_RIGHT; break;
-    case BTN_OK:    k = MENU_KEY_OK;    break;
-    case BTN_MENU:  k = MENU_KEY_MENU;  break;
-    default:        return UI_MENU_NO_REDRAW;   /* other keys mean nothing here */
-    }
+    /* Every key reaches the navigator (menu_keys.h): a non-menu key must
+     * still cancel a pending confirmation, as the hint promises — dropping it
+     * here left "Firmware update" armed under "any other key:Cancel". */
+    const menu_key_t k = menu_key_for_button(b);
 
     if (!menu_is_open(&g_nav))           /* opened by the shell, say */
         menu_open(&g_nav, &root_page);

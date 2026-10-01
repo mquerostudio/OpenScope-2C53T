@@ -16,6 +16,8 @@
  *                arms a CONFIRM row (a second OK runs it).
  *   MENU         cancels a pending confirmation; otherwise goes back one
  *                level; at the floor level it closes the menu.
+ *   OTHER        every other front-panel key but POWER (menu_keys.h): it
+ *                cancels a pending confirmation and otherwise does nothing.
  *
  * DISABLED ROWS ARE SHOWN, SELECTABLE AND NOT ACTIONABLE (the choice the task
  * left open). Skipping them would hide the reason, and the reason is the
@@ -94,6 +96,7 @@ typedef enum {
     MENU_KEY_RIGHT,
     MENU_KEY_OK,
     MENU_KEY_MENU,
+    MENU_KEY_OTHER,     /* any other button: cancels a confirmation, no more */
 } menu_key_t;
 
 typedef enum {

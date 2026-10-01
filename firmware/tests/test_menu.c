@@ -10,7 +10,10 @@
  *   2. LEFT/RIGHT change ENUM values in place, wrapping by default, clamping
  *      with MENU_F_CLAMP, and stepping OVER options that are not available.
  *   3. A CONFIRM row needs a second OK; MENU cancels it, and so does any other
- *      key — without also doing what that key would normally do.
+ *      key — without also doing what that key would normally do. "Any other
+ *      key" means every front-panel button but POWER: the device's own
+ *      button -> menu key map (menu_keys.h) is checked to be total, so a
+ *      non-menu button reaches the navigator as MENU_KEY_OTHER.
  *   4. Disabled rows are shown and selectable but never act: every acting key
  *      returns MENU_FX_REFUSED with the row's reason.
  *   5. MENU goes back one level, closes at the floor; a shortcut opened with
@@ -25,6 +28,7 @@
  */
 
 #include "../src/ui/menu.h"
+#include "../src/ui/menu_keys.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -282,6 +286,76 @@ static void test_confirm(void)
     fx = press(&n, MENU_KEY_OK);
     CHECK(fx.kind == MENU_FX_ARMED, "...so the next OK is a first OK again");
     press(&n, MENU_KEY_MENU);
+
+    /* A non-menu key (SELECT, CH1, ...) cancels too, and otherwise is inert. */
+    press(&n, MENU_KEY_OK);
+    fx = press(&n, MENU_KEY_OTHER);
+    CHECK(fx.kind == MENU_FX_CANCELLED && !menu_is_armed(&n) && menu_selected(&n) == R_CONF,
+          "OTHER while armed cancels, clears the arm, does not move");
+    fx = press(&n, MENU_KEY_OK);
+    CHECK(fx.kind == MENU_FX_ARMED, "after OTHER the next OK is a first OK again");
+    press(&n, MENU_KEY_MENU);
+    const uint8_t depth = n.depth, sel = menu_selected(&n);
+    fx = press(&n, MENU_KEY_OTHER);
+    CHECK(fx.kind == MENU_FX_NONE && menu_is_open(&n) && n.depth == depth &&
+          menu_selected(&n) == sel && !menu_is_armed(&n),
+          "OTHER with nothing armed changes nothing");
+}
+
+/* The caller this replaced: menu_tree.c dropped every button that is not a
+ * menu key BEFORE the navigator (`default: return UI_MENU_NO_REDRAW`). */
+static int old_caller_feeds(button_id_t b, menu_key_t *k)
+{
+    const menu_key_t m = menu_key_for_button(b);
+    if (m == MENU_KEY_OTHER) return 0;          /* dropped */
+    *k = m;
+    return 1;
+}
+
+static int new_caller_feeds(button_id_t b, menu_key_t *k)
+{
+    *k = menu_key_for_button(b);
+    return 1;
+}
+
+/* The reviewer's repro on a confirm row: OK (arm), <b>, OK. Returns 1 if the
+ * action ran — i.e. <b> did NOT cancel. */
+static int action_runs_after(int (*feed)(button_id_t, menu_key_t *), button_id_t b)
+{
+    menu_nav_t n;
+    menu_open(&n, &root_page);
+    goto_row(&n, R_CONF);
+    press(&n, MENU_KEY_OK);
+    menu_key_t k;
+    if (feed(b, &k)) press(&n, k);
+    return press(&n, MENU_KEY_OK).kind == MENU_FX_ACTION;
+}
+
+static void test_button_map_is_total(void)
+{
+    static const struct { button_id_t b; menu_key_t k; } menu_buttons[] = {
+        { BTN_UP, MENU_KEY_UP }, { BTN_DOWN, MENU_KEY_DOWN }, { BTN_LEFT, MENU_KEY_LEFT },
+        { BTN_RIGHT, MENU_KEY_RIGHT }, { BTN_OK, MENU_KEY_OK }, { BTN_MENU, MENU_KEY_MENU },
+    };
+    for (unsigned i = 0; i < sizeof menu_buttons / sizeof menu_buttons[0]; i++)
+        CHECK(menu_key_for_button(menu_buttons[i].b) == menu_buttons[i].k,
+              "button %d maps to the wrong menu key", (int)menu_buttons[i].b);
+
+    /* Every other button (POWER never reaches the menu: input_handler.c). */
+    static const button_id_t others[] = { BTN_CH1, BTN_CH2, BTN_MOVE, BTN_SELECT,
+                                          BTN_TRIGGER, BTN_PRM, BTN_AUTO, BTN_SAVE };
+    int old_runs = 0;
+    for (unsigned i = 0; i < sizeof others / sizeof others[0]; i++) {
+        CHECK(menu_key_for_button(others[i]) == MENU_KEY_OTHER,
+              "button %d must reach the navigator as OTHER", (int)others[i]);
+        CHECK(!action_runs_after(new_caller_feeds, others[i]),
+              "OK, button %d, OK ran the confirmed action", (int)others[i]);
+        old_runs += action_runs_after(old_caller_feeds, others[i]);
+    }
+    /* NEGATIVE CONTROL: the old caller lets every one of them through. */
+    CHECK(old_runs == (int)(sizeof others / sizeof others[0]),
+          "negative control: the old caller must let OK, <non-menu key>, OK run "
+          "(caught %d of %u)", old_runs, (unsigned)(sizeof others / sizeof others[0]));
 }
 
 static void test_disabled_rows(void)
@@ -414,6 +488,7 @@ int main(void)
     test_wrap_and_scroll();
     test_enum_left_right();
     test_confirm();
+    test_button_map_is_total();
     test_disabled_rows();
     test_submenu_and_back();
     test_open_at_shortcut();

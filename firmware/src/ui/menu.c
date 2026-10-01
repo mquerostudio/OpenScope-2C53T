@@ -249,6 +249,10 @@ menu_fx_t menu_input(menu_nav_t *n, const menu_ops_t *ops, menu_key_t key)
     }
 
     switch (key) {
+    case MENU_KEY_OTHER:
+        /* Only ever meaningful above, as the cancel of a confirmation. */
+        return fx_make(MENU_FX_NONE, r->id);
+
     case MENU_KEY_UP:
     case MENU_KEY_DOWN:
         if (pg->count < 2u) return fx_make(MENU_FX_NONE, r->id);
