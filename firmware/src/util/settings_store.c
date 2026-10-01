@@ -16,6 +16,7 @@
 #include "theme.h"
 #include "scope_state.h"
 #include "math_channel.h"
+#include "signal_gen.h"
 #include "ui.h"
 #include "auto_shutdown.h"
 #include "sound_light.h"
@@ -60,12 +61,14 @@ static void stamp(device_config_t *cfg)
  *
  * The two functions must stay symmetric: a field captured but not applied is a
  * setting that silently does not restore, which is the exact failure this
- * whole task was fixing. Fields NOT listed here (fft_*, siggen_*, language,
+ * whole task was fixing. Fields NOT listed here (fft_*, language,
  * display_persist_mode, startup_mode) are carried through untouched — they
  * are stored and round-tripped but nothing in the firmware owns them through
- * this record, and config.h says so. auto_shutdown_mins (auto_shutdown.c),
- * sound_enabled and display_brightness (sound_light.c) are owned since
- * 2026-10-02.
+ * this record, and config.h says so. Owned since 2026-10-02:
+ * auto_shutdown_mins (auto_shutdown.c), sound_enabled and display_brightness
+ * (sound_light.c), and the siggen_* block (signal_gen.c packs and validates it
+ * through siggen_persist_get/set, including the duty cycle in the high nibble
+ * of siggen_waveform, and never persists the output state).
  * ═══════════════════════════════════════════════════════════════════ */
 
 void settings_store_capture(device_config_t *cfg)
@@ -102,6 +105,9 @@ void settings_store_capture(device_config_t *cfg)
     cfg->auto_shutdown_mins = auto_shutdown_get_minutes();
     cfg->sound_enabled      = sound_light_buzzer_enabled() ? 1u : 0u;
     cfg->display_brightness = sound_light_get_brightness();
+
+    siggen_persist_get(&cfg->siggen_waveform, &cfg->siggen_frequency,
+                       &cfg->siggen_amplitude, &cfg->siggen_offset);
 
     stamp(cfg);
 }
@@ -152,6 +158,10 @@ void settings_store_apply(const device_config_t *cfg)
      * nobody chose: such a record is the one whose brightness is not a level
      * (it holds the old 80), so its timeout is not applied (auto_shutdown.h). */
     (void)auto_shutdown_set_minutes(owned_record ? cfg->auto_shutdown_mins : 0u);
+
+    /* Validated and clamped inside; never switches the output on. */
+    siggen_persist_set(cfg->siggen_waveform, cfg->siggen_frequency,
+                       cfg->siggen_amplitude, cfg->siggen_offset);
 
     /* Deliberately NOT restored: ss->running (a scope always boots running),
      * the cursor state, and channel position — session state, not settings.

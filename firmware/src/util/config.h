@@ -61,16 +61,18 @@
 /* All user-configurable settings.
  *
  * WHICH FIELDS ARE LIVE: settings_store.c captures and re-applies the scope
- * block, the theme, the math block, the meter block, auto_shutdown_mins
- * (auto_shutdown.c) and sound_enabled / display_brightness (sound_light.c) —
- * the last three since 2026-10-02. The FFT, signal generator, persist-mode,
- * language and startup-mode fields are stored and round-tripped but NOT
- * applied at boot — nothing owns them through this record (siggen is
- * initialised before this layer runs; the startup mode lives in MCU flash). They are listed here rather than deleted so a v3
- * record stays forward-compatible when those get wired up; do not read them
- * back expecting them to mean anything on hardware yet.
+ * block, the theme, the math block, the meter block, the signal generator
+ * block (through signal_gen.c's siggen_persist_get/set; the output on/off
+ * state is never stored), auto_shutdown_mins (auto_shutdown.c) and
+ * sound_enabled / display_brightness (sound_light.c) — the last four since
+ * 2026-10-02. The FFT, persist-mode, language and startup-mode fields are
+ * stored and round-tripped but NOT applied at boot — nothing owns them
+ * through this record (the startup mode lives in MCU flash). They are listed
+ * here rather than deleted so a v3 record stays forward-compatible when those
+ * get wired up; do not read them back expecting them to mean anything on
+ * hardware yet.
  *
- * WIRING A STORED FIELD UP (as the three above were) changes no byte of the
+ * WIRING A STORED FIELD UP (as the four above were) changes no byte of the
  * layout, so CONFIG_VERSION stays 3 and every saved record keeps loading. What
  * changes is that the value already in those records — whatever
  * config_init_defaults() put there, since nothing else ever wrote it — starts
@@ -99,7 +101,10 @@ typedef struct {
     uint8_t  fft_avg_count;
     bool     fft_max_hold;
     /* Signal Generator */
-    uint8_t  siggen_waveform;
+    uint8_t  siggen_waveform;    /* low nibble: siggen_waveform_t; high nibble:
+                                  * duty as a signed offset from 50 % in 10 %
+                                  * steps; Sine at 50 % packs to 0, the
+                                  * default (signal_gen.c pack_wave_duty) */
     float    siggen_frequency;
     float    siggen_amplitude;
     float    siggen_offset;

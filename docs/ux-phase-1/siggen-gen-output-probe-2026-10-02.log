@@ -1,0 +1,44 @@
+PRE-REGISTERED 2026-10-02 ~03:20 (CST, machine clock), unit #3, integration image. CH2 probe (x1 croc) on GEN output, CH1 BNC open.
+Question: is the GEN output driven by DAC1/PA4 (shared with the CH1 offset)?
+Method: DAC1 = 2048 at start (mem read 0x40007408). Set DAC1 via `trig raw` to 1448, 2648, 2048 (restore); 6 frames each.
+Positive control: CH1 mean must move between 1448 and 2648 (DAC1 is the CH1 offset injector, bench-validated).
+Prediction H1 (GEN = buffered DAC1): CH2 mean moves > 5 counts between 1448 and 2648.
+Prediction H0: CH2 mean moves < 2 counts. VOID if CH1 does not move > 5 counts.
+DAC1 before: 0x40007408: 00000800
+  base: frames=6 CH1 mean=  53.40 (sd 0.02)  CH2 mean= 196.25 (sd 0.03)
+['DAC1(PA4) = code 1448 (0x5A8)  ~1.166 V expected']
+  1448: frames=6 CH1 mean=  44.37 (sd 19.83)  CH2 mean= 196.30 (sd 0.07)
+['DAC1(PA4) = code 2648 (0xA58)  ~2.133 V expected']
+  2648: frames=6 CH1 mean= 129.22 (sd 0.02)  CH2 mean= 196.37 (sd 0.04)
+['DAC1(PA4) = code 2048 (0x800)  ~1.650 V expected']
+  2048: frames=6 CH1 mean=  53.45 (sd 0.05)  CH2 mean= 196.22 (sd 0.03)
+DAC1 after: 0x40007408: 00000800
+delta(2648-1448): CH1 +84.85 counts, CH2 +0.07 counts
+H0: GEN does not follow DAC1
+
+PRE-REGISTERED part B: is the GEN output driven by DAC2/PA5? (DAC2 disabled at boot, PA5 = floating input 0x4)
+Method: PA5 -> analog (GPIOA CFGLR nibble 5 = 0), DAC2 data 2048, enable DAC2 (CTRL bit16, buffer on), then data 1024, 3072, 2048; 6 frames each.
+Restore: disable DAC2 (CTRL bit16 = 0), data 0, PA5 nibble back to 4. Read back all three registers.
+Prediction H1 (GEN = buffered DAC2 + output amp): CH2 mean moves > 5 counts between 1024 and 3072.
+H0: < 2 counts (then GEN needs another enable: output switch/relay or FPGA path).
+Traceback (most recent call last):
+  File "<stdin>", line 21, in <module>
+  File "<stdin>", line 11, in rd
+  File "/Users/mquero/Documents/git/fnirsi-2c53t/OpenScope-2C53T/.claude/worktrees/integration/tools/openscope_host/openscope/device.py", line 452, in shell
+    return self._shell_once(line, timeout)
+  File "/Users/mquero/Documents/git/fnirsi-2c53t/OpenScope-2C53T/.claude/worktrees/integration/tools/openscope_host/openscope/device.py", line 477, in _shell_once
+    text = self._read_until_prompt(timeout).decode("utf-8", "replace")
+  File "/Users/mquero/Documents/git/fnirsi-2c53t/OpenScope-2C53T/.claude/worktrees/integration/tools/openscope_host/openscope/device.py", line 512, in _read_until_prompt
+    raise Timeout(f"shell: no prompt within {timeout:.1f} s (got {bytes(buf[-60:])!r})")
+openscope.device.Timeout: shell: no prompt within 5.0 s (got b'mem read 1073771520 1\r\n0xFFFFFFFC:')
+
+[~03:30] Part B attempt 1 VOID: my script passed the address in decimal; `mem read` parsed it as hex, saturated to 0xFFFFFFFC and the read faulted the MCU (guest build halts). Pinhole reset by Quero. Rerun with hex addresses, same pre-registration as above.
+before: CTRL=0x0000003D GPIOA_CFGLR=0x89404944 D2=0x0
+dac2 off: frames=6 CH1 last mean= 53.40  CH2 mean= 196.35 (sd 0.03)
+ d2=2048: frames=6 CH1 last mean= 53.43  CH2 mean= 156.24 (sd 0.03)
+ d2=1024: frames=6 CH1 last mean= 53.49  CH2 mean= 135.63 (sd 0.03)
+ d2=3072: frames=6 CH1 last mean= 53.58  CH2 mean= 176.96 (sd 0.03)
+ d2=2048: frames=6 CH1 last mean= 53.46  CH2 mean= 156.30 (sd 0.03)
+after:  CTRL=0x0000003D GPIOA_CFGLR=0x89404944 D2=0x0
+restored: frames=6 CH1 last mean= 53.40  CH2 mean= 196.33 (sd 0.02)
+delta(3072-1024) CH2 +41.34 counts -> H1: GEN follows DAC2

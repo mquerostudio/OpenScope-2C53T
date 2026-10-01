@@ -1,186 +1,219 @@
 /*
- * OpenScope 2C53T - DAC Output Driver
+ * OpenScope 2C53T - Signal generator DAC output driver (DAC channel 2, PA5)
  *
- * Continuous waveform output via DAC1 (PA4) using TMR6 + DMA2 CH3.
+ * WHICH PIN DRIVES THE GEN CONNECTOR: DAC2 / PA5 (MEASURED, 2026-10-02)
+ * ---------------------------------------------------------------------
+ * Bench, unit #3, CH2 probe on the GEN output, pre-registered; log
+ * docs/ux-phase-1/siggen-gen-output-probe-2026-10-02.log (raw log):
+ *   (A) DAC1 (PA4) stepped 1448 -> 2648 with `trig raw`: CH1 mean +84.85
+ *       counts (positive control), CH2 +0.07 counts. GEN does NOT follow DAC1.
+ *   (B) PA5 analog, DAC2 enabled (output buffer on, no trigger), D2DTH12R =
+ *       1024 / 2048 / 3072: CH2 mean 135.63 / 156.24 / 176.96 counts (sd 0.03),
+ *       linear, ~20.7 counts per 1024 codes at CH2's range in that session.
+ *       DAC2 disabled (the boot state): 196.35 counts.
+ * So the old premise -- "siggen shares DAC1/PA4 with the CH1 offset" (old
+ * versions of this file, scope_trigger.h, CLAUDE.md, dev_plan_2026-09-22
+ * item 4) -- was false for this hardware, and the June result that the jack
+ * sat at a fixed ~3.245 VDC with our DAC1 generator "on"
+ * (analysis_v120/trig_dac_bench_2026-06-13.md:20-22) is consistent with DAC2
+ * idling disabled (196 counts here sits above the 3072-code level).
+ * What is NOT measured yet: the output amplifier's gain, polarity and offset
+ * in volts, its bandwidth, and this driver's timed (TMR7 + DMA) path -- the
+ * bench drove DAC2 statically. docs/ux-phase-1/siggen.md pre-registers those.
  *
- * Signal path:
- *   TMR6 overflow → TRGO → triggers DAC1 conversion
- *   DMA2 CH3 transfers next sample from circular buffer to DAC1 data register
- *   DAC1 outputs analog voltage on PA4 (0-3.3V, 12-bit resolution)
+ * HOW THIS DRIVER DRIVES IT: STOCK'S BRING-UP (static decode, V1)
+ * ---------------------------------------------------------------
+ * reverse_engineering/analysis_v120/init_function_decompile.txt (line numbers
+ * of that file; addresses as printed there):
+ *   3166-3176  gpio_init(GPIOA, pin mask 0x20 = PA5, word 0x01030400), the
+ *              same mode word stock uses for PA4 at 2522-2533 (ANALOG, no
+ *              pull). r0 = sl = GPIOA: r8 = 0x40010800 at 3011, copied to sl
+ *              via r3 at 3015/3019.
+ *   3178-3222  TMR7 (0x40001400): DIV from SYSCLK / sample rate, PR = 1 or
+ *              0x13, SWEVT.OVFSWTR, CTRL2.PTOS = 2 (TRGO on overflow).
+ *   3226-3243  DAC CTRL channel 2 (AT32 names, at32f403a_407_dac.h):
+ *              d2trgsel = 2 (DAC_TMR7_TRGOUT_EVENT), d2trgen = 1, d2nm = 0,
+ *              d2obdis = 0 (output buffer ON), d2dmaen = 1.
+ *              (remaining_unknowns.md:495-501 calls 0x20000 "disable DMA" and
+ *              0x10000000 "buffer disable"; per the register map they are
+ *              d2obdis and d2dmaen. The raw lines are the authority.)
+ *   3244-3290  DMA2 channel 4 (0x40020444): disabled, ch4 flags cleared,
+ *              memory -> peripheral, mwidth 16, pwidth 32, mincm, circular,
+ *              paddr = 0x40007414 (D2DTH12R).
+ *   3291-3297  DMA2 src_sel1.dma_flex_en = 1, src_sel0.ch4_src = 6
+ *              (= DMA_FLEXIBLE_DAC2, at32f403a_407_dma.h:154), channel on.
+ *   3301       DAC CTRL |= 0x10000 (d2en).      3305  TMR7 CTRL1 |= 1.
  *
- * Sample rate is controlled by TMR6 period:
- *   sample_rate = APB1_clock / (prescaler × (period + 1))
- *   APB1 = 120 MHz (HCLK/2 at 240 MHz system clock)
+ * DELIBERATE DIFFERENCES FROM STOCK
+ *   - Nothing is configured at boot beyond peripheral clocks and the
+ *     (stopped) TMR7/DMA channel. Stock enables DAC2 at boot; this firmware
+ *     never has, and the bench measured that boot state. An image whose user
+ *     never presses OK leaves PA5 and DAC CTRL exactly as they were.
+ *   - OFF restores that boot state (d2en and the channel-2 config cleared,
+ *     PA5 back to floating input), so "off" is always the measured 196 counts
+ *     rather than stock's "enabled at code 0", whose jack level is unmeasured.
+ *   - The rate is planned for exact frequency (siggen_plan.c), not stock's
+ *     count*200 tiers.
+ *
+ * WHAT THIS FILE MUST NEVER TOUCH: DAC channel 1 (the CH1 offset, armed at
+ * boot by scope_trigger.c and servoed by `fpga scope center`). DAC CTRL is one
+ * register shared by both channels: bits 0..15 are scope_trigger.c's, bits
+ * 16..31 are this file's. Every CTRL write here is a read-modify-write of the
+ * channel-2 half under a short interrupt mask, and scope_trigger.c masks its
+ * own RMW the same way, so neither can write back a stale copy of the other's
+ * half. D1DTH12R and the channel-1 SWTRG bit are never written here.
  */
 
 #include "dac_output.h"
+#include "siggen_plan.h"
 #include "at32f403a_407.h"
 
-/* DMA2 Channel 3 — maps to DAC1 on AT32F403A */
-#define DMA2_CH3  ((dma_channel_type *)DMA2_CHANNEL3_BASE)
-#define DMA2_REG  ((dma_type *)DMA2_BASE)
+/* The planner and the buffer must agree on the cycle length cap. */
+typedef char dac_buffer_matches_planner[(DAC_BUFFER_SIZE == SIGGEN_MAX_SAMPLES) ? 1 : -1];
 
-/* APB1 clock = system_core_clock / 2 */
-#define APB1_CLOCK  (system_core_clock / 2)
+#define SG_TMR        TMR7
+#define SG_DMA        DMA2
+#define SG_DMA_CH     DMA2_CHANNEL4
 
-/* Waveform buffer in SRAM (DMA source) */
+/* DAC CTRL channel-2 fields (at32f403a_407_dac.h, dac ctrl_bit). */
+#define D2EN          (1u << 16)
+#define D2TRGEN       (1u << 18)
+#define D2TRGSEL_POS  19u
+#define D2DMAEN       (1u << 28)
+#define DAC_CH2_HALF  0xFFFF0000u
+#define TRGSEL_TMR7   2u   /* DAC_TMR7_TRGOUT_EVENT */
+
+/* DMA2 CLR bits for channel 4: GL/FDT/HDT/DTERR = bits 12..15. */
+#define DMA2_CH4_FLAGS (0xFu << 12)
+
+/* DMA channel CTRL (AT32 dma_channel ctrl_bit): dtd b4, lm b5, mincm b7,
+ * pwidth b9:8 = 2 (32-bit, as stock), mwidth b11:10 = 1 (16-bit). */
+#define DMA_CTRL_SIGGEN  ((1u << 4) | (1u << 5) | (1u << 7) | (2u << 8) | (1u << 10))
+
 static uint16_t dac_buffer[DAC_BUFFER_SIZE];
 static volatile bool running = false;
+static volatile bool driven  = false;   /* PA5/DAC2 taken over since last stop */
 
-/* ═══════════════════════════════════════════════════════════════════
- * Timer configuration
- * ═══════════════════════════════════════════════════════════════════ */
-
-/*
- * Configure TMR6 period for desired sample rate.
- * Uses prescaler=1 for rates ≥ 1831 Hz (120MHz / 65536).
- * Uses prescaler=8 for slower rates down to ~229 Hz.
- * Uses prescaler=64 for rates down to ~29 Hz.
- */
-static void tmr6_set_rate(uint32_t sample_rate)
+/* Channel-2-only RMW of DAC CTRL, atomic against other tasks' RMWs. */
+static void dac_ctrl_ch2(uint32_t clear, uint32_t set)
 {
-    uint16_t prescaler = 0;  /* div by (prescaler+1) */
-    uint32_t period;
-
-    if (sample_rate == 0) sample_rate = 1;
-
-    /* Try prescaler=1 first */
-    period = APB1_CLOCK / sample_rate;
-    if (period > 65536) {
-        /* Need prescaler */
-        prescaler = 7;  /* div by 8 */
-        period = APB1_CLOCK / (8 * sample_rate);
-    }
-    if (period > 65536) {
-        prescaler = 63;  /* div by 64 */
-        period = APB1_CLOCK / (64 * sample_rate);
-    }
-    if (period < 1) period = 1;
-    if (period > 65536) period = 65536;
-
-    TMR6->div = prescaler;
-    TMR6->pr = (uint16_t)(period - 1);
-
-    /* Force update so new values take effect immediately */
-    TMR6->swevt_bit.ovfswtr = 1;
+    clear &= DAC_CH2_HALF;
+    set   &= DAC_CH2_HALF;
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    DAC->ctrl = (DAC->ctrl & ~clear) | set;
+    __set_PRIMASK(primask);
 }
 
-/* ═══════════════════════════════════════════════════════════════════
- * Public API
- * ═══════════════════════════════════════════════════════════════════ */
+/* PA5 mode change, masked for the same reason as dac_ctrl_ch2(): GPIOA CFGLR
+ * is shared too. gpio_init() rewrites PA5's nibble with two plain
+ * read-modify-writes of the whole register (at32f403a_407_gpio.c, the
+ * `cfglr &=` / `cfglr |=` pair), and the TMR3 button-scan ISR reconfigures
+ * PA7 in that same register on every scan (button_scan.c matrix_scan() ->
+ * pin_input_pullup/pin_output_pp(GPIOA, PA7), from TMR3_GLOBAL_IRQHandler).
+ * Unmasked, an ISR landing between our load and store would get its PA7
+ * mode overwritten with a stale copy for one scan. Nibble values written:
+ * ANALOG = 0x0, INPUT with GPIO_PULL_NONE = 0x4 (floating), the measured boot
+ * state. The masked window is one 8-iteration loop, well under a microsecond
+ * at 240 MHz. */
+static void pa5_mode(gpio_mode_type mode)
+{
+    gpio_init_type g;
+    gpio_default_para_init(&g);          /* pull NONE */
+    g.gpio_pins = GPIO_PINS_5;
+    g.gpio_mode = mode;
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    gpio_init(GPIOA, &g);
+    __set_PRIMASK(primask);
+}
+
+uint32_t dac_output_timer_clock_hz(void)
+{
+    return siggen_tmr_clock_hz(system_core_clock, (uint8_t)CRM->cfg_bit.apb1div);
+}
 
 void dac_output_init(void)
 {
-    /* Enable peripheral clocks */
     crm_periph_clock_enable(CRM_DMA2_PERIPH_CLOCK, TRUE);
     crm_periph_clock_enable(CRM_DAC_PERIPH_CLOCK, TRUE);
-    crm_periph_clock_enable(CRM_TMR6_PERIPH_CLOCK, TRUE);
+    crm_periph_clock_enable(CRM_TMR7_PERIPH_CLOCK, TRUE);
     crm_periph_clock_enable(CRM_GPIOA_PERIPH_CLOCK, TRUE);
 
-    /* PA4 = DAC1 output: analog mode (MODE=00, CNF=00) */
-    gpio_init_type gpio_cfg;
-    gpio_default_para_init(&gpio_cfg);
-    gpio_cfg.gpio_pins = GPIO_PINS_4;
-    gpio_cfg.gpio_mode = GPIO_MODE_ANALOG;
-    gpio_init(GPIOA, &gpio_cfg);
+    /* TMR7 stopped, TRGO on overflow (stock CTRL2.PTOS = 2). No interrupt. */
+    SG_TMR->ctrl1 = 0;
+    SG_TMR->ctrl2_bit.ptos = 2;
+    SG_TMR->div = 0;
+    SG_TMR->pr  = 0xFFFF;
 
-    /* ── DAC1 configuration ── */
+    /* DMA2 CH4 stopped, stock's control word, D2DTH12R as destination. */
+    SG_DMA_CH->ctrl = 0;
+    SG_DMA->clr = DMA2_CH4_FLAGS;
+    SG_DMA_CH->ctrl  = DMA_CTRL_SIGGEN;
+    SG_DMA_CH->dtcnt = DAC_BUFFER_SIZE;
+    SG_DMA_CH->paddr = (uint32_t)&DAC->d2dth12r;
+    SG_DMA_CH->maddr = (uint32_t)dac_buffer;
 
-    /* Disable output buffer (lower impedance, direct analog out) */
-    dac_output_buffer_enable(DAC1_SELECT, FALSE);
+    /* Flexible request mapping, as stock: channel 4 <- DAC2. Flex mode is per
+     * controller; nothing else in this firmware uses DMA2 (its only other
+     * client was the DAC1 path this file replaced). */
+    SG_DMA->src_sel1_bit.dma_flex_en = 1;
+    SG_DMA->src_sel0_bit.ch4_src = DMA_FLEXIBLE_DAC2;
 
-    /* Trigger source = TMR6 TRGO */
-    dac_trigger_select(DAC1_SELECT, DAC_TMR6_TRGOUT_EVENT);
-    dac_trigger_enable(DAC1_SELECT, TRUE);
-
-    /* Enable DMA for DAC1 */
-    dac_dma_enable(DAC1_SELECT, TRUE);
-
-    /* DAC1 starts DISABLED — only enabled by dac_output_start().
-     * This prevents PA4 from outputting voltage when not in siggen mode. */
-    dac_enable(DAC1_SELECT, FALSE);
-
-    /* ── DMA2 Channel 3 configuration ── */
-
-    /* Reset DMA channel */
-    DMA2_CH3->ctrl = 0;
-
-    /* Source: dac_buffer in memory (16-bit, increment) */
-    /* Dest: DAC1 12-bit right-aligned data register (16-bit, fixed) */
-    DMA2_CH3->dtcnt = DAC_BUFFER_SIZE;
-    DMA2_CH3->paddr = (uint32_t)&DAC->d1dth12r;
-    DMA2_CH3->maddr = (uint32_t)dac_buffer;
-
-    DMA2_CH3->ctrl =
-        (1 << 4)  |  /* DIR: memory → peripheral */
-        (1 << 5)  |  /* LM: circular mode */
-        (0 << 6)  |  /* PINCM: peripheral address fixed */
-        (1 << 7)  |  /* MINCM: memory address increment */
-        (1 << 8)  |  /* PWIDTH: 16-bit peripheral */
-        (0 << 9)  |  /* (PWIDTH continued) */
-        (1 << 10) |  /* MWIDTH: 16-bit memory */
-        (0 << 11) |  /* (MWIDTH continued) */
-        (2 << 12) |  /* CHPL: high priority */
-        (0 << 14);   /* M2M: not memory-to-memory */
-
-    /* ── TMR6 configuration (basic timer for DAC trigger) ── */
-
-    /* Default: 1kHz output = 256kHz sample rate */
-    TMR6->ctrl1 = 0;
-    TMR6->div = 0;                     /* prescaler = 1 */
-    TMR6->pr = (APB1_CLOCK / 256000) - 1;  /* ~468 for 256kHz */
-
-    /* Master mode: TRGO on update event (overflow) */
-    TMR6->ctrl2_bit.ptos = 2;  /* TRGO = update event */
-
-    /* Fill buffer with mid-scale initially */
-    for (int i = 0; i < DAC_BUFFER_SIZE; i++) {
-        dac_buffer[i] = 2048;
-    }
+    /* PA5 and DAC CTRL are deliberately left alone: see the header. */
+    for (int i = 0; i < DAC_BUFFER_SIZE; i++) dac_buffer[i] = 0;
+    running = false;
+    driven  = false;
 }
 
-void dac_output_start(uint32_t sample_rate)
+void dac_output_hold(void)
 {
-    /* Stop first if already running */
-    if (running) dac_output_stop();
+    SG_TMR->ctrl1_bit.tmren = 0;
+    SG_DMA_CH->ctrl_bit.chen = 0;
+}
 
-    /* Configure timer for requested sample rate */
-    tmr6_set_rate(sample_rate);
+void dac_output_start(uint16_t samples, uint16_t tmr_div, uint16_t tmr_pr)
+{
+    if (samples == 0u) return;
+    if (samples > DAC_BUFFER_SIZE) samples = DAC_BUFFER_SIZE;
 
-    /* Reset DMA transfer count */
-    DMA2_CH3->ctrl_bit.chen = 0;
-    DMA2_CH3->dtcnt = DAC_BUFFER_SIZE;
-    DMA2_CH3->maddr = (uint32_t)dac_buffer;
+    dac_output_hold();
+    SG_DMA->clr = DMA2_CH4_FLAGS;
+    SG_DMA_CH->dtcnt = samples;
+    SG_DMA_CH->maddr = (uint32_t)dac_buffer;
 
-    /* Enable DAC1 (was disabled at init) */
-    dac_enable(DAC1_SELECT, TRUE);
+    if (!driven) {
+        /* Stock order: PA5 analog, channel-2 trigger/DMA config with d2en
+         * clear, DMA channel on, then d2en in its own write, then TMR7. */
+        pa5_mode(GPIO_MODE_ANALOG);
+        dac_ctrl_ch2(DAC_CH2_HALF, (TRGSEL_TMR7 << D2TRGSEL_POS) | D2TRGEN | D2DMAEN);
+    }
+    SG_DMA_CH->ctrl_bit.chen = 1;
+    if (!driven) {
+        dac_ctrl_ch2(0, D2EN);
+        driven = true;
+    }
 
-    /* Enable DMA channel */
-    DMA2_CH3->ctrl_bit.chen = 1;
-
-    /* Start TMR6 */
-    TMR6->ctrl1_bit.tmren = 1;
+    SG_TMR->div  = tmr_div;
+    SG_TMR->pr   = tmr_pr;
+    SG_TMR->cval = 0;
+    SG_TMR->swevt_bit.ovfswtr = 1;       /* load DIV now (stock: SWEVT |= 1) */
+    SG_TMR->ctrl1_bit.tmren = 1;
 
     running = true;
 }
 
 void dac_output_stop(void)
 {
-    /* Stop TMR6 */
-    TMR6->ctrl1_bit.tmren = 0;
-
-    /* Disable DMA */
-    DMA2_CH3->ctrl_bit.chen = 0;
-
-    /* Disable DAC1 — PA4 goes high-impedance */
-    dac_enable(DAC1_SELECT, FALSE);
-
+    dac_output_hold();
+    if (driven) {
+        /* Back to the measured boot state: channel 2 fully cleared (CTRL high
+         * half = 0, so CTRL reads 0x3D again), PA5 floating input. */
+        dac_ctrl_ch2(DAC_CH2_HALF, 0);
+        pa5_mode(GPIO_MODE_INPUT);
+        driven = false;
+    }
     running = false;
-}
-
-void dac_output_set_rate(uint32_t sample_rate)
-{
-    tmr6_set_rate(sample_rate);
 }
 
 uint16_t *dac_output_get_buffer(void)

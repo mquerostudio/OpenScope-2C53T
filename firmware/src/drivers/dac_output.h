@@ -1,14 +1,16 @@
 /*
- * OpenScope 2C53T - DAC Output Driver
+ * OpenScope 2C53T - Signal generator DAC output driver
  *
- * Drives the AT32F403A's 12-bit DAC1 (PA4) for signal generator output.
- * Uses TMR6 as trigger source and DMA2 Channel 3 for zero-CPU-overhead
- * continuous waveform output from a circular buffer.
+ * Drives DAC channel 2 on PA5 from a circular buffer: TMR7 TRGO triggers each
+ * conversion and DMA2 channel 4 (flexible request = DAC2) feeds the next
+ * sample. PA5/DAC2 drives the GEN connector (bench-measured on unit #3,
+ * 2026-10-02, docs/ux-phase-1/siggen-gen-output-probe-2026-10-02.log); DAC1
+ * (PA4) is the CH1 offset reference and is never touched here. dac_output.c
+ * has the evidence and the stock decode it follows.
  *
- * Architecture:
- *   siggen_fill_buffer() → dac_buffer[256] → DMA2 CH3 → DAC1 → PA4
- *                                              ↑
- *                                         TMR6 TRGO trigger
+ *   signal_gen.c -> dac_buffer[N] -> DMA2 CH4 -> DAC D2DTH12R -> DAC2 -> PA5
+ *                                        ^
+ *                                    TMR7 TRGO
  */
 
 #ifndef DAC_OUTPUT_H
@@ -17,51 +19,47 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-/* Waveform buffer size — one complete cycle.
- * Output frequency = sample_rate / DAC_BUFFER_SIZE */
+/* Capacity of the sample buffer. One waveform cycle is N <= this samples. */
 #define DAC_BUFFER_SIZE  256
 
 /*
- * Initialize DAC1 hardware:
- *   - PA4 as analog output
- *   - DAC1 with TMR6 trigger
- *   - DMA2 Channel 3 in circular mode
- *   - TMR6 configured but not started
- *
- * Call once during system init, before FreeRTOS scheduler.
+ * Enable clocks and configure the (stopped) TMR7 and DMA2 channel 4. PA5 and
+ * DAC CTRL are left exactly as reset left them (PA5 floating input, DAC2
+ * disabled), so an image whose user never turns the generator on drives
+ * nothing new. Call once during system init, before the scheduler.
  */
 void dac_output_init(void);
 
 /*
- * Start continuous DAC output from the waveform buffer.
- * sample_rate: DAC conversion rate in Hz (e.g., 256000 for 1kHz sine)
- *
- * The buffer must be filled with 12-bit unsigned values (0-4095)
- * before calling this. DMA runs in circular mode — the buffer is
- * output repeatedly until dac_output_stop() is called.
+ * Start (or restart) continuous output. dac_output_get_buffer()[0..samples-1]
+ * must already hold one waveform cycle as 12-bit codes (0..4095). TMR7 is
+ * programmed with DIV = tmr_div and PR = tmr_pr, so each sample lasts
+ * (tmr_div+1)*(tmr_pr+1) ticks of dac_output_timer_clock_hz().
  */
-void dac_output_start(uint32_t sample_rate);
+void dac_output_start(uint16_t samples, uint16_t tmr_div, uint16_t tmr_pr);
 
 /*
- * Stop DAC output. Disables TMR6 and sets DAC output to mid-scale.
+ * Stop output and return to the boot state: TMR7 and DMA stopped, DAC
+ * channel 2 disabled and unconfigured, PA5 floating input. (Stock instead
+ * parks an enabled DAC2 at code 0; see dac_output.c for why we do not.)
  */
 void dac_output_stop(void);
 
 /*
- * Update the sample rate without stopping output.
- * Use when frequency changes but waveform shape stays the same.
+ * Halt TMR7 and the DMA channel without leaving the output: DAC2 stays
+ * enabled and the pin holds the last converted sample. For re-rendering the
+ * buffer between two starts, so a parameter change neither drops the pin to
+ * its off state nor emits a half-old cycle.
  */
-void dac_output_set_rate(uint32_t sample_rate);
+void dac_output_hold(void);
 
-/*
- * Get pointer to the waveform buffer for filling.
- * Buffer holds DAC_BUFFER_SIZE uint16_t values (12-bit, 0-4095).
- */
+/* Sample buffer for the caller to fill (DAC_BUFFER_SIZE uint16 codes). */
 uint16_t *dac_output_get_buffer(void);
 
-/*
- * Check if DAC output is currently active.
- */
+/* True between dac_output_start() and dac_output_stop(). */
 bool dac_output_is_running(void);
+
+/* Clock feeding TMR7, Hz, derived from the live clock tree (siggen_plan.h). */
+uint32_t dac_output_timer_clock_hz(void);
 
 #endif /* DAC_OUTPUT_H */
