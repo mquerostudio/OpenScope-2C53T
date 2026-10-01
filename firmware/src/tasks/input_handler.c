@@ -193,10 +193,12 @@ static void scope_step_trigger_x(scope_state_t *ss, int dir)
     scope_show_popup(pb);
 }
 
-/* Arrows with CURSOR focus. The pair along the cursor's own axis moves it
- * 4 px, the other pair 1 px (fine); UP and RIGHT always increase (a time
- * cursor moves right, a volts cursor moves up). Auto-repeat on the arrows
- * (button_scan.c) gives the hold-to-run. */
+/* Arrows with CURSOR focus. Both pairs move the active cursor ALONG ITS OWN
+ * AXIS (a time cursor only ever moves left/right, a volts cursor up/down):
+ * the pair that matches that axis by 4 px, the other pair by 1 px — the hint
+ * says "L/R:Move  UP/DN:1px" for a time cursor. UP and RIGHT always increase
+ * (a time cursor moves right, a volts cursor moves up). Auto-repeat on the
+ * arrows (button_scan.c) gives the hold-to-run. */
 static void scope_cursor_arrow(const scope_state_t *ss, button_id_t b)
 {
     const bool time_cursor = (ss->cursor.active == CURSOR_SEL_V1 ||
@@ -243,9 +245,12 @@ static uint8_t scope_time_key(button_id_t b, scope_state_t *ss)
             open_menu_at(UI_MENU_AT_TOP);
             return DCMD_REDRAW_ALL;
         }
+        /* Focus first, then the mode: scope_cursor_set_mode() keeps its own
+         * guard (cursors OFF never keep the arrows) live on this path too,
+         * behind the step table's identical invariant. */
+        ss->focus = r.focus;
         if (r.cursor_mode != (uint8_t)ss->cursor.mode)
             scope_cursor_set_mode((cursor_mode_t)r.cursor_mode);
-        ss->focus = r.focus;
         return DCMD_REDRAW_ALL;
     }
 

@@ -579,7 +579,12 @@ static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
                     break;
             }
         }
-        if (fe) {
+        /* The hold only advances while someone is reading it: with Freq and
+         * Per both hidden no estimate runs, and counting those frames as
+         * refusals would make a re-shown badge start from an expired hold. */
+        if (!want_hz) {
+            /* hold frozen */
+        } else if (fe) {
             freq_hz = fr.hz;
             freq_stale = 0u;
         } else if (freq_stale < FREQ_HOLD_FRAMES) {

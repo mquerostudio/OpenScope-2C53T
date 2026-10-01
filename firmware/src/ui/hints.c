@@ -35,12 +35,13 @@ static const char *const k_hints[H_COUNT] = {
     [H_BASE_RUN]   = "SEL:Meas  MOVE:Cursor  PRM:Disp  TRIG:Level  OK:Stop",
     [H_BASE_STOP]  = "STOPPED  OK:Run  SEL:Meas  MOVE:Cursor  PRM:Disp",
     [H_TRIG]       = "UP/DN:Level  L/R:Position  OK:Mode  TRIG/MENU:Done",
-    /* Cursor focus: the arrows on the cursor's own axis move it 4 px, the
-     * other pair 1 px; OK picks the next cursor; MOVE the next cursor mode. */
-    [H_CUR_V1]     = "V1  L/R:Move  UP/DN:Fine  OK:Next  MOVE:Mode",
-    [H_CUR_V2]     = "V2  L/R:Move  UP/DN:Fine  OK:Next  MOVE:Mode",
-    [H_CUR_H1]     = "H1  UP/DN:Move  L/R:Fine  OK:Next  MOVE:Mode",
-    [H_CUR_H2]     = "H2  UP/DN:Move  L/R:Fine  OK:Next  MOVE:Mode",
+    /* Cursor focus: both pairs move the cursor along its own axis — the
+     * matching pair 4 px, the other pair 1 px (input_handler.c
+     * scope_cursor_arrow); OK picks the next cursor; MOVE the next mode. */
+    [H_CUR_V1]     = "V1  L/R:Move  UP/DN:1px  OK:Next  MOVE:Mode",
+    [H_CUR_V2]     = "V2  L/R:Move  UP/DN:1px  OK:Next  MOVE:Mode",
+    [H_CUR_H1]     = "H1  UP/DN:Move  L/R:1px  OK:Next  MOVE:Mode",
+    [H_CUR_H2]     = "H2  UP/DN:Move  L/R:1px  OK:Next  MOVE:Mode",
     /* Shares its line with the FFT window name SEL cycles (status_bar.c), so
      * it leaves HINT_SPECTRUM_MAX_PX free: OK (RUN/STOP, as printed on the
      * key, in every scope view) is not repeated here. */

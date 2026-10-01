@@ -119,9 +119,12 @@ static void test_scope_time_view(void)
     c.running = 0;
     CHECK(hint_text(&c) == h, "trigger focus wins over the STOP hint");
 
-    static const struct { uint8_t sel; const char *name; const char *move; } cur[] = {
-        { HINT_SEL_V1, "V1", "L/R:Move" },  { HINT_SEL_V2, "V2", "L/R:Move" },
-        { HINT_SEL_H1, "H1", "UP/DN:Move" }, { HINT_SEL_H2, "H2", "UP/DN:Move" },
+    /* The off-axis pair nudges the SAME cursor along its own axis by 1 px
+     * (input_handler.c scope_cursor_arrow); the hint must say "1px", not a
+     * vaguer "Fine" that reads as motion on the other axis. */
+    static const struct { uint8_t sel; const char *name; const char *move; const char *nudge; } cur[] = {
+        { HINT_SEL_V1, "V1", "L/R:Move",   "UP/DN:1px" }, { HINT_SEL_V2, "V2", "L/R:Move",   "UP/DN:1px" },
+        { HINT_SEL_H1, "H1", "UP/DN:Move", "L/R:1px" },   { HINT_SEL_H2, "H2", "UP/DN:Move", "L/R:1px" },
     };
     c = scope_ctx();
     c.focus = HINT_FOCUS_CURSOR;
@@ -129,8 +132,8 @@ static void test_scope_time_view(void)
     for (unsigned i = 0; i < 4; i++) {
         c.cursor_sel = cur[i].sel;
         h = hint_text(&c);
-        CHECK(has(h, cur[i].name) && has(h, cur[i].move) && has(h, "OK:Next") &&
-              has(h, "MOVE:Mode"), "cursor %s hint: \"%s\"", cur[i].name, h);
+        CHECK(has(h, cur[i].name) && has(h, cur[i].move) && has(h, cur[i].nudge) &&
+              has(h, "OK:Next") && has(h, "MOVE:Mode"), "cursor %s hint: \"%s\"", cur[i].name, h);
     }
 
     /* Cursor focus with the cursors off is not a state the handler leaves
