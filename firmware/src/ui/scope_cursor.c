@@ -9,6 +9,7 @@
 #include "scope_cursor.h"
 
 #include "scope_cal.h"
+#include "scope_probe.h"
 #include "scope_timebase.h"
 
 #include <stdio.h>
@@ -88,6 +89,12 @@ scope_cursor_reading_t scope_cursor_one_over_dt(uint8_t tb_code, int32_t dx_px)
 scope_cursor_reading_t scope_cursor_delta_v(const scope_cursor_vmap_t *map,
                                             int32_t dy_px)
 {
+    return scope_cursor_delta_v_probe(map, PROBE_1X, dy_px);
+}
+
+scope_cursor_reading_t scope_cursor_delta_v_probe(const scope_cursor_vmap_t *map,
+                                                  probe_t probe, int32_t dy_px)
+{
     if (map == NULL || map->counts_per_pixel <= 0.0f) {
         /* The renderer's vertical transform is unknown (demo trace, no
          * capture, or cursors straddling two autofit bands with different
@@ -97,16 +104,21 @@ scope_cursor_reading_t scope_cursor_delta_v(const scope_cursor_vmap_t *map,
 
     const float counts = (float)dy_px * map->counts_per_pixel;
 
-    const float k = scope_cal_volts_per_count(map->channel, map->range_idx);
+    /* Volts at the probe tip: scope_cal's gain times the probe factor
+     * (scope_probe.c). The factor never reaches the counts fallback. */
+    const float k = scope_probe_volts_per_count(map->channel, map->range_idx,
+                                                probe);
     if (k <= 0.0f) {
-        /* Uncalibrated range (0-3 rail), or an out-of-domain channel.
-         * scope_cal returns exactly 0.0f for both, and the contract is that
-         * callers fall back to counts rather than inventing a gain. */
+        /* Uncalibrated range (0-3 rail), an out-of-domain channel, or an
+         * out-of-domain probe value. All three give exactly 0.0f, and the
+         * contract is that callers fall back to counts rather than inventing
+         * a gain. */
         return make(SCOPE_CURSOR_UNIT_COUNTS, SCOPE_CURSOR_RAW, counts);
     }
 
     return make(SCOPE_CURSOR_UNIT_VOLTS,
-                conf_from_cal(scope_cal_get_tier(map->channel, map->range_idx)),
+                conf_from_cal(scope_probe_tier(map->channel, map->range_idx,
+                                               probe)),
                 counts * k);
 }
 

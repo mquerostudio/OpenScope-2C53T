@@ -46,6 +46,9 @@ C_SOURCES += src/ui/scope_measure.c
 C_SOURCES += src/ui/scope_cal.c
 C_SOURCES += src/ui/scope_timebase.c
 C_SOURCES += src/ui/scope_cursor.c
+C_SOURCES += src/ui/scope_probe.c
+C_SOURCES += src/ui/scope_autoset.c
+C_SOURCES += src/ui/scope_why.c
 C_SOURCES += src/ui/scope_freq.c
 C_SOURCES += src/tasks/input_handler.c
 C_SOURCES += src/tasks/system_ctl.c
@@ -653,9 +656,9 @@ test-scope-timebase: $(BUILD_DIR)/test_scope_timebase
 	$<
 
 $(BUILD_DIR)/test_scope_cursor: tests/test_scope_cursor.c src/ui/scope_cursor.c src/ui/scope_cursor.h \
-                                src/ui/scope_cal.c src/ui/scope_timebase.c | $(BUILD_DIR)
+                                src/ui/scope_cal.c src/ui/scope_timebase.c src/ui/scope_probe.c | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Isrc/ui $< \
-		src/ui/scope_cursor.c src/ui/scope_cal.c src/ui/scope_timebase.c -lm -o $@
+		src/ui/scope_cursor.c src/ui/scope_cal.c src/ui/scope_timebase.c src/ui/scope_probe.c -lm -o $@
 
 # Cursor delta readouts. The cursor is the one feature whose whole purpose is
 # measurement, and its units used to come from two floats nothing ever updated.
@@ -665,6 +668,49 @@ $(BUILD_DIR)/test_scope_cursor: tests/test_scope_cursor.c src/ui/scope_cursor.c 
 # negative controls, among them the historical constants transcribed verbatim.
 .PHONY: test-scope-cursor
 test-scope-cursor: $(BUILD_DIR)/test_scope_cursor
+	$<
+
+# Probe x1/x10 (UX phase 1 item 5): x1 byte-identical to scope_cal's labels,
+# x10 multiplies volts and never counts, tier unmoved, bad probe refuses, the
+# cursor dV goes through it. Negative controls inside. Declared .PHONY on its
+# own line (see the test-fw-loader note above).
+.PHONY: test-scope-probe
+$(BUILD_DIR)/test_scope_probe: tests/test_scope_probe.c src/ui/scope_probe.c src/ui/scope_probe.h \
+                               src/ui/scope_cal.c src/ui/scope_cursor.c src/ui/scope_timebase.c | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/ui $< \
+		src/ui/scope_probe.c src/ui/scope_cal.c src/ui/scope_cursor.c src/ui/scope_timebase.c -lm -o $@
+
+test-scope-probe: $(BUILD_DIR)/test_scope_probe
+	$<
+
+# AUTOSET (UX phase 1 item 8), closed loop against a simulated front end
+# (railed NONE ranges, wrong PROVISIONAL gains, off-centre zero, noise) through
+# the firmware's own scope_measure + scope_freq. Mutation list in the file.
+.PHONY: test-scope-autoset
+$(BUILD_DIR)/test_scope_autoset: tests/test_scope_autoset.c src/ui/scope_autoset.c src/ui/scope_autoset.h \
+                                 src/ui/scope_measure.c src/ui/scope_freq.c src/ui/scope_cal.c \
+                                 src/ui/scope_timebase.c src/ui/scope_record.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/ui $< \
+		src/ui/scope_autoset.c src/ui/scope_measure.c src/ui/scope_freq.c \
+		src/ui/scope_cal.c src/ui/scope_timebase.c -lm -o $@
+
+test-scope-autoset: $(BUILD_DIR)/test_scope_autoset
+	$<
+
+# "Why not?" reasons (UX phase 1 item 10): every "--", "~", "cnt", "smp",
+# "px" the scope prints maps to a cause, checked against the real formatters
+# and the real estimator; texts fit 38 chars / 316 px of font_small (real
+# glyph advances). Mutation list in the file.
+.PHONY: test-scope-why
+SCOPE_WHY_TEST_SRCS = src/ui/scope_why.c src/ui/scope_probe.c src/ui/scope_cal.c \
+                      src/ui/scope_timebase.c src/ui/scope_cursor.c src/ui/scope_freq.c \
+                      src/ui/scope_measure.c src/ui/scope_autoset.c \
+                      src/fonts/font_small.c src/fonts/font_large.c
+$(BUILD_DIR)/test_scope_why: tests/test_scope_why.c src/ui/scope_why.h $(SCOPE_WHY_TEST_SRCS) | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/ui -Isrc/fonts $< \
+		$(SCOPE_WHY_TEST_SRCS) -lm -o $@
+
+test-scope-why: $(BUILD_DIR)/test_scope_why
 	$<
 
 $(BUILD_DIR)/test_scope_freq: tests/test_scope_freq.c src/ui/scope_freq.c src/ui/scope_freq.h | $(BUILD_DIR)

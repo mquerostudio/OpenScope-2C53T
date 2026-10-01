@@ -110,6 +110,19 @@ static bool analyse(const uint8_t *s, uint16_t n, float *bin, float *sharp)
     if (total <= 0.0f || peak == 0u || peak >= (uint16_t)(half - 1u))
         return false;
 
+    /* Bin 0 was skipped above, so it still holds the DC bin's raw REAL PART,
+     * not a power — and after mean removal and windowing that is a small
+     * number of either sign. A peak in bin 1 (less than about one cycle in
+     * the window: a slow signal at a fast timebase) used to take sqrtf() of
+     * it as its left neighbour: NaN when negative, NaN through the vertex
+     * formula into fbin, (uint32_t)NaN on the comb below, and the harmonic
+     * loop never reached `half` — the display task spun forever (found
+     * 2026-10-02 by the autoset tests; reproduced on a 0.14-period sine,
+     * tests/test_scope_freq.c). DC is discarded from the spectrum by design,
+     * so its power slot is zero. A bin-1 peak is far below MIN_BIN and is
+     * refused either way; this only makes the refusal arrive. */
+    fft_re[0] = 0.0f;
+
     /*
      * Harmonic-aware sharpness (issue #27). A real tone concentrates power in
      * its fundamental mainlobe AND at integer-multiple harmonics; counting only
@@ -140,6 +153,10 @@ static bool analyse(const uint8_t *s, uint16_t n, float *bin, float *sharp)
     const float den = a - 2.0f * b + c;
     const float frac = (den != 0.0f) ? (0.5f * (a - c) / den) : 0.0f;
     const float fbin = (float)peak + frac;
+    /* Defence in depth for the loop below, which terminates only while the
+     * comb advances: |frac| <= 0.5 for a true local maximum, so fbin >= 0.5. */
+    if (!(fbin > 0.0f))
+        return false;
 
     {
         float sig = 0.0f;
