@@ -15,6 +15,7 @@ Open-source replacement firmware for the FNIRSI 2C53T handheld oscilloscope / mu
 - [Roadmap](roadmap.md) — design sections only (region layer, user cal, stretch tracks); status moved to the README maturity matrix + specs
 - [Button Manual](button_manual.md) — Physical button layout, navigation, emulator key bindings
 - [Hardware Test Protocol](hardware_test_protocol.md) — First-flash and subsystem verification checklist
+- [Safe boot (UX phase 1)](ux-phase-1/safe-boot.md) — guest builds: a fault resets instead of freezing; two crashing boots in a row come up as a USB-only safe mode that can still `fwload`/`fwapply`; bench procedure and what is not verified on hardware
 
 ## Design
 
