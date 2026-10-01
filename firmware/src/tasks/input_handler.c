@@ -370,8 +370,8 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
             /* Screenshot: the LCD shadow as SCRNnnnn.BMP in FAT volume "2:"
              * (util/screenshot_store.h). Queued, not called here: the
              * display task runs screenshot_save() — it is the shadow's only
-             * writer, and the flash write chain needs ~1.4 KB of stack that
-             * this task (384 words) does not have. Its popup reports what
+             * writer, and the flash write chain needs ~1.1 KB of stack plus
+             * a 104 B exception frame — this task has 384 words in all. Its popup reports what
              * happened ("Saved SCRN0007.BMP", "No space", "FAT not writable",
              * "Busy", "Write failed") and is never "Saved" without a file. */
             send_cmd(dq, DCMD_SCREENSHOT);

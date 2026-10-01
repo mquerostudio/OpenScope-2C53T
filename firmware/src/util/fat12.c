@@ -6,7 +6,7 @@
  * every sector-sized operation is streamed through it, so no 4 KB image is
  * ever held in RAM (the journal sectors ARE the staging copy). Stack matters
  * as much as static RAM: from screenshot_save() down through the region layer
- * and flash_fs the deepest path is ~1.0 KB (arm-none-eabi-gcc -Os
+ * and flash_fs the deepest path is ~1.1 KB (arm-none-eabi-gcc -Os
  * -fstack-usage, 2026-10-02), plus a 104 B exception frame. It runs on the
  * display task (SAVE) or the shell task (`screen save`), 3 KB each — never on
  * the 1.5 KB input task.
