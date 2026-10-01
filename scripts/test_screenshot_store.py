@@ -273,9 +273,14 @@ MUTATIONS: tuple[Mutation, ...] = (
 # it. So every call site below must take screenshot_store_lock() first —
 # after any previous reset site in the same function, so one lock cannot
 # vouch for two paths. Review 2026-10-02 (findings 3 and 6a).
+# system_power_off() (tasks/system_ctl.c, from ux/leaf-system) is the shared
+# orderly power-off: a call to it is a power-off site for its caller, which
+# must hold the store first (the POWER countdown does). Its definition is not
+# a call, hence the lookbehind.
 RESET_CALL = re.compile(
     r"NVIC_SystemReset\(\)|dfu_request_reboot\(\)|fw_loader_apply\(\)|"
-    r"fw_loader_install_slot\(|GPIOC->clr = \(1U << 9\)")
+    r"fw_loader_install_slot\(|GPIOC->clr = \(1U << 9\)|"
+    r"(?<!void )system_power_off\(")
 LOCK_CALL = "screenshot_store_lock("
 RESET_EXEMPT = {
     "drivers/watchdog.c": "the deadline reset: the system is already wedged, nothing can wait",

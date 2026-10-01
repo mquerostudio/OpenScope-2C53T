@@ -5,6 +5,7 @@
  */
 
 #include "system_ctl.h"
+#include "screenshot_store.h"
 
 #include "auto_shutdown.h"
 #include "sound_light.h"
@@ -75,13 +76,20 @@ static void power_off_sequence(power_off_cause_t cause, QueueHandle_t dq)
     const theme_t *th = theme_get();
     const uint16_t bg = 0x0010;          /* the POWER overlay's dark background */
 
-    /* Claim the screen, as the POWER hold does before its countdown: the
-     * display task repaints live modes every 50 ms tick and would overdraw an
-     * inline overlay; ui_modal_active makes it drop all rendering, and the
-     * delay lets a frame already in flight finish. The POWER hold arrives
-     * here with the screen already claimed. */
-    if (!ui_modal_active) {
-        ui_modal_active = true;
+    /* The POWER hold arrives here holding both the screenshot store and a
+     * screen reference (input_handler.c takes them before its countdown).
+     * Auto power-off takes its own: a save in flight finishes before the
+     * rail can drop (volume "2:" must never be left mid-rewrite, and the save
+     * streams the very shadow the overlay draws into), and a modal reference
+     * makes the display task drop all rendering so the overlay is not
+     * overdrawn; the delay lets a frame already in flight finish. Both are
+     * given back if external power makes the unit resume. */
+    bool store_locked = false;
+    bool took_modal   = false;
+    if (cause == POWER_OFF_BY_IDLE) {
+        store_locked = screenshot_store_lock(SCREENSHOT_LOCK_TIMEOUT_MS);
+        ui_modal_take();
+        took_modal = true;
         vTaskDelay(pdMS_TO_TICKS(120));
     }
 
@@ -112,7 +120,12 @@ static void power_off_sequence(power_off_cause_t cause, QueueHandle_t dq)
             break;
         case POWER_OFF_RESET:
             /* A POWER hold on external power: restart, the nearest thing to
-             * "off" the rail allows. The settings were flushed above. */
+             * "off" the rail allows. The settings were flushed above. The
+             * POWER path already holds the screenshot store; the zero-wait
+             * try only matters if its bounded wait had timed out and a save
+             * has since finished (then it takes the store, so nothing new
+             * starts under the reset). */
+            (void)screenshot_store_lock(0);
             __DSB();
             NVIC_SystemReset();
             for (;;) { }
@@ -120,7 +133,8 @@ static void power_off_sequence(power_off_cause_t cause, QueueHandle_t dq)
             /* Auto power-off on external power: undo it. PC9 HIGH again
              * first, so a later unplug does not cut the unit. */
             GPIOC->scr = (1U << 9);
-            ui_modal_active = false;
+            if (took_modal) ui_modal_release();
+            if (store_locked) screenshot_store_unlock();
             if (dq != NULL) {
                 const uint8_t cmd = DCMD_REDRAW_ALL;
                 (void)xQueueSend(dq, &cmd, 0);
@@ -133,7 +147,10 @@ static void power_off_sequence(power_off_cause_t cause, QueueHandle_t dq)
 void system_power_off(void)
 {
     power_off_sequence(POWER_OFF_BY_KEY, NULL);
-    /* Not reached: after a POWER hold the tail only ever resets. */
+    /* Not reached: after a POWER hold the tail only ever resets. Should it
+     * ever be, the store is already held by the POWER path; a zero-wait try
+     * keeps a save that somehow started meanwhile from being cut. */
+    (void)screenshot_store_lock(0);
     __DSB();
     NVIC_SystemReset();
     for (;;) { }
