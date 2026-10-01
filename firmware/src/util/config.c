@@ -79,7 +79,9 @@ void config_init_defaults(device_config_t *cfg)
     cfg->startup_mode = CONFIG_MODE_MULTIMETER;
 
     /* System defaults */
-    cfg->auto_shutdown_mins = 30;
+    cfg->auto_shutdown_mins = 0;    /* Off (auto_shutdown.h). Was 30 until
+                                     * 2026-10-02, when nothing applied it —
+                                     * such records read as Off */
     cfg->sound_enabled      = 1;
 
     /* v3 block */

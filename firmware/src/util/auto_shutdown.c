@@ -6,6 +6,8 @@
 
 #include "auto_shutdown.h"
 
+#include <stddef.h>
+
 static const uint8_t k_options[AUTO_SHUTDOWN_OPTION_COUNT] = { 0u, 5u, 15u, 30u, 60u };
 static const char *const k_labels[AUTO_SHUTDOWN_OPTION_COUNT] = {
     "Off", "5 min", "15 min", "30 min", "60 min",
@@ -55,6 +57,26 @@ uint8_t auto_shutdown_step(int dir)
 uint8_t auto_shutdown_option(uint8_t i)
 {
     return (i < AUTO_SHUTDOWN_OPTION_COUNT) ? k_options[i] : 0u;
+}
+
+bool auto_shutdown_parse(const char *s, uint8_t *minutes)
+{
+    if (s == NULL || minutes == NULL) return false;
+    uint32_t v = 0;
+    uint8_t n = 0;
+    if (s[0] == 'o' && s[1] == 'f' && s[2] == 'f') {
+        n = 3;                                   /* v stays 0: Off */
+    } else {
+        while (s[n] >= '0' && s[n] <= '9' && n < 3u) {
+            v = v * 10u + (uint32_t)(s[n] - '0');
+            n++;
+        }
+        if (n == 0u) return false;
+    }
+    if (s[n] != '\0' && s[n] != ' ') return false;
+    if (v > 255u || option_index((uint8_t)v) < 0) return false;
+    *minutes = (uint8_t)v;
+    return true;
 }
 
 const char *auto_shutdown_label(uint8_t minutes)

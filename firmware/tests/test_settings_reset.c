@@ -761,8 +761,9 @@ static void test_result_names_are_distinct(void)
 static void test_system_settings_survive_a_power_cycle_and_reset_to_defaults(void)
 {
     fresh_device();
-    CHECK(auto_shutdown_get_minutes() == AUTO_SHUTDOWN_DEFAULT_MINUTES,
-          "a blank-log boot has auto-off %u, expected the default", auto_shutdown_get_minutes());
+    CHECK(AUTO_SHUTDOWN_DEFAULT_MINUTES == 0u, "the auto-off default must be Off");
+    CHECK(auto_shutdown_get_minutes() == 0u,
+          "a blank-log boot has auto-off %u, expected Off", auto_shutdown_get_minutes());
 
     CHECK(sound_light_buzzer_enabled(), "a blank-log boot has the buzzer off");
     CHECK(sound_light_get_brightness() == SOUND_LIGHT_BRIGHTNESS_FULL,
@@ -791,9 +792,10 @@ static void test_system_settings_survive_a_power_cycle_and_reset_to_defaults(voi
     CHECK(sound_light_buzzer_enabled(), "buzzer on did not survive a power cycle");
     CHECK(sound_light_get_brightness() == 25, "25 %% did not survive a power cycle");
 
+    CHECK(auto_shutdown_set_minutes(60), "60 refused");
     CHECK(settings_factory_reset() == SETTINGS_RESET_OK, "reset failed");
-    CHECK(auto_shutdown_get_minutes() == AUTO_SHUTDOWN_DEFAULT_MINUTES,
-          "reset did not restore the auto-off default");
+    CHECK(auto_shutdown_get_minutes() == 0u, "reset did not turn auto-off back Off (%u)",
+          auto_shutdown_get_minutes());
     CHECK(sound_light_buzzer_enabled(), "reset did not turn the buzzer back on");
     CHECK(sound_light_get_brightness() == SOUND_LIGHT_BRIGHTNESS_FULL,
           "reset did not restore full brightness");
@@ -841,7 +843,9 @@ static void test_a_stored_value_that_is_not_an_option_is_the_safe_state(void)
  * whose config_init_defaults() put 80 in display_brightness, 30 in
  * auto_shutdown_mins and 1 in sound_enabled — fields nothing applied. The
  * panel must stay at the full brightness it always had, the buzzer on, and
- * the 30 min auto-off is the one behaviour that appears. */
+ * auto power-off OFF: nobody chose that 30, and applying it would switch
+ * every updated unit off after 30 idle minutes. The first saved change
+ * rewrites the record as this build's own (brightness 100, auto-off Off). */
 static void test_a_record_from_before_these_settings_existed(void)
 {
     fresh_device();
@@ -860,8 +864,34 @@ static void test_a_record_from_before_these_settings_existed(void)
     CHECK(sound_light_get_brightness() == SOUND_LIGHT_BRIGHTNESS_FULL,
           "an old record's 80 dimmed the panel to %u %%", sound_light_get_brightness());
     CHECK(sound_light_buzzer_enabled(), "an old record's sound 1 muted the buzzer");
-    CHECK(auto_shutdown_get_minutes() == 30, "an old record's 30 min auto-off read as %u",
+    CHECK(auto_shutdown_get_minutes() == 0u,
+          "an old record's unchosen 30 armed auto power-off (%u min)", auto_shutdown_get_minutes());
+
+    /* The first saved change writes this build's record; it stays Off. */
+    scope_state_get()->trigger.level = 42;
+    CHECK(settings_store_flush(5000), "the first change after the update was not saved");
+    power_cycle_and_boot();
+    CHECK(auto_shutdown_get_minutes() == 0u, "auto-off came back as %u after the rewrite",
           auto_shutdown_get_minutes());
+    CHECK(sound_light_get_brightness() == SOUND_LIGHT_BRIGHTNESS_FULL, "brightness after the rewrite");
+    CHECK(scope_state_get()->trigger.level == 42 && scope_state_get()->ch1.vdiv_idx == 6,
+          "the user's settings did not survive the rewrite");
+}
+
+/* The legacy rule keys on the brightness, not on the timeout: a record written
+ * by this build carries a level, and its 30 min — the value a person picks in
+ * the menu — must load as 30. */
+static void test_a_chosen_timeout_survives_a_power_cycle(void)
+{
+    const uint8_t opts[] = { 5, 15, 30, 60 };
+    for (size_t k = 0; k < sizeof opts; k++) {
+        fresh_device();
+        CHECK(auto_shutdown_set_minutes(opts[k]), "%u refused", opts[k]);
+        CHECK(settings_store_flush(1000), "%u min was not saved", opts[k]);
+        power_cycle_and_boot();
+        CHECK(auto_shutdown_get_minutes() == opts[k], "a chosen %u min came back as %u",
+              opts[k], auto_shutdown_get_minutes());
+    }
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -904,6 +934,7 @@ int main(void)
         test_a_stored_value_that_is_not_an_option_is_the_safe_state);
     run("a record from before these settings existed",
         test_a_record_from_before_these_settings_existed);
+    run("a chosen timeout survives a power cycle", test_a_chosen_timeout_survives_a_power_cycle);
 #else
     run("a reset with writes disabled touches nothing",
         test_a_reset_with_writes_disabled_touches_nothing);

@@ -140,16 +140,18 @@ void settings_store_apply(const device_config_t *cfg)
     meter_submode = clamp_idx(cfg->meter_submode, METER_SUBMODE_COUNT, 0);
     meter_layout  = clamp_idx(cfg->meter_layout, METER_LAYOUT_COUNT, METER_LAYOUT_FULL);
 
-    /* Not one of Off/5/15/30/60 -> Off: an unknown value must never switch
-     * the device off. Every v3 record so far holds the default, 30. */
-    (void)auto_shutdown_set_minutes(cfg->auto_shutdown_mins);
-
     /* Not a level -> 100 %: an unknown value must never dim the screen. That
      * includes the 80 every record before 2026-10-02 holds (a default nothing
      * applied); the first saved change rewrites it as 100. The backlight pin
      * follows from the input task (system_ctl.c), not from here. */
     sound_light_set_buzzer(cfg->sound_enabled != 0u);
-    (void)sound_light_set_brightness(cfg->display_brightness);
+    const bool owned_record = sound_light_set_brightness(cfg->display_brightness);
+
+    /* Not one of Off/5/15/30/60 -> Off: an unknown value must never switch
+     * the device off. Nor may a pre-2026-10-02 record's 30, the old default
+     * nobody chose: such a record is the one whose brightness is not a level
+     * (it holds the old 80), so its timeout is not applied (auto_shutdown.h). */
+    (void)auto_shutdown_set_minutes(owned_record ? cfg->auto_shutdown_mins : 0u);
 
     /* Deliberately NOT restored: ss->running (a scope always boots running),
      * the cursor state, and channel position — session state, not settings.

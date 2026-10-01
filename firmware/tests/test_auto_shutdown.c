@@ -99,6 +99,30 @@ static void test_unknown_value_is_off(void)
     }
 }
 
+static void test_the_shell_argument(void)
+{
+    static const struct { const char *s; bool ok; uint8_t m; } cases[] = {
+        { "off", true, 0 }, { "0", true, 0 }, { "5", true, 5 }, { "15", true, 15 },
+        { "30", true, 30 }, { "60", true, 60 }, { "30 ", true, 30 }, { "off ", true, 0 },
+        { "10", false, 0 }, { "1", false, 0 }, { "45", false, 0 }, { "300", false, 0 },
+        { "286", false, 0 },  /* 286 & 0xFF = 30: must not wrap into an option */
+        { "5x", false, 0 }, { "offx", false, 0 }, { "of", false, 0 }, { "", false, 0 },
+        { "-5", false, 0 }, { "5000", false, 0 },
+    };
+    for (size_t k = 0; k < sizeof cases / sizeof cases[0]; k++) {
+        uint8_t m = 123;
+        bool ok = auto_shutdown_parse(cases[k].s, &m);
+        CHECK(ok == cases[k].ok, "\"%s\": %s, expected %s", cases[k].s, ok ? "accepted" : "refused",
+              cases[k].ok ? "accepted" : "refused");
+        if (cases[k].ok) {
+            CHECK(m == cases[k].m, "\"%s\" parsed as %u", cases[k].s, m);
+        } else {
+            CHECK(m == 123, "\"%s\" was refused but wrote %u", cases[k].s, m);
+        }
+    }
+    CHECK(!auto_shutdown_parse(NULL, NULL), "NULL accepted");
+}
+
 static void test_step_wraps_through_the_options(void)
 {
     CHECK(auto_shutdown_set_minutes(0), "Off refused");
@@ -212,6 +236,7 @@ int main(void)
     printf("=== auto power-off timer ===\n");
     run("options and labels", test_options_and_labels);
     run("an unknown value is Off", test_unknown_value_is_off);
+    run("the shell argument", test_the_shell_argument);
     run("step wraps through the options", test_step_wraps_through_the_options);
     run("fires at the timeout and not before", test_fires_at_the_timeout_and_not_before);
     run("fires once, and a press re-arms it", test_fires_once_and_a_press_rearms_it);

@@ -13,6 +13,16 @@
  * defaulted to 30 and was round-tripped but never applied before this module),
  * through settings_store capture/apply — so no record layout change.
  *
+ * OFF BY DEFAULT, and Off for every record written before this module: those
+ * records all hold the old default 30, which no person ever chose (nothing
+ * offered the setting), so applying it would switch every updated unit off
+ * after 30 idle minutes with no control to stop it. settings_store_apply()
+ * recognises such a record by its display_brightness, which the same builds
+ * wrote as 80 — a value no build since can write (sound_light.h levels are
+ * 25/50/75/100) — and applies Off; the first saved change rewrites both
+ * fields. The setting is reached from the System menu (the menu leaf) and the
+ * `autooff` shell command.
+ *
  * The timeout is minutes, one of AUTO_SHUTDOWN_OPTIONS (0 = Off). A stored
  * value that is not an option reads as Off: an unknown number must never make
  * the device switch itself off.
@@ -34,8 +44,9 @@
 
 /* The menu's choices, in order: Off, 5, 15, 30, 60 minutes. */
 #define AUTO_SHUTDOWN_OPTION_COUNT    5u
-#define AUTO_SHUTDOWN_DEFAULT_MINUTES 30u   /* config_init_defaults() — and what
-                                             * every saved v3 record already holds */
+#define AUTO_SHUTDOWN_DEFAULT_MINUTES 0u    /* Off: config_init_defaults(). A unit
+                                             * powers itself off only after a
+                                             * person chose a timeout */
 
 /* The current timeout in minutes, 0 = Off. */
 uint8_t auto_shutdown_get_minutes(void);
@@ -51,6 +62,12 @@ uint8_t auto_shutdown_step(int dir);
 
 /* Option i (0..AUTO_SHUTDOWN_OPTION_COUNT-1) in minutes, or 0 out of range. */
 uint8_t auto_shutdown_option(uint8_t i);
+
+/* The `autooff` shell argument: "off", or decimal minutes that are one of the
+ * options, ended by the string's end or a space. Returns false — leaving
+ * *minutes alone — for anything else, so a typo changes nothing (where
+ * auto_shutdown_set_minutes() would read it as Off). */
+bool auto_shutdown_parse(const char *s, uint8_t *minutes);
 
 /* Short label for a value: "Off", "5 min", "15 min", "30 min", "60 min"
  * ("Off" for anything that is not an option). Static strings. */

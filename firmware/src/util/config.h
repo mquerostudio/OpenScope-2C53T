@@ -111,7 +111,9 @@ typedef struct {
     uint8_t  startup_mode;       /* CONFIG_MODE_* */
     /* System */
     uint8_t  auto_shutdown_mins; /* 0=Off, 5/15/30/60 (auto_shutdown.h); any
-                                  * other value reads as Off */
+                                  * other value reads as Off, and so does any
+                                  * value in a record whose display_brightness
+                                  * is not a level (a pre-2026-10-02 record) */
     uint8_t  sound_enabled;      /* 0 = buzzer off, else on (sound_light.h) */
     /* v3 block */
     uint8_t  theme;              /* theme_id_t */
