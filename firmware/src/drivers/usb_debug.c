@@ -1486,7 +1486,7 @@ typedef struct {
 } bench_pin_t;
 
 static const bench_pin_t BENCH_PINS[] = {
-    { GPIOC, 12, "scope input coupling (HIGH = DC passes)" },
+    { GPIOC, 12, "CH1 input path select (HIGH = direct, ranges 0-4)" },
     { GPIOE,  4, "CH1 attenuator ladder bit 0" },
     { GPIOE,  5, "CH1 attenuator ladder bit 1" },
     { GPIOE,  6, "CH1 attenuator ladder bit 2" },
@@ -1498,8 +1498,8 @@ static const bench_pin_t BENCH_PINS[] = {
     { GPIOC, 11, "meter MUX enable" },
     { GPIOC,  6, "FPGA SPI enable (must be HIGH)" },
     { GPIOB,  6, "FPGA SPI3 chip select (idle HIGH)" },
-    { GPIOD, 12, "coupling (bench 2026-08-15; boots as FLOATING INPUT)" },
-    { GPIOD, 13, "coupling (bench 2026-08-15)" },
+    { GPIOD, 12, "CH1 AC/DC relay, HIGH = DC (bench 2026-08-15)" },
+    { GPIOD, 13, "CH2 AC/DC relay, HIGH = DC (stock decode, unmeasured)" },
 };
 #define BENCH_PIN_COUNT (sizeof(BENCH_PINS) / sizeof(BENCH_PINS[0]))
 
@@ -2951,6 +2951,133 @@ static void cmd_fpga_scope_vdiv(const char *args)
                      (unsigned long)chn, (unsigned long)n, vd);
 }
 
+/* ─── Coupling / 20 MHz limit (UX piece 18) ───────────────────────────────
+ * Bench path for fpga_apply_coupling() / fpga_apply_bw_limit() before the
+ * menu binding lands, and the readback EXP-69 records. Every line prints what
+ * was DRIVEN and what the MCU can see of it — the GPIOD CFGHR nibble (an AF
+ * nibble means ODT writes are ignored), ODT (the commanded level) and IDT
+ * (the pad) — never just the request. Evidence: scope_frontend_map.h. */
+static const char *const FE_TIER_NAMES[] = { "NONE", "PROVISIONAL", "MEASURED" };
+static const char *const FE_BW_RESULT_NAMES[] = {
+    "not applied", "NOT SENT (USART2 dark)", "SENT unobeyed, unverified", "REFUSED",
+};
+
+static void fe_print_coupling_pin(uint8_t ch)
+{
+    const uint8_t  pin = scope_fe_coupling_pin(ch);
+    const uint32_t m   = 1u << pin;
+    const unsigned nib = (unsigned)((GPIOD->cfghr >> ((pin - 8u) * 4u)) & 0xFu);
+
+    usb_debug_printf("PD%u cfg=0x%X%s odr=%u idr=%u", (unsigned)pin, nib,
+                     scope_fe_nibble_is_gp_pushpull_output(nib) ? "" : " (NOT a GP output)",
+                     (GPIOD->odt & m) ? 1u : 0u, (GPIOD->idt & m) ? 1u : 0u);
+}
+
+static void fe_print_coupling_status(uint8_t ch)
+{
+    const coupling_t c = fpga_coupling_in_force(ch);
+
+    usb_debug_printf("CH%u coupling in force=%s  ", (unsigned)ch,
+                     (c < COUPLING_COUNT) ? coupling_labels[c] : "never applied");
+    fe_print_coupling_pin(ch);
+    usb_debug_printf("  tier=%s\r\n", FE_TIER_NAMES[fpga_coupling_tier(ch)]);
+    if (fpga_coupling_soft_gnd(ch))
+        usb_send_str("  soft GND: relay held at DC; the record is NOT grounded, "
+                     "the UI draws the zero line and suppresses measurements\r\n");
+}
+
+/* `fpga scope coupling [<1|2> <dc|ac|gnd>]` — no argument prints both
+ * channels. On success scope_state follows, same split as `fpga scope vdiv`. */
+static void cmd_fpga_scope_coupling(const char *args)
+{
+    static const char USAGE[] = "Usage: fpga scope coupling [<1|2> <dc|ac|gnd>]\r\n";
+    uint32_t chn = 0;
+    coupling_t c;
+    const char *space;
+
+    if (args == NULL || *args == '\0') {
+        fe_print_coupling_status(1u);
+        fe_print_coupling_status(2u);
+        return;
+    }
+    space = strchr(args, ' ');
+    if (parse_int(args, &chn) != 0 || (chn != 1u && chn != 2u) || space == NULL) {
+        usb_send_str(USAGE);
+        return;
+    }
+    while (*space == ' ') space++;
+    if (strcmp(space, "dc") == 0)       c = COUPLING_DC;
+    else if (strcmp(space, "ac") == 0)  c = COUPLING_AC;
+    else if (strcmp(space, "gnd") == 0) c = COUPLING_GND;
+    else { usb_send_str(USAGE); return; }
+
+    const bool ok = fpga_apply_coupling((uint8_t)chn, c);
+    usb_debug_printf("coupling CH%lu -> %s: %s  ", (unsigned long)chn,
+                     coupling_labels[c], ok ? "driven" : "NOT SET");
+    fe_print_coupling_pin((uint8_t)chn);
+    usb_debug_printf("  relay=%s\r\n", scope_fe_coupling_relay_high(c) ? "DC" : "AC");
+    if (!ok) {
+        usb_send_str("  refused: pin not a GP push-pull output in this build, or the "
+                     "latch did not read back; scope_state unchanged\r\n");
+        return;
+    }
+    scope_state_t *ss = scope_state_get();
+    ((chn == 1u) ? &ss->ch1 : &ss->ch2)->coupling = c;
+    fe_print_coupling_status((uint8_t)chn);
+}
+
+static void fe_print_bw_status(uint8_t ch)
+{
+    usb_debug_printf("CH%u 20M requested=%s  last=%s\r\n", (unsigned)ch,
+                     fpga_bw_limit_requested(ch) ? "ON" : "OFF",
+                     FE_BW_RESULT_NAMES[fpga_bw_limit_last_result(ch)]);
+}
+
+/* `fpga scope bwlimit [<1|2> <on|off>]`. There is NO known hardware path for
+ * the 20 MHz limit (tier NONE). What this does: record the request, and send
+ * the legacy 0x1E word unobeyed iff USART2 is up (`fpga usart on`), so EXP-69
+ * can test whether that word does anything at all. Prints the exact word and
+ * the USART2 state that decided whether it left the MCU. */
+static void cmd_fpga_scope_bwlimit(const char *args)
+{
+    static const char USAGE[] = "Usage: fpga scope bwlimit [<1|2> <on|off>]\r\n";
+    uint32_t chn = 0;
+    bool on;
+    const char *space;
+
+    if (args == NULL || *args == '\0') {
+        fe_print_bw_status(1u);
+        fe_print_bw_status(2u);
+        usb_debug_printf("tier=%s (no hardware path known)  0x1E cmd_hi now=0x%02X\r\n",
+                         FE_TIER_NAMES[scope_fe_bw_limit_tier()],
+                         (unsigned)fpga_coupling_word_param());
+        return;
+    }
+    space = strchr(args, ' ');
+    if (parse_int(args, &chn) != 0 || (chn != 1u && chn != 2u) || space == NULL) {
+        usb_send_str(USAGE);
+        return;
+    }
+    while (*space == ' ') space++;
+    if (strcmp(space, "on") == 0)       on = true;
+    else if (strcmp(space, "off") == 0) on = false;
+    else { usb_send_str(USAGE); return; }
+
+    const fpga_bw_result_t r = fpga_apply_bw_limit((uint8_t)chn, on);
+    const uint32_t ctrl1 = fpga_usart_ctrl1();
+    usb_debug_printf("bwlimit CH%lu -> %s: tier=%s  word cmd_hi=0x%02X cmd_lo=0x%02X  "
+                     "USART2 CTRL1=0x%04lX (UEN=%u TE=%u) -> %s\r\n",
+                     (unsigned long)chn, on ? "ON" : "OFF",
+                     FE_TIER_NAMES[scope_fe_bw_limit_tier()],
+                     (unsigned)fpga_coupling_word_param(), (unsigned)FPGA_CMD_COUPLING,
+                     (unsigned long)ctrl1, (unsigned)((ctrl1 >> 13) & 1u), (unsigned)((ctrl1 >> 3) & 1u),
+                     FE_BW_RESULT_NAMES[r]);
+    if (r == FPGA_BW_REFUSED)
+        return;
+    scope_state_t *ss = scope_state_get();
+    ((chn == 1u) ? &ss->ch1 : &ss->ch2)->bw_limit = on;
+}
+
 /* `fpga scope range <n> <1|2|both>` — apply coarse frontend range n (0-9) to
  * one channel or, with the explicit `both` keyword, to both. The two channels
  * have independent relay banks (CH1 PC12/PE4/PE5/PE6, CH2 PA15/PB11/PB10/PA10)
@@ -3460,6 +3587,16 @@ static void cmd_fpga_scope_measure(const char *args)
     if (in_force != ss->timebase_idx)
         usb_send_str("TB MISMATCH: frequency suppressed (see fpga scope freq)\r\n");
 
+    /* Software GND (UX piece 18): the relay is held at DC, so the record still
+     * carries the input. A badge computed from it would report a live signal
+     * on a channel the user grounded — the measurements are suppressed, the
+     * raw pp counts stay (they are labelled raw). duty1_pm keeps its existing
+     * "0 = no value" convention so the M line format does not change. */
+    const bool gnd1 = fpga_coupling_soft_gnd(1u);
+    const bool gnd2 = fpga_coupling_soft_gnd(2u);
+    if (gnd1) usb_send_str("CH1 soft GND: CH1 badge values suppressed (raw pp kept)\r\n");
+    if (gnd2) usb_send_str("CH2 soft GND: CH2 badge values suppressed (raw pp kept)\r\n");
+
     const volatile uint8_t *ch1 = fpga_get_ch1_buf();
     const volatile uint8_t *ch2 = fpga_get_ch2_buf();
     if (!ch1) { usb_send_str("FPGA not initialized\r\n"); return; }
@@ -3472,23 +3609,23 @@ static void cmd_fpga_scope_measure(const char *args)
 
         char vpp1[12] = "-", vrms1[12] = "-", per[12] = "-", f[16] = "-";
         char vpp2[12] = "-";
-        if (k1 > 0.0f) {
+        if (k1 > 0.0f && !gnd1) {
             snprintf(vpp1, sizeof vpp1, "%lu",
                      (unsigned long)((float)m1.pp_robust * k1 * 1e6f + 0.5f));
             snprintf(vrms1, sizeof vrms1, "%lu",
                      (unsigned long)(m1.ac_rms * k1 * 1e6f + 0.5f));
         }
-        if (m1.period_valid)
+        if (m1.period_valid && !gnd1)
             snprintf(per, sizeof per, "%lu",
                      (unsigned long)(m1.period_samples * 100.0f + 0.5f));
-        if (tb_ok) {
+        if (tb_ok && !gnd1) {
             scope_freq_t fr;
             if (scope_freq_estimate((const uint8_t *)ch1, FPGA_ADC_BUF_SIZE,
                                     fs, &fr))
                 snprintf(f, sizeof f, "%lu",
                          (unsigned long)(fr.hz * 1000.0f + 0.5f));
         }
-        if (m2.valid && k2 > 0.0f)
+        if (m2.valid && k2 > 0.0f && !gnd2)
             snprintf(vpp2, sizeof vpp2, "%lu",
                      (unsigned long)((float)m2.pp_robust * k2 * 1e6f + 0.5f));
 
@@ -3496,10 +3633,10 @@ static void cmd_fpga_scope_measure(const char *args)
          * same convention as per1. Kept in samples, not seconds: multiply by
          * 1/fs on the host when a rate is in force. */
         char rise[12] = "-", fall[12] = "-";
-        if (m1.rise_valid)
+        if (m1.rise_valid && !gnd1)
             snprintf(rise, sizeof rise, "%lu",
                      (unsigned long)(m1.rise_samples * 100.0f + 0.5f));
-        if (m1.fall_valid)
+        if (m1.fall_valid && !gnd1)
             snprintf(fall, sizeof fall, "%lu",
                      (unsigned long)(m1.fall_samples * 100.0f + 0.5f));
 
@@ -3508,7 +3645,7 @@ static void cmd_fpga_scope_measure(const char *args)
                          "pp2=%u Vpp2_uV=%s\r\n",
                          (unsigned long)i, (unsigned)m1.pp,
                          (unsigned)m1.pp_robust, vpp1, vrms1,
-                         (unsigned long)(m1.level_valid
+                         (unsigned long)((m1.level_valid && !gnd1)
                                          ? m1.duty_pct * 10.0f + 0.5f : 0.0f),
                          per, f, rise, fall, (unsigned)m2.pp, vpp2);
         usb_delay_ms(60);
@@ -7976,6 +8113,10 @@ static const shell_cmd_t shell_cmds[] = {
           "fpga scope cal                  Dump the compiled vertical cal table (mV/count, V/div, tier)\r\n"),
     CMD_A("fpga scope vdiv", cmd_fpga_scope_vdiv, 0,
           "fpga scope vdiv <1|2> <0-9>     Set volts/div range: display AND relays together\r\n"),
+    CMD_A("fpga scope coupling", cmd_fpga_scope_coupling, 0,
+          "fpga scope coupling [<1|2> <dc|ac|gnd>]  AC/DC relay PD12/PD13 + readback; gnd = software\r\n"),
+    CMD_A("fpga scope bwlimit", cmd_fpga_scope_bwlimit, 0,
+          "fpga scope bwlimit [<1|2> <on|off>]  20M request (no hw path; legacy 0x1E iff USART2 up)\r\n"),
     CMD_A("fpga scope measure", cmd_fpga_scope_measure, 0,
           "fpga scope measure [reps]       Badge values raw (uV/permille/mHz) for bench validation\r\n"),
     CMD_A("fpga scope freq", cmd_fpga_scope_freq, 0,
