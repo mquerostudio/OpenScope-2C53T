@@ -169,7 +169,24 @@ typedef struct {
      * trigger once it is time-ordered (EXP-53, dev plan 2.3), so any column
      * is reachable at 1 sample per pixel. Not persisted. */
     int16_t         trig_x;
+
+    /* Measurement badges the user has switched OFF (Menu > Measurements),
+     * one SCOPE_BADGE_* bit each. Stored as "hidden" rather than "shown" so
+     * that zero means today's behaviour: every badge visible. That is also
+     * what a settings record written before this field existed decodes to
+     * (config.h, scope_badge_hide). Persisted. */
+    uint8_t         badge_hide;
 } scope_state_t;
+
+/* Bits of scope_state_t.badge_hide, in the order the badges are laid out. */
+#define SCOPE_BADGE_FREQ    0x01u
+#define SCOPE_BADGE_VPP     0x02u
+#define SCOPE_BADGE_VRMS    0x04u
+#define SCOPE_BADGE_DUTY    0x08u
+#define SCOPE_BADGE_PERIOD  0x10u
+#define SCOPE_BADGE_CH2PP   0x20u
+#define SCOPE_BADGE_COUNT   6u
+#define SCOPE_BADGE_ALL     0x3Fu
 
 /* ═══════════════════════════════════════════════════════════════════
  * Lookup tables (defined in scope_state.c)
@@ -213,6 +230,9 @@ void scope_toggle_running(scope_state_t *s);
 
 /* Cursor operations */
 void scope_cursor_cycle_mode(void);
+/* Set the cursor mode directly (Menu > Measurements > Cursors), selecting the
+ * first cursor of the new mode exactly as scope_cursor_cycle_mode() does. */
+void scope_cursor_set_mode(cursor_mode_t mode);
 void scope_cursor_next_sel(void);
 void scope_cursor_move(int16_t delta);
 

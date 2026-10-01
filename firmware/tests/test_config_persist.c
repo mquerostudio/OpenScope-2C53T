@@ -1000,6 +1000,7 @@ static void test_capture_apply_round_trip_is_symmetric(void)
     ss->trigger.edge = TRIG_FALLING;
     ss->trigger.source = TRIG_SRC_CH2;
     ss->trigger.level = 42;
+    ss->badge_hide = SCOPE_BADGE_VRMS | SCOPE_BADGE_CH2PP;
     theme_set(THEME_HIGH_CONTRAST);
     math_enabled = true;
     math_op = MATH_SUB;
@@ -1028,10 +1029,54 @@ static void test_capture_apply_round_trip_is_symmetric(void)
     CHECK(ss->trigger.edge == TRIG_FALLING, "trigger edge lost");
     CHECK(ss->trigger.source == TRIG_SRC_CH2, "trigger source lost");
     CHECK(ss->trigger.level == 42, "trigger level lost");
+    CHECK(ss->badge_hide == (SCOPE_BADGE_VRMS | SCOPE_BADGE_CH2PP), "badge mask lost");
     CHECK(theme_get_id() == THEME_HIGH_CONTRAST, "theme lost");
     CHECK(math_enabled && math_op == MATH_SUB, "math settings lost");
     CHECK(meter_submode == 7, "meter submode lost");
     CHECK(meter_layout == METER_LAYOUT_FUSE, "meter layout lost");
+}
+
+/* scope_badge_hide (Menu > Measurements) went into the v3 record's old
+ * alignment hole at offset 11 WITHOUT a version bump (config.h). Three things
+ * make that sound, and each is checked here rather than assumed:
+ *   1. a record written before the field existed — byte 11 zero, which the
+ *      zero-init invariant guaranteed — still loads, and shows every badge;
+ *   2. a hidden-badge choice survives a power cycle through the real store;
+ *   3. bits the menu cannot name are dropped on apply, never trusted. */
+static void test_badge_mask_lives_in_the_old_padding_byte(void)
+{
+    /* 1. An "old" record: defaults with fields changed, offset 11 forced to
+     * the zero the old writer always left there, checksum restamped. */
+    fresh_device();
+    device_config_t old;
+    config_init_defaults(&old);
+    old.scope_timebase = 14;
+    ((uint8_t *)&old)[11] = 0u;
+    CHECK(config_save(&old), "could not save the pre-field record");
+    power_cycle();
+    settings_store_init();
+    CHECK(settings_store_get_status()->load_result == CONFIG_LOAD_OK,
+          "a record from before the field must still load (got \"%s\")",
+          config_load_result_name(settings_store_get_status()->load_result));
+    CHECK(scope_state_get()->timebase_idx == 14, "the rest of the old record was not applied");
+    CHECK(scope_state_get()->badge_hide == 0u, "an old record must show every badge");
+
+    /* 2. Hide two badges, settle, power cycle. */
+    scope_state_get()->badge_hide = SCOPE_BADGE_FREQ | SCOPE_BADGE_DUTY;
+    settings_store_note_change(10000);
+    CHECK(settings_store_service(13000), "the badge change was not written");
+    power_cycle();
+    settings_store_init();
+    CHECK(scope_state_get()->badge_hide == (SCOPE_BADGE_FREQ | SCOPE_BADGE_DUTY),
+          "hidden badges did not survive a power cycle (0x%02X)", scope_state_get()->badge_hide);
+
+    /* 3. Unknown bits never reach live state. */
+    device_config_t cfg;
+    config_init_defaults(&cfg);
+    cfg.scope_badge_hide = 0xFFu;
+    settings_store_apply(&cfg);
+    CHECK(scope_state_get()->badge_hide == SCOPE_BADGE_ALL,
+          "unknown mask bits were applied (0x%02X)", scope_state_get()->badge_hide);
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -1068,6 +1113,7 @@ int main(void)
     run("autosave survives a tick wrap", test_autosave_survives_tick_wrap);
 
     run("live settings survive a power cycle", test_live_settings_survive_a_power_cycle);
+    run("badge mask lives in the old padding byte", test_badge_mask_lives_in_the_old_padding_byte);
     run("presses that change nothing never write", test_presses_that_change_nothing_never_write);
     run("a change undone before settling costs nothing",
         test_a_change_undone_before_settling_costs_nothing);

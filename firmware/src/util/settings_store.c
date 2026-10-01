@@ -87,6 +87,7 @@ void settings_store_capture(device_config_t *cfg)
     cfg->scope_trigger_edge    = (uint8_t)ss->trigger.edge;
     cfg->scope_trigger_source  = (uint8_t)ss->trigger.source;
     cfg->scope_trigger_level   = ss->trigger.level;
+    cfg->scope_badge_hide      = (uint8_t)(ss->badge_hide & SCOPE_BADGE_ALL);
 
     cfg->theme        = (uint8_t)theme_get_id();
     cfg->math_enabled = math_enabled ? 1u : 0u;
@@ -123,6 +124,10 @@ void settings_store_apply(const device_config_t *cfg)
     ss->trigger.source  = (trigger_source_t)clamp_idx(cfg->scope_trigger_source, TRIG_SRC_COUNT,
                                                       TRIG_SRC_CH1);
     ss->trigger.level   = clamp_level(cfg->scope_trigger_level);
+    /* Unknown bits are dropped, not trusted: a set bit only ever HIDES a
+     * badge, but a mask from a future layout must not hide one we cannot
+     * name in the menu. */
+    ss->badge_hide      = (uint8_t)(cfg->scope_badge_hide & SCOPE_BADGE_ALL);
 
     theme_set((theme_id_t)clamp_idx(cfg->theme, THEME_COUNT, THEME_DARK_BLUE));
 
@@ -242,6 +247,17 @@ bool settings_store_flush(uint32_t now_ms)
 }
 
 const settings_store_status_t *settings_store_get_status(void) { return &g_status; }
+
+/* Weak placeholders — see settings_store.h. Overridden by the real reset. */
+__attribute__((weak)) bool settings_factory_reset(void)
+{
+    return false;
+}
+
+__attribute__((weak)) bool settings_factory_reset_available(void)
+{
+    return false;
+}
 
 /* ═══════════════════════════════════════════════════════════════════
  * Boot

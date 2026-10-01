@@ -92,4 +92,19 @@ void settings_store_capture(device_config_t *cfg);
 
 const settings_store_status_t *settings_store_get_status(void);
 
+/* ── Factory reset (Menu > System > Reset settings) ──────────────────
+ *
+ * Erase the saved settings and return live state to defaults; also the
+ * intended recovery path for a wedged settings log (issue #57). Returns true
+ * only if the reset actually happened.
+ *
+ * NOT IMPLEMENTED YET. settings_store.c carries WEAK placeholders for both
+ * functions below: the reset refuses (returns false) and _available() says
+ * false, which is how the menu knows to show the row disabled with the reason
+ * "pending" instead of offering a button that does nothing. The real
+ * implementation (UX phase 1, piece 4) replaces both with strong definitions;
+ * nothing else needs to change for the row to come alive. */
+bool settings_factory_reset(void);
+bool settings_factory_reset_available(void);
+
 #endif /* SETTINGS_STORE_H */

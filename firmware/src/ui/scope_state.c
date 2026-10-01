@@ -88,6 +88,7 @@ void scope_state_init(scope_state_t *s)
     s->true_scale = false;
     s->soft_trigger = true;
     s->trig_x = 160;
+    s->badge_hide = 0u;   /* every measurement badge shown */
 
     /* Cursor defaults */
     s->cursor.mode   = CURSOR_OFF;
@@ -185,8 +186,13 @@ void scope_toggle_running(scope_state_t *s)
 
 void scope_cursor_cycle_mode(void)
 {
+    scope_cursor_set_mode((cursor_mode_t)((g_scope.cursor.mode + 1) % CURSOR_MODE_COUNT));
+}
+
+void scope_cursor_set_mode(cursor_mode_t mode)
+{
     cursor_state_t *c = &g_scope.cursor;
-    c->mode = (cursor_mode_t)((c->mode + 1) % CURSOR_MODE_COUNT);
+    c->mode = (mode < CURSOR_MODE_COUNT) ? mode : CURSOR_OFF;
 
     switch (c->mode) {
     case CURSOR_VERTICAL:    c->active = CURSOR_SEL_V1; break;

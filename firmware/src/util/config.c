@@ -24,6 +24,20 @@
 _Static_assert(sizeof(device_config_t) <= FLASH_REGION_RECORD_MAX,
                "device_config_t no longer fits an append record");
 
+/* scope_badge_hide was added into the alignment hole at offset 11 without a
+ * CONFIG_VERSION bump (see config.h). That is only sound while the hole is
+ * where it was and nothing else moved: a v3 record written before the field
+ * existed must still parse field-for-field. If any of these fire, the layout
+ * changed and the version must be bumped instead. */
+_Static_assert(offsetof(device_config_t, scope_trigger_edge)  == 10,
+               "v3 layout moved: bump CONFIG_VERSION");
+_Static_assert(offsetof(device_config_t, scope_badge_hide)    == 11,
+               "scope_badge_hide must occupy the old offset-11 padding byte");
+_Static_assert(offsetof(device_config_t, scope_trigger_level) == 12,
+               "v3 layout moved: bump CONFIG_VERSION");
+_Static_assert(offsetof(device_config_t, checksum) == 52 && sizeof(device_config_t) == 56,
+               "v3 record size changed: bump CONFIG_VERSION");
+
 /* The settings live in their own region. This is the ONLY place the storage
  * location is named, and it is named by id — not by address — so the region
  * table decides what is writable. Do not add a flash_regions_*_abs() call to
