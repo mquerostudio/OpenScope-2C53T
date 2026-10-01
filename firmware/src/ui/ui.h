@@ -42,6 +42,12 @@ typedef enum {
 #ifdef FEATURE_FFT
     DCMD_DRAW_FFT,
 #endif
+    /* SAVE: the display task writes the LCD shadow as SCRNnnnn.BMP
+     * (screenshot_store.h), shows the result popup and repaints. Run by the
+     * display task because it is the shadow's only writer (so the frame is
+     * complete by construction) and because the write chain needs ~1.4 KB of
+     * stack — the input task has 1.5 KB in total. */
+    DCMD_SCREENSHOT,
     /* Not a real command: what the display task rewrites a received command
      * to while ui_modal_active, so it falls through to `default:` untouched.
      * Never send this. */

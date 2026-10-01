@@ -116,6 +116,10 @@ NEVER_SHELL_ROWS = {
     "cal backup": "erases and rewrites the factory-calibration backup in the W25Q",
     "cal restore": "rewrites the MCU factory-calibration page (0x08006000)",
     "flash wtest": "erases and writes a W25Q sector",
+    "screen save": "writes a SCRNnnnn.BMP file into the W25Q FAT volume (erases and "
+                   "rewrites its FAT and root-directory sectors); the front-panel SAVE "
+                   "press does the same and is not filtered by level",
+    "screen rm": "deletes a SCRNnnnn.BMP file (rewrites the W25Q FAT and root-directory sectors)",
     "mem write": "writes any address (flash controller, GPIO, clocks, ...)",
     "mode startup": "erases and rewrites the MCU flash sector that sets what the scope boots into",
     "reboot": "reboots the scope (`reboot bootloader` = into the USB updater)",

@@ -40,6 +40,7 @@ extern void system_clock_config(void);
 #include "meter_voltage_wave.h"
 #include "flash_fs.h"
 #include "settings_store.h"
+#include "screenshot_store.h"
 #include "cal_backup.h"
 #include "usb_debug.h"
 #include "rtt.h"
@@ -574,6 +575,19 @@ static void vDisplayTask(void *pvParameters)
                 }
                 break;
 #endif
+            case DCMD_SCREENSHOT: {
+                /* SAVE (input_handler.c). The popup says what happened and
+                 * is never "Saved" without a file; the repaint is queued
+                 * like any other so it goes through REDRAW_ALL unchanged. */
+                screenshot_result_t sr;
+                char sb[32];
+                uint8_t redraw = DCMD_REDRAW_ALL;
+                (void)screenshot_save(&sr);
+                screenshot_popup_text(&sr, sb, sizeof(sb));
+                scope_show_popup(sb);
+                xQueueSend(xDisplayQueue, &redraw, 0);
+                break;
+            }
             default:
                 break;
             }

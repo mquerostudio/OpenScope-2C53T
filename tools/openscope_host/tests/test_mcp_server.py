@@ -420,10 +420,12 @@ class TestDenyListAgainstFirmwareTable(unittest.TestCase):
     # probes, fixed frontend pin patterns (meter mux-arms, meter pc11-timing),
     # streams that can outlast the 5 s shell timeout, reads with side effects
     # (mem read has no address guard; flash diag leaves the W25Q write-enable
-    # latch set), screen-capture plumbing.
+    # latch set; screen ls mounts the FAT volume, which finishes an
+    # interrupted screenshot transaction if one is pending), screen-capture
+    # plumbing.
     REVIEWED_UNSAFE_ONLY = {
         "?", "usbstat heal", "usart raw", "usart tx", "bench snapshot", "buzzer test",
-        "mem read", "flash diag", "screen dump", "screen dumpbin", "screen shadow",
+        "mem read", "flash diag", "screen dump", "screen dumpbin", "screen shadow", "screen ls",
         "fpga cmd", "fpga frame", "fpga selftest", "fpga stock diag", "fpga stock clear",
         "fpga stock set",
         "fpga stock preset", "fpga stock base2", "fpga stock state5", "fpga stock state6",

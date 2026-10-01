@@ -344,25 +344,12 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
     /* -- Save (screenshot) ---------------------------------------- */
 
     case BTN_SAVE:
-#if defined(FPGA_WARM_HANDOFF_TEST) && FPGA_WARM_HANDOFF_TEST
-        /* Warm-handoff bench build: SAVE toggles the input-routing relay
-         * PC12 for a live A/B. Bench run 4 (2026-08-12) showed the input
-         * path connected but AC-coupled — finger noise passes, DC blocked —
-         * and PC12 (driven LOW by our approximate range table) is the
-         * suspected coupling/routing select. Pure GPIO relay write (Exp C:
-         * signal relay, not a config strap); costs nothing to flip live. */
-        if (current_mode == MODE_OSCILLOSCOPE) {
-            if (GPIOC->odt & (1U << 12)) {
-                GPIOC->clr = (1U << 12);
-                scope_show_popup("PC12: LOW");
-            } else {
-                GPIOC->scr = (1U << 12);
-                scope_show_popup("PC12: HIGH");
-            }
-            send_cmd(dq, cmd);
-            break;
-        }
-#endif
+        /* The coldtrace bench builds (FPGA_WARM_HANDOFF_TEST) used to make
+         * SAVE toggle the PC12 input-routing relay here. Removed 2026-10-02
+         * (UX piece 16): SAVE is a screenshot in every build. PC12 stays
+         * reachable from the shell — `gpio set C12 0|1`, `gpio read C12` —
+         * which refuses unless PC12 is a plain output (the frontend init
+         * makes it push-pull, fpga.c). */
 #if defined(FPGA_PIN_SWEEP_BUILD) && FPGA_PIN_SWEEP_BUILD
         /* Bench build: SAVE runs the RECONFIG_N candidate pin sweep instead of
          * its normal action. Gated to a button and run from here — NOT from
@@ -380,15 +367,14 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
             meter_toggle_debug_overlay();
             send_cmd(dq, cmd);
         } else {
-            /* TODO: On real hardware, capture shadow framebuffer to SPI flash.
-             * For now, show confirmation popup — the emulator's lcd_viewer
-             * independently saves screenshots on 'S' key via its own BMP writer. */
-            static uint16_t screenshot_num = 0;
-            screenshot_num++;
-            char sb[24];
-            snprintf(sb, sizeof(sb), "SAVED #%d", screenshot_num);
-            scope_show_popup(sb);
-            send_cmd(dq, cmd);
+            /* Screenshot: the LCD shadow as SCRNnnnn.BMP in FAT volume "2:"
+             * (util/screenshot_store.h). Queued, not called here: the
+             * display task runs screenshot_save() — it is the shadow's only
+             * writer, and the flash write chain needs ~1.4 KB of stack that
+             * this task (384 words) does not have. Its popup reports what
+             * happened ("Saved SCRN0007.BMP", "No space", "FAT not writable",
+             * "Busy", "Write failed") and is never "Saved" without a file. */
+            send_cmd(dq, DCMD_SCREENSHOT);
         }
         break;
 

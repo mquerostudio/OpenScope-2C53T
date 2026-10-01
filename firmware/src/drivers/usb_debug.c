@@ -49,6 +49,7 @@
 #include "ui.h"
 #include "../ui/scope_state.h"
 #include "../util/settings_store.h"
+#include "../util/screenshot_store.h"
 #include "../util/usb_evidence.h"
 #include "../ui/scope_cal.h"
 #include "../ui/scope_freq.h"
@@ -2481,6 +2482,61 @@ static void cmd_screen_shadow(const char *args)
     }
 
     usb_send_str("Usage: screen shadow page [y]\r\n");
+}
+
+/* ── screen save / ls / rm — the SAVE button's screenshot store ─────────
+ * Same code path as BTN_SAVE (util/screenshot_store.c): freeze the display,
+ * stream the 4-bit shadow into FAT volume "2:" as SCRNnnnn.BMP. The address
+ * line is for pulling the file without a mass-storage interface (this
+ * firmware has none):  scripts/flash_capture.py <addr> <size> out.bmp
+ * when "contiguous" — which every file is unless one was deleted mid-run. */
+static void screen_print_file(const screenshot_result_t *r)
+{
+    usb_debug_printf("%s  %lu B  cluster %u  @0x%06lX%s\r\n",
+                     r->name, (unsigned long)r->size, (unsigned)r->first_cluster,
+                     (unsigned long)r->addr, r->contiguous ? "  contiguous" : "  FRAGMENTED");
+}
+
+static void cmd_screen_save(void)
+{
+    screenshot_result_t r;
+    screenshot_status_t st = screenshot_save(&r);
+    if (st != SCREENSHOT_SAVED) {
+        usb_debug_printf("screen save: %s\r\n", screenshot_status_text(st));
+        return;
+    }
+    usb_send_str("Saved ");
+    screen_print_file(&r);
+    if (r.contiguous) {
+        usb_debug_printf("  pull: python3 scripts/flash_capture.py 0x%06lX %lu %s\r\n",
+                         (unsigned long)r.addr, (unsigned long)r.size, r.name);
+    }
+}
+
+static void screen_ls_cb(void *ctx, const screenshot_result_t *r)
+{
+    (*(uint32_t *)ctx)++;
+    screen_print_file(r);
+}
+
+static void cmd_screen_ls(void)
+{
+    uint32_t n = 0, free_files = 0;
+    screenshot_status_t st = screenshot_list(screen_ls_cb, &n, &free_files);
+    if (st != SCREENSHOT_SAVED) {
+        usb_debug_printf("screen ls: %s\r\n", screenshot_status_text(st));
+        return;
+    }
+    usb_debug_printf("%lu screenshot(s); room for %lu more\r\n",
+                     (unsigned long)n, (unsigned long)free_files);
+}
+
+static void cmd_screen_rm(const char *args)
+{
+    while (*args == ' ' || *args == '\t') args++;
+    screenshot_status_t st = screenshot_delete(args);
+    usb_debug_printf("screen rm %s: %s\r\n", args,
+                     st == SCREENSHOT_SAVED ? "deleted" : screenshot_status_text(st));
 }
 
 static void cmd_fpga_cmd(const char *args)
@@ -7912,6 +7968,12 @@ static const shell_cmd_t shell_cmds[] = {
           "screen dumpbin [x y w h]        Binary indexed4 LCD shadow dump\r\n"),
     CMD_A("screen shadow", cmd_screen_shadow, 0,
           "screen shadow page [y]          Clear full-screen shadow capture\r\n"),
+    CMD_V("screen save", cmd_screen_save, SC_EXACT,
+          "screen save                     Save the screen as SCRNnnnn.BMP (FAT vol 2:, same as SAVE)\r\n"),
+    CMD_V("screen ls", cmd_screen_ls, SC_EXACT,
+          "screen ls                       List saved SCRNnnnn.BMP files + flash addresses\r\n"),
+    CMD_A("screen rm", cmd_screen_rm, SC_NEEDARGS,
+          "screen rm <SCRNnnnn.BMP|n>      Delete a saved screenshot (frees its clusters)\r\n"),
     CMD_A("fpga cmd", cmd_fpga_cmd, SC_NEEDARGS,
           "fpga cmd <hi> <lo>              Send FPGA command bytes (HEX)\r\n" "  e.g.: fpga cmd 05 14 (sends 0x05 0x14)\r\n" "        fpga cmd 0x0509 (sends 0x05 0x09)\r\n"),
     CMD_A("fpga frame", cmd_fpga_frame, SC_NEEDARGS,
