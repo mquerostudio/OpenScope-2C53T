@@ -103,6 +103,13 @@ Older docs that said otherwise now carry a "CORRECTED 2026-10-02" note
   PD12/PD13 as outputs. On other builds PD12 may still be EXMC A17 (AF), where a
   write silently does nothing; the apply returns false ("NOT SET") rather than
   re-posture an analog front end nobody has benched in that build.
+- **One historical build where the boot reconcile now moves a pin:** `guest-fidelity2`
+  (`FPGA_FIDELITY_DRIVE_UNCOVERED`, `fpga.c` :5620-:5622) configures PD13 as a GP
+  output driven LOW to mimic stock's pre-config posture. That makes CH2's apply
+  succeed there, so `fpga_reconcile_frontend_after_arm()` now drives PD13 HIGH (DC)
+  after the restore. It happens after config entry, in an Exp F/R bench image;
+  left as is and noted. Likewise `fpga reinit strap_pd1213=…` takes both pins at
+  runtime, after which the apply works on any build.
 - **Legacy `0x1E` packing**: unchanged for DC/AC/20M; the software GND now packs
   as DC (it used to send code 2, a value stock's two-state coupling never had).
   This changes the wire only in non-coldtrace builds, only for GND.

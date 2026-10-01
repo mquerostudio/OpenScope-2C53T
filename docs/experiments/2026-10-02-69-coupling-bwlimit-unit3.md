@@ -107,6 +107,13 @@ Floating input, probe attached, untouched, nothing moved during the run.
    1..1023: keep them as x. Compute
    σd = RMS(x[i+1]−x[i]) / √2 (primary: insensitive to mains, drift and a single
    seam) and σ = RMS(x − mean) (secondary). One *arm* = 5 reads, its value = mean σd.
+   **Staleness rule (pre-registered):** `spi3 opread` snapshots the capture memory
+   directly and the engine holds a record ~189 ms before it rolls (EXP-53), so
+   consecutive dumps can be the same record. Within an arm, each dump must differ
+   from the previous one in ≥ 10 % of its 1023 samples; a dump that does not is
+   stale and is re-taken after a further 250 ms. Three stale re-takes in one arm
+   void that pair (logged, not dropped silently). Five copies of one record would
+   give a fake-tight A/A band.
 4. **A/A control first:** 20 pairs where *both* arms run `fpga scope bwlimit 1 off`
    before reading (so the USART traffic is identical to the test). Wait 200 ms
    after each command. The A/A band = median ± 2×MAD of the 20 A/A ratios.
