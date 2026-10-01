@@ -10,18 +10,44 @@ list of call sites for that work.
 Tiers used below: **MEASURED** (bench evidence cited), **PROVISIONAL**
 (evidence partial), **NONE** (assumption, not measured here).
 
-**Summary for the integrator.** Four commits: item 5 (`scope_probe`), a
-`scope_freq` hang fix found by the item 8 tests, item 8 (`scope_autoset`),
-item 10 (`scope_why`). `guest-coldtrace-crumbs`: text 626164 (+112 vs
-626052), data 8 (+0), bss 226608 (+0) — **0 B of RAM**; the +112 is the cursor
-dV going through the probe and the `scope_freq` guard. The new modules are
-dropped by `--gc-sections` until called: when bound they add about 814 +
-4245 + 3400 B of flash and 0 B of data/bss, plus what the binding keeps: 20 B
-autoset session + run state, 1 B `freq_why`. Gate: `python3
-scripts/run_tests.py --strict` with the binaries built and the local stock
-image linked: 19/19 suites, 271 tests, 0 failures, 6 skips (all
-`test_openscope_host.py`: the `mcp` SDK is not installed for any Python here;
-not installed, as that is a download). Not one line ran on hardware.
+**Summary for the integrator.**
+
+Commits, six in all:
+
+1. Item 5 (`scope_probe`).
+2. A `scope_freq` hang fix, found by the item 8 tests.
+3. Item 8 (`scope_autoset`).
+4. Item 10 (`scope_why`).
+5. Fixes from the 2026-10-02 adversarial review:
+   - `F_TRIG_CLAMPED` now follows the level control's real reach, through
+     `scope_autoset_trigger_level()`;
+   - two why texts no longer over-claim;
+   - tests now kill every reviewer mutant.
+6. This note, with the AUTOSET binding rewritten for concurrency: the
+   display task measures, and the input task is the only writer.
+
+Size, `guest-coldtrace-crumbs`, ARM `-Os`, measured at the branch head:
+
+- The image is text 626164 (+112 vs 626052), data 8 (+0), bss 226608 (+0):
+  **0 B of RAM**.
+- The +112 is the cursor dV going through the probe, plus the `scope_freq`
+  guard.
+- The new modules are dropped by `--gc-sections` until called. When bound
+  they add about 814 + 4323 + 3414 B of flash and 0 B of data/bss.
+- Add what the binding keeps: 45 B of AUTOSET run state (49 B with the
+  flag history; itemised under item 8) and 1 B for `freq_why`.
+
+Gate: `python3 scripts/run_tests.py --strict` was re-run after the review
+fixes. Firmware, bootloader (+high), stage0, stock_dispatcher,
+bootloader_updater and high_layout_updater were built, and the local stock
+image was linked into the gitignored `archive/` and unlinked afterwards.
+
+- Result: 19/19 suites, 271 tests, 0 failures, 6 skips, so `--strict` exits 1.
+- All 6 skips are `test_openscope_host.py`, because the `mcp` SDK is not
+  installed for any Python here. It was not installed, since that is a
+  download.
+
+Not one line ran on hardware.
 
 ---
 
@@ -140,7 +166,9 @@ Mutants, each run against a scratch copy and each **caught**: P1 factor
 ignored (39 FAIL lines), P2 factor applied to counts (19), P3 truncating
 formatter (18), P4 x10 demotes the tier (25), P5 bad probe clamps to x10 (13),
 P6 unit chosen on the unrounded value (1), P7 cursor bypasses the probe (13),
-P8 no-cal label `0mV` (27), P9 negative zero (1).
+P8 no-cal label `0mV` (27), P9 negative zero (1). Added after review: P10,
+`-0cnt` for a count difference that rounds to zero (8). The reviewer's mutant
+Pb survived P1-P9.
 
 Cost: `scope_probe.o` 814 B text, 0 data, 0 bss. The crumbs image grows
 **text +120 B, data +0, bss +0** (the cursor now goes through it); the rest is
@@ -182,17 +210,26 @@ Policy, each rule pinned by a test in `tests/test_scope_autoset.c`:
   (`F_TB_OUT_OF_BAND`, `F_TB_PROVISIONAL`). Frequency from `scope_freq` (the
   Freq badge's estimator); when it declines, the crossing count is a coarse
   direction only (`F_TB_ROUGH`, EXP-13: 5-50% out), about a decade per pass.
-  **Aliases:** a frequency is not settled on until seen at two codes (one look
-  from the next slower MEASURED code, then back); a frequency that changes
-  with the code, or an A->B->A choice, triggers one re-measure at the fastest
-  MEASURED code (`F_ALIAS`); a second bounce keeps the code (`F_TB_BOUNCE`).
+  **Aliases:** a frequency is not settled on until it has been seen at two
+  codes. That takes one look from the next slower MEASURED code, after which
+  the code is chosen afresh from there: the in-band hysteresis no longer
+  applies once the code has moved, so an equal-or-better-tier code nearer 3
+  periods can win. A frequency that changes with the code, or an A->B->A
+  choice, triggers one re-measure at the fastest MEASURED code (`F_ALIAS`); a
+  second bounce keeps the code (`F_TB_BOUNCE`).
   All channels flat: one look at ~2.5 kS/s (0x12) before NO SIGNAL — a 50 Hz
   square is a flat line in a 205 us record.
-- **Trigger** (DONE/CLIPPED only, from the final record): source = that
-  channel, level = its mid-level `(min+max+1)/2` in record counts, reg 0x08 =
-  mid + 28 (EXP-55/56; `FPGA_ADC_OFFSET` `fpga.h:157`). CH2 source sets
-  `F_TRIG_SOFT_ONLY`: reg 0x08 was measured on CH1 only (`scope_ui.c:1010-1016`),
-  so only `trigger.source` should change.
+- **Trigger** (DONE/CLIPPED only, from the final record):
+  - Source = that channel.
+  - Level = its mid-level `(min+max+1)/2` in record counts.
+  - Reg 0x08 = mid + 28 (EXP-55/56; `FPGA_ADC_OFFSET` `fpga.h:157`),
+    saturating at 255 with `F_TRIG_CLAMPED`.
+  - The UI level comes from `scope_autoset_trigger_level()`. It also raises
+    `F_TRIG_CLAMPED` whenever the level control cannot reach the code within
+    ±1. The control spans codes 4..252 (`fpga.c:3666-3674`), so the flag
+    fires for a record mid-level above 225.
+  - A CH2 source sets `F_TRIG_SOFT_ONLY`: reg 0x08 was measured on CH1 only
+    (`scope_ui.c:1010-1016`), so only `trigger.source` should change.
 - **NO SIGNAL** restores the user's ranges and timebase (except a range known
   to clip).
 
@@ -210,54 +247,240 @@ void scope_autoset_chan_from_record(const uint8_t *rec, uint16_t n, bool enabled
 scope_autoset_status_t scope_autoset_step(scope_autoset_session_t *, const scope_autoset_in_t *,
                                           scope_autoset_out_t *);
 int16_t scope_autoset_level_for_code(uint8_t reg_code, uint8_t (*code_from_level)(int), bool *exact);
+bool    scope_autoset_trigger_level(scope_autoset_out_t *out, uint8_t (*code_from_level)(int),
+                                    int16_t *level);   /* the binding's way to the level: flags CLAMPED */
 ```
 
 ### Binding (intended call sites)
 
-1. **`input_handler.c:397-440`, BTN_AUTO, `MODE_OSCILLOSCOPE` and
-   `scope_view == SCOPE_VIEW_TIME`:** do not run it here. Post a request
-   (e.g. a new `DCMD_AUTOSET` in `ui.h`, or a flag) to the display task,
-   because `scope_autoset_chan_from_record()` calls `scope_freq`, whose 12 KB
-   scratch is not reentrant (`scope_freq.c:16-21`) and is already used by the
-   Freq badge on the display task. Leave the FFT branch as it is.
-2. **Display task (`main.c` loop), on the request:** `static
-   scope_autoset_session_t as;` (20 B) and a small run state (pass active,
-   generation stamp). `scope_autoset_begin(&as, ss->ch1.vdiv_idx,
-   ss->ch2.vdiv_idx, fpga_acq_rate_idx_get())`; set `ss->trigger.mode =
-   TRIG_AUTO` for the duration (NORMAL with a stale level would starve the
-   next pass of a record); stamp `g = fpga_acq_frame_generation()`.
-3. **Each time the generation has advanced by >= 2 commits past the stamp**
-   (the first commit after a change may have been in flight; at 0x14 a
-   record is ~2 s plus the ~189 ms hold, EXP-53): fill `in.ch[n]` with
-   `scope_autoset_chan_from_record(fpga_get_chN_buf(), FPGA_ADC_BUF_SIZE,
-   ss->chN.enabled, ss->chN.vdiv_idx,
-   scope_timebase_sample_rate(fpga_acq_rate_idx_get()), &in.ch[n])` (inside
-   the same generation-retry loop the badges use), `in.tb_code =
-   fpga_acq_rate_idx_get()`, `in.tables = NULL`; `st =
-   scope_autoset_step(&as, &in, &out)`.
-4. **Apply:** for each channel whose range changed, `ss->chN.vdiv_idx = r;
-   fpga_apply_vdiv(n+1, r)`; if the code changed, `if
-   (fpga_apply_timebase(code)) ss->timebase_idx = code; else` stop with "NOT
-   SET". On DONE/CLIPPED with `trig_valid`: `ss->trigger.source =
-   out.trig_source`; unless `F_TRIG_SOFT_ONLY`, `lv =
-   scope_autoset_level_for_code(out.trig_reg_code,
-   fpga_trigger_code_from_level, &exact); ss->trigger.level = lv;
-   fpga_apply_trigger_level(lv)`. Restamp the generation.
-5. **Feedback:** popup "AUTO n/8" while `AGAIN`; the final popup and the
-   OK-on-value "why" text come from item 10
-   (`scope_why_autoset()`).
-6. Add `_Static_assert((int)FPGA_ADC_OFFSET ==
-   -SCOPE_AUTOSET_TRIG_OFFSET_CODES, ...)` in a file that sees both headers.
-7. **Flags describe THIS pass only.** `F_ALIAS`, `F_TB_FROM_NONE`,
-   `CF_FROM_NONE_RANGE` (and an `CF_OFF_CENTRE` seen mid-way) are set on the
-   pass that moves and are absent from the terminal `out`, so
-   `SCOPE_WHY_AUTO_ALIAS` is only reachable if the binding keeps a running OR
-   of `flags` / `ch_flags` across passes and hands that to
-   `scope_why_autoset()`. Do that if the history should reach the why text
-   (4 bytes).
+Revised after review on 2026-10-02. The first version ran the whole loop on
+the display task, including the `fpga_apply_*` writes. That would have added
+a second unsynchronised SPI3 writer, and it could stall the display task long
+enough to trip its health deadline. The rules below replace it, and each one
+cites its evidence.
 
-RAM for the binding: 20 B session + a few bytes of run state. The module
-itself: `scope_autoset.o` 4225 B text, **0 data, 0 bss**.
+#### Who does what
+
+Each task keeps the one job it already has.
+
+| | Display task (`main.c` loop, prio 1, `main.c:1079`) | Input task (`vInputTask`, prio 4, `main.c:1080`) |
+|---|---|---|
+| Today | The only caller of `scope_freq`: the Freq badge at `scope_ui.c:536-547`, which uses ~12 KB of static scratch and is not reentrant (`scope_freq.c:16-21`). | The only UI caller of `fpga_apply_vdiv/timebase/trigger_level` (`input_handler.c:567/580/642/655/753/832`). |
+| During AUTO | Reads records, calls `scope_autoset_chan_from_record()` and `scope_autoset_step()`, and nothing else. It **never** calls `fpga_apply_*` and never writes `ss->`. | Applies each pass's `out` with those same writers. It owns start, cancel and end, and it is the only task that writes an `ss->` field AUTO changes. |
+
+This split is required for three reasons:
+
+- **The pause handshake has one owner at a time.** `fpga_acq_pause()` and
+  `fpga_acq_resume()` share a single request/ack flag pair; it is not a
+  counted lock (`fpga.c:4099-4121`). The acquisition task acks at its park
+  point (`fpga.c:3872-3877`). Suppose the display task were pausing and the
+  input task (prio 4) preempted it to pause too:
+  1. The input task gets the ack, writes, and its `resume` clears the request.
+  2. The display task, still polling, then sees the stale ack.
+  3. It writes a register while acquisition runs again: interleaved CS
+     frames, which is the defect the pause exists to stop.
+
+  With every UI `fpga_apply_*` on the input task, the UI never pauses twice at
+  once. The USB shell (prio 2) also pauses (`usb_debug.c:6062, 6576, 7171`, …).
+  That overlap with the input task already exists, and this design does not
+  add to it.
+- **A pausing write blocks for up to 1 s** (`fpga.c:4109-4113`: 100 ×
+  `vTaskDelay(10)`). On the display task that stops rendering. Two such writes
+  in one loop iteration would also skip its health check-in (`main.c:583`)
+  for the full stall deadline (`HEALTH_DEADLINE_MS` 2000, `watchdog.h:25`).
+  On non-guest images the monitor would then stop feeding the ~3 s FWDGT
+  (`watchdog.c:40-53`). Guest images skip the watchdog (`main.c:1126-1129`).
+  On the input task the cost is what one key press costs today.
+- **`scope_freq` stays on one task.** That is why measuring stays on the
+  display task.
+
+**At most one pausing write per pass, by construction.**
+
+- An `AGAIN` pass changes ranges and at most the timebase. Ranges go through
+  `fpga_apply_vdiv`, which drives relays as plain GPIO with no pause
+  (`fpga.c:3739-3758`). The timebase is one pause.
+- A terminal pass always has `out.tb_code == in.tb_code`. A pass that would
+  move the timebase is `AGAIN` (`changed` in `scope_autoset_step`), and an
+  out-of-passes pass echoes its inputs. Its only possible range change is a
+  channel that found nothing going back to the user's range (`restore_range`
+  on the terminal path), which is GPIO. So only the trigger register pauses.
+- `NO_SIGNAL` restores, which is at most one timebase pause.
+- `UNSETTLED` writes nothing.
+
+#### Shared state (the binding's RAM, itemised)
+
+| Variable | Bytes | Written by | Read by |
+|---|---|---|---|
+| `scope_autoset_session_t as` | 20 | Display only (`begin` and `step`) | Display; input reads `as.pass` for the popup in phase APPLY only |
+| `scope_autoset_out_t as_out` | 16 | Display, only at the MEASURE→APPLY transition | Input, only in phase APPLY |
+| `volatile uint8_t as_phase` (IDLE / START / MEASURE / APPLY) | 1 | Input: every transition except two | Both |
+| | | Display: START→MEASURE and MEASURE→APPLY only, each inside `taskENTER_CRITICAL()` and only if the phase and epoch are still what it read | |
+| `volatile uint8_t as_epoch` | 1 | Input: incremented on every start and every cancel | Display |
+| `uint8_t as_gen` | 1 | Input, after each apply and at start | Display |
+| `uint16_t as_t0` | 2 | Input | Input |
+| Saved user settings (`r1`, `r2`, `tb`, `trigger.mode`) | 4 | Input at start | Input |
+| *(optional)* `uint16_t as_hist[2]`: OR of `flags` and of both `ch_flags` across passes | 4 | Display, inside the same critical section | Input |
+| **Total** | **45 (49 with history)** | | |
+
+`as_gen` holds the low byte of `fpga_acq_frame_generation()`, and `as_t0` the
+low 16 bits of `xTaskGetTickCount()` (1 kHz tick, `include/FreeRTOSConfig.h:25`).
+Both are compared modulo their width, which is safe because the display checks
+every loop (≤ 50 ms, `main.c:494`) and the timeout below is far shorter than
+the 65 s wrap.
+
+Why the epoch: suppose a cancel and a new start both land while the display
+task is inside `step()`. The phase then reads the same, but the result belongs
+to the cancelled session. The epoch comparison discards it. The session `as`
+is touched only by the display task (`begin` in START, `step` in MEASURE), so
+a restart can never `memset` it under a running `step`.
+
+#### Sequence
+
+1. **Start** (input task, `input_handler.c:397-440`, `BTN_AUTO` with
+   `MODE_OSCILLOSCOPE` and `scope_view == SCOPE_VIEW_TIME`, while
+   `as_phase == IDLE`):
+   - Save `ss->ch1.vdiv_idx`, `ss->ch2.vdiv_idx`, `fpga_acq_rate_idx_get()` and
+     `ss->trigger.mode`.
+   - Set `ss->trigger.mode = TRIG_AUTO`. The acquisition task reads it
+     directly (`fpga.c:3918-3919`), so no register write is needed.
+   - Set `as_gen` and `as_t0`, then `as_epoch++` and `as_phase = START`.
+   - Show the popup `scope_why_autoset_title(SCOPE_AUTOSET_AGAIN)`.
+
+   Leave the FFT branch as it is.
+2. **Begin** (display task, each loop, after drawing): on START, call
+   `scope_autoset_begin(&as, saved r1, r2, tb)`. Then move to MEASURE, under
+   the critical section with the epoch check. On a mismatch, do nothing: a
+   cancel leaves IDLE, and a restart leaves START, which the next loop
+   re-begins.
+3. **Measure** (display task): only in MEASURE, and only when
+   `(uint8_t)(fpga_acq_frame_generation() - as_gen) >= 4` and the generation
+   is even. That means two commits after the stamp: the first may have been in
+   flight across the apply. Then:
+   - For each channel, call:
+
+     ```c
+     scope_autoset_chan_from_record((const uint8_t *)fpga_get_chN_buf(),
+                                    FPGA_ADC_BUF_SIZE, ss->chN.enabled,
+                                    ss->chN.vdiv_idx,
+                                    scope_timebase_sample_rate(fpga_acq_rate_idx_get()),
+                                    &in.ch[n]);
+     ```
+
+     The cast is needed because `fpga_get_chN_buf()` returns
+     `const volatile uint8_t *` (`fpga.h:765`), as at the badges'
+     `scope_ui.c:543-547`. Use the same generation-retry loop.
+   - Set `in.tb_code = fpga_acq_rate_idx_get()` and `in.tables = NULL`.
+   - Call `scope_autoset_step(&as, &in, &tmp)`.
+   - Then, under `taskENTER_CRITICAL()`: if the epoch and the phase still
+     match, set `as_out = tmp`, OR `tmp`'s flags into `as_hist`, and set
+     `as_phase = APPLY`. Otherwise drop `tmp`.
+
+   `in` (64 B) and `tmp` (16 B) are display-stack locals. The display stack is
+   768 words (`main.c:1079`); check the stack high-water mark on the bench.
+4. **Apply** (input task, on every pass of its loop, i.e. after
+   `xQueueReceive` returns or times out at 100 ms, `main.c:752-757`): when
+   `as_phase == APPLY`, copy `as_out` into a local `o`, then:
+   - **Ranges.** For each channel whose range changed, call
+     `fpga_apply_vdiv(n+1, r)`, then set `ss->chN.vdiv_idx = r`.
+   - **Timebase.** Compare `o.tb_code` with **`fpga_acq_rate_idx_get()`**
+     (the code in force), not with `ss->timebase_idx`. If it differs:
+     - if `fpga_apply_timebase(code)` succeeds, set `ss->timebase_idx = code`;
+     - if it fails, end the session as in step 6 but **without** retrying a
+       timebase write in that tick. That pause has already cost up to 1 s,
+       and a second one would reach the input task's 2000 ms health deadline.
+       Keep the code in force, set `ss->timebase_idx =
+       fpga_acq_rate_idx_get()`, restore the ranges (GPIO) and the mode, and
+       show `SCOPE_WHY_NOT_APPLIED` ("NOT SET").
+   - **`AGAIN`:** set `as_gen` and `as_t0` to now, set `as_phase = MEASURE`,
+     and show "AUTO n/8" with `n = as.pass`.
+   - **`DONE` or `CLIPPED`:**
+     1. Set `ss->trigger.source = o.trig_source`.
+     2. Then:
+
+        ```c
+        int16_t lv;
+        if (scope_autoset_trigger_level(&o, fpga_trigger_code_from_level, &lv)) {
+            if (fpga_apply_trigger_level(lv)) ss->trigger.level = lv;
+            else /* level not placed: "NOT SET" in the result popup */;
+        }
+        ```
+
+        `scope_autoset_trigger_level()` is the only way to get the level. It
+        ORs `F_TRIG_CLAMPED` into `o.flags` when the control cannot reach the
+        code (codes 4..252 only). The binding therefore has no
+        `exact == false` case to remember.
+     3. It returns false for a CH2 source (`F_TRIG_SOFT_ONLY`). Then set
+        `trigger.source` and **leave `ss->trigger.level` as it is.**
+        - The software trigger already thresholds at the record's own midline
+          plus the user's offset, `(mn+mx)/2 + level*256/206`
+          (`scope_ui.c:1047-1067`).
+        - Writing a level without writing reg 0x08 would also make
+          `ss->trigger.level` disagree with the code in force
+          (`fpga_acq_trig_code_get()`, which the trigger marker draws,
+          `scope_ui.c:818-830`).
+   - **Any terminal status:** set the trigger mode (next section), set
+     `as_phase = IDLE`, and show the popup
+     `scope_why_autoset_title(o.status)` with the why text
+     `scope_why_autoset(&o)`. If the history is kept, pass a copy of `o` with
+     `as_hist` ORed into `flags` / `ch_flags`.
+5. **Pass timeout** (input task): if `as_phase` is START or MEASURE and
+   `(uint16_t)(now - as_t0) > 6000` ms, end the session as a cancel with
+   `SCOPE_WHY_NO_CAPTURE`. The 6 s is two records at the slowest code (0x14,
+   500.2 S/s, `scope_timebase.c:68`, gives 2.05 s per 1024 samples) plus the
+   ~189 ms hold (`docs/dev_plan_2026-09-12.md:133`), with margin. The timeout
+   is required, not defensive: the generation counter stays at 0 when the
+   staging alloc failed (`fpga.h:773-774`), so the freshness check in step 3
+   would never pass.
+6. **Cancel** (input task): while `as_phase != IDLE`, **any key** reaching
+   `input_handle_button()` is consumed as a cancel and does not perform its
+   normal action. That includes AUTO again and MENU. The precedent is meter
+   autoselect, cancelled by AUTO (`input_handler.c:398-403`) and by MENU
+   (`:237`). To cancel:
+   - Set `as_epoch++` and `as_phase = IDLE`.
+   - Restore the saved ranges (`fpga_apply_vdiv`) and the timebase if the code
+     in force differs (`fpga_apply_timebase`; that is one pause at most). On
+     failure, set `ss->timebase_idx = fpga_acq_rate_idx_get()` so the label
+     matches the code in force, and show "NOT SET".
+   - Restore the saved trigger mode.
+   - Show the popup "AUTO CANCEL".
+   - Nothing else was changed: the level is written only at a terminal pass,
+     which ends the session.
+7. Add `_Static_assert((int)FPGA_ADC_OFFSET ==
+   -SCOPE_AUTOSET_TRIG_OFFSET_CODES, ...)` in a file that sees both headers.
+
+#### Trigger mode
+
+- **During the passes it is forced to AUTO.** Under NORMAL, a level computed
+  for the previous range can hold the acquisition and starve the next pass of
+  a record.
+- **At the end, the saved mode is restored, with one exception:**
+  - On cancel, NOT SET, pass timeout or `NO_SIGNAL`: the user's ranges,
+    timebase and mode all come back.
+  - On `DONE`/`CLIPPED` where the CH1 level was placed (helper true, write ok,
+    `F_TRIG_CLAMPED` clear): the level now sits on this signal's mid-swing, so
+    NORMAL/SINGLE will fire.
+  - **Exception:** the saved mode is NORMAL or SINGLE, and the level was *not*
+    placed on this signal. That covers `UNSETTLED`, a CH2 source,
+    `F_TRIG_CLAMPED`, or a failed level write. Then **stay in AUTO** and say so
+    in the result popup ("Trig AUTO").
+
+  The reason for the exception: NORMAL/SINGLE complete a capture on the FPGA's
+  reg-0x08 crossing (`fpga.c:3724-3727`, EXP-41), which is measured on CH1 only
+  (EXP-55/56, `scope_ui.c:1010-1016`). In these cases the register holds a
+  level that was not placed on this signal, so restoring NORMAL can freeze the
+  screen on the record from before autoset.
+
+#### Flags
+
+Flags describe one pass only. `F_ALIAS`, `F_TB_FROM_NONE`,
+`CF_FROM_NONE_RANGE` and a `CF_OFF_CENTRE` seen part-way are set on the pass
+that moves, and they are absent from the terminal `out`. `SCOPE_WHY_AUTO_ALIAS`
+is therefore reachable only if the binding keeps `as_hist` (4 B, above).
+
+**RAM for the binding:** 45 B static, or 49 B with the history (table above).
+Stack only for `in`/`tmp` on the display task and `o` on the input task. The
+module itself: `scope_autoset.o` 4323 B text, **0 data, 0 bss** (ARM `-Os`,
+measured on this branch's head).
 
 ### Found on the way: `scope_freq` hang (separate commit)
 
@@ -270,6 +493,50 @@ the shipped image can stall its display task on a slow signal at a fast
 timebase. Fixed (`fft_re[0] = 0`, plus an `fbin > 0` guard), regression test
 with a SIGALRM watchdog; bench fixtures unchanged (63/9 and 52/8, 0 wrong).
 
+What a stall does on the unit depends on the image. This is from code, not
+observed:
+
+- **Guest images** (including `guest-coldtrace-crumbs`) never start the
+  watchdog (`main.c:1126-1129`). A spinning display task (prio 1) is never
+  reset, so the screen freezes until a power cycle.
+- **Non-guest images:** the 500 ms health timer runs in the timer service task
+  at the top priority (`main.c:1112-1116`; `configTIMER_TASK_PRIORITY`
+  `include/FreeRTOSConfig.h:53`), so it keeps running while the display
+  spins. The display's check-in (`main.c:583`) stops, so after
+  `HEALTH_DEADLINE_MS` 2000 (`watchdog.h:25`) the monitor stops feeding the
+  ~3 s FWDGT (`watchdog.c:40-53`). Expect a reset about 3-5 s after the
+  freeze.
+
+### Verified on host
+
+`make test-scope-autoset` PASS: the closed loop through the firmware's own
+`scope_measure` and `scope_freq`, plus direct-drive cases. Mutants A1-A16 (the
+implementer's) were all caught. The review then found seven independent
+single-line mutants that survived. Each now has a test that fails on it (FAIL
+lines in brackets; scratch copy, `build/` deleted before every make):
+
+| Mutant | Change | FAIL lines |
+|---|---|---|
+| A17 (Ab) | trigger record code = mean instead of `(min+max+1)/2`, caught by a 10% duty square plus the ±4 tolerance tightened to ±2 | 1 |
+| A18 (Ad) | "partial period" = `cycles < 1`, caught by a one-crossing record | 1 |
+| A19 (Ae) | rails counted over the record head, caught by zeros in the head (`hw.head_junk`) | 3 |
+| A20 (Af) | both-rails two-range step disabled | 1 |
+| A21 (Ah) | `F_NO_FREQ` never set | 1 |
+| A22 (Aj) | hysteresis tier clause dropped | 2 |
+| A23 (Ak) | reg > 255 saturation disabled, so the code wraps low | 3 |
+| A24-A26 | `scope_autoset_trigger_level()` never flags / offers a level for a CH2 source / flags everything | 2 / 1 / 3 |
+
+Two notes on these:
+
+- **Aj was not caught by the first test written for it.** A PROVISIONAL
+  in-band start with a MEASURED code also in band ends on the MEASURED code
+  either way, because the two-code look re-chooses afresh. The clause only
+  matters when the frequency is already verified on arrival at a PROVISIONAL
+  in-band code. `test_verified_provisional_code_still_yields` builds exactly
+  that: a 4% estimate drift across a band edge.
+- **Ah and Ak still pass `test-scope-why`**, since that suite builds its
+  `out` structs by hand. They are caught by `test-scope-autoset`.
+
 ### Hardware verification (pre-registered)
 
 | Check | Procedure | Prediction |
@@ -280,7 +547,7 @@ with a SIGALRM watchdog; bench fixtures unchanged (63/9 and 52/8, 0 wrong).
 | H8.4 nothing connected | AUTO | NO SIGNAL, ranges and timebase back to what they were |
 | H8.5 100 kHz from 0x10 | same | must NOT settle at 0x10 (80 Hz alias); ends on 0x07/0x08 with `F_ALIAS` |
 | H8.6 real offset | a 0.3 Vpp sine with the channel NOT centred (skip `fpga scope center`) | either DONE on a non-railing range, or CLIPPED with `CF_OFF_CENTRE` — never DONE on a railed record |
-| H8.7 the hang | Freq badge on: 1 kHz sine at 0x08 on the pre-fix image vs this one | pre-fix: the screen can freeze (display task spinning); fixed: badge shows `--` |
+| H8.7 the hang | Freq badge on: 1 kHz sine at 0x08 on the pre-fix image vs this one | pre-fix `guest-coldtrace-crumbs`: the screen freezes and stays frozen (no watchdog in guest builds, `main.c:1126-1129`); a pre-fix non-guest image would instead reset ~3-5 s after the freeze. Fixed image: badge shows `--`, screen live |
 
 The simulator assumes ranges 0-3 read 255 (EXP-11), table gains exact on
 MEASURED rows, +/-1 count noise, a decimating (not averaging) front end at
@@ -298,7 +565,7 @@ A cause enum (`scope_why_t`, 40 causes), a const two-line text per cause
 (<= 38 chars per line, ASCII, <= 316 px in font_small measured with the real
 glyph advances), and pure classifiers that look at exactly the state the
 renderer used. Popup titles for AUTO fit the 200 px popup in font_large.
-`scope_why.o` 3400 B text, **0 data, 0 bss**.
+`scope_why.o` 3414 B text, **0 data, 0 bss**.
 
 ### Every marker on the screen today, and its classifier
 
@@ -343,8 +610,12 @@ Meter `---` / `OL` / `ERR` are the meter leaf's.
    Freq badge, Per and cursor dt all use a rate that is not in force (a 2-2.5x
    error per step). The FFT refuses on exactly this (`scope_ui.c:2382-2388`);
    the badges do not. `scope_why_freq()` reports RATE_MISMATCH when given both
-   codes; the binding should also either revert `timebase_idx` on failure or
-   refuse Hz on mismatch like the FFT.
+   codes, even when the badge printed a number. Its text, "Display and FPGA
+   timebase differ / Hz from the shown rate is not valid", is true whether or
+   not the badge refuses; it was reworded after review, because the first
+   version claimed a refusal the badge does not make. The binding should still
+   either revert `timebase_idx` on failure or refuse Hz on a mismatch, as the
+   FFT does.
 2. **Vpp on a clipped record is a lower bound printed as a plain number.**
    `scope_why_amplitude()` explains it (CLIPPED); refusing or marking it
    (`>1.23V`) is a display decision for the binding.
@@ -360,8 +631,18 @@ Meter `---` / `OL` / `ERR` are the meter leaf's.
 classifier agrees with the marker the real formatter printed for every
 (channel, range, probe), every timebase code, every cursor case; the freq
 causes reproduced on real `scope_freq_estimate()` refusals (flat, 0.15 period,
-2.6 cycles, broadband noise). Mutants W1-W9 all caught (list in the test
-header).
+2.6 cycles, broadband noise). Mutants W1-W9 are all caught (list in the test
+header). W10 was added after review: `scope_autoset_trigger_level()` never
+flagging an unreachable code is now caught here as well, through the helper
+the binding uses.
+
+Two texts were reworded after review because they claimed more than the code
+does:
+
+- `AUTO_NO_SIGNAL` line 2 is now "Flat on the ranges and timebases tried". It
+  was "every range and timebase", but autoset tries the current range, one
+  jump to the most sensitive range, and one slow code.
+- `RATE_MISMATCH` line 2: see item 1 above.
 
 ### Hardware verification
 
