@@ -5,10 +5,12 @@
  * stay declared in ui.h. This header is what UX phase 1's binding work calls;
  * the intended call sites are written down in docs/ux-phase-1/meter.md.
  *
- * Thread model: the meter_ui_rel_* calls are made from the input task and
- * take a critical section around the one REL instance the display task
- * reads. None of them block or touch the LCD; after a call the binding sends
- * DCMD_DRAW_METER (or DCMD_REDRAW_ALL) as it does for every meter key today.
+ * Thread model: these calls are made from the input task. The meter_ui_rel_*
+ * calls take a critical section around the one REL instance the display task
+ * reads. None of them touch the LCD, and only meter_ui_change_function()
+ * blocks (it runs the meter transition, as LEFT/RIGHT do today). After a call
+ * the binding sends DCMD_DRAW_METER (or DCMD_REDRAW_ALL) as it does for every
+ * meter key today.
  */
 
 #ifndef METER_UI_H
@@ -64,8 +66,32 @@ const char *meter_ui_submode_why(uint8_t submode);
 const char *meter_ui_range_text(uint8_t submode);
 
 /* Next (dir > 0) or previous (dir < 0) available function from `from`,
- * wrapping; `from` itself if none. LEFT/RIGHT can use it to skip
- * NOT IN BUILD functions instead of landing on them. */
+ * wrapping; `from` itself if none (meter_submode_step in this build). */
 uint8_t meter_ui_step_submode(uint8_t from, int8_t dir);
+
+/* ── Function change (LEFT/RIGHT) ───────────────────────────────────── */
+
+/*
+ * The function key, in place of today's
+ *   meter_submode = (meter_submode + 1) % METER_SUBMODE_COUNT;
+ *   meter_reset_minmaxavg(); fpga_set_meter_mode(meter_submode);
+ *
+ * Refuses, touching nothing, while the AUTO scan runs (AUTO_RUNNING), while
+ * another task's transition runs (BUSY), for a key queued during the
+ * previous change (STALE), and when no other function is available in this
+ * build (NO_OTHER). Otherwise steps to the next available function, resets
+ * MIN/MAX/AVG, and runs the transition: it BLOCKS the calling task for it,
+ * about 1.4 s and up to about 5 s (see meter_fn_key_gate in meter_tier.h for
+ * the numbers and why each refusal exists). Popup: meter_fn_key_text().
+ */
+meter_fn_key_t meter_ui_change_function(int8_t dir);
+
+/*
+ * Call right after any meter transition the binding runs itself (the
+ * fpga_set_meter_mode() of MENU into the meter), so that keys queued while it
+ * blocked are dropped as STALE too. meter_ui_change_function() calls it
+ * for its own transitions.
+ */
+void meter_ui_transition_done(void);
 
 #endif /* METER_UI_H */

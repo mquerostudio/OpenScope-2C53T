@@ -22,12 +22,25 @@
  *     The old path printed fmt_float(..., 2), which truncates: a 0.1 mV
  *     drift on a 1.6144 V cell read "0.00".
  *  4. Function changes, OL, and refused frames drop back to the reading.
+ *  5. Only a NORMAL reading is a number. The decoder gives the stock
+ *     continuity marker (digits 12/0A/5) the unit "Ohm" and a value; without
+ *     the result-class guard in meter_view_from_reading() that frame would
+ *     count as a live number for REL, MIN/MAX, HOLD and the bar.
+ *  6. The bar and the fuse tester take the reading in their own unit. A
+ *     2.168 kOhm reading fills the 20 kOhm bar to 0.1084 and shorted leads
+ *     (0.17 Ohm) leave it empty; the base code (the decoder's bar_fraction,
+ *     meter_data.c, and the REL/HOLD path in meter_ui.c) divided
+ *     reading.value by a fixed number whatever its unit, so 0.17 Ohm filled
+ *     it as if it were 0.17 kOhm. The fuse tester gets 1.4977 V as
+ *     1497.7 mV, and nothing from a Resistance reading.
  *
  * NEGATIVE CONTROL: the same battery runs against three deliberately broken
  * implementations, one per defect above (zero reference without a reading;
- * subtract across units; fixed two truncated decimals). The test passes only
- * if every broken variant is caught -- an assertion that cannot fail has not
- * been tested either (CONTRIBUTING.md, "Prove the test can fail").
+ * subtract across units; fixed two truncated decimals), and items 5 and 6
+ * have one broken variant each (no result-class guard; the raw value over the
+ * bar scale; the raw value as mV). The test passes only if every broken
+ * variant is caught -- an assertion that cannot fail has not been tested
+ * either (CONTRIBUTING.md, "Prove the test can fail").
  */
 
 #include <math.h>
@@ -170,6 +183,152 @@ static void rel_text(const rel_ops_t *ops, const meter_rel_t *rel,
 #define F_CAP_10UF    "5AA5C4FFC78F1A100000013A"  /* "9.697"  uF    */
 #define F_DCV_1V4977  "5AA54ECE8F8A0A0082000173"  /* "1.4977" V     */
 #define F_CONT_SHORT  "5AA500E01B8A0A2800000132"  /* " 0.17" in Continuity */
+
+/*
+ * The stock continuity marker: digit codes (0, 0x12, 0x0A, 5), the glyph
+ * stock's buzzer keys on (FPGA_TASK_ANALYSIS.md section 8). SYNTHETIC: no
+ * bench capture of it exists (EXP-206's short read a plain 0.17 Ohm), so it
+ * is packed here with the same segment table and byte layout as
+ * test_meter_data.c (segment_nibble_for_code / build_segment_frame), whose
+ * test shows the decoder classes it METER_RESULT_CONTINUITY in submode 7.
+ */
+static uint8_t seg_nibble(uint8_t code)
+{
+    switch (code) {
+    case 0:    return 0xEB;
+    case 5:    return 0xC7;
+    case 0x0A: return 0xEE;  /* OL high / continuity marker */
+    case 0x12: return 0xEC;  /* continuity */
+    default:   return 0x01;
+    }
+}
+
+static void build_marker_frame(uint8_t f[12])
+{
+    uint8_t n0 = seg_nibble(0), n1 = seg_nibble(0x12);
+    uint8_t n2 = seg_nibble(0x0A), n3 = seg_nibble(5);
+
+    memset(f, 0, 12);
+    f[0] = 0x5A;
+    f[1] = 0xA5;
+    f[2] = n0 & 0xF0;
+    f[3] = (n1 & 0xF0) | (n0 & 0x0F);
+    f[4] = (n2 & 0xF0) | (n1 & 0x0F);
+    f[5] = (n3 & 0xF0) | (n2 & 0x0F);
+    f[6] = (n3 & 0x0F);
+}
+
+/* ── Item 5: only a NORMAL reading is a number ──────────────────────── */
+
+typedef void (*view_fn)(const meter_reading_t *, uint8_t, meter_view_t *);
+
+/* Broken: meter_view_from_reading() without the result-class guard. */
+static void broken_view_no_class_guard(const meter_reading_t *r, uint8_t submode,
+                                       meter_view_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (!r->valid || r->submode != submode) return;
+    if (!meter_unit_parse(r->unit_suffix, &out->unit)) return;
+    out->value = r->value;
+    out->decimals = meter_display_decimals(r->display_str);
+    out->numeric = true;
+}
+
+static void view_battery(view_fn view)
+{
+    uint8_t f[12];
+    meter_reading_t r;
+    meter_view_t v;
+
+    build_marker_frame(f);
+    meter_data_init();
+    meter_data_process_frame((const volatile uint8_t *)f, 7);
+    (void)meter_data_snapshot(&r);
+    CHECK(r.valid && r.result_class == METER_RESULT_CONTINUITY &&
+          r.unit_suffix != NULL && strcmp(r.unit_suffix, "Ohm") == 0,
+          "precondition: the marker decodes as CONTINUITY with unit Ohm");
+    view(&r, 7, &v);
+    CHECK(!v.numeric, "the continuity marker is not a number");
+
+    /* An overload that carries a unit (struct-built: no bench OL frame with
+     * a unit is on record; the decoder's OL frames carry ""). */
+    memset(&r, 0, sizeof r);
+    r.valid = true;
+    r.submode = 0;
+    r.result_class = METER_RESULT_OVERLOAD;
+    r.unit_suffix = "V";
+    strcpy(r.display_str, "OL");
+    view(&r, 0, &v);
+    CHECK(!v.numeric, "an overload with a unit is not a number");
+
+    /* And the control: a NORMAL reading is one. */
+    r.result_class = METER_RESULT_NORMAL;
+    r.value = 1.5f;
+    strcpy(r.display_str, "1.500");
+    view(&r, 0, &v);
+    CHECK(v.numeric && v.decimals == 3, "a NORMAL 1.500 V is a number");
+}
+
+/* ── Item 6: bar and fuse take the reading in their own unit ────────── */
+
+typedef float (*bar_fn)(const meter_view_t *, bool, float, const char *);
+typedef bool (*fuse_fn)(uint8_t, const meter_view_t *, float *);
+
+/* Broken: the old bar, reading.value over the scale whatever its unit. */
+static float broken_bar_raw(const meter_view_t *v, bool overload, float fs,
+                            const char *unit)
+{
+    (void)unit;
+    if (!v->numeric) return overload ? 1.0f : 0.0f;
+    float x = fabsf(v->value) / fs;
+    return x > 1.0f ? 1.0f : x;
+}
+
+/* Broken: the old fuse input, reading.value as mV whatever its unit and
+ * function. */
+static bool broken_fuse_raw(uint8_t submode, const meter_view_t *v, float *mv)
+{
+    (void)submode;
+    *mv = v->value;
+    return true;
+}
+
+static void bar_fuse_battery(bar_fn bar, fuse_fn fuse)
+{
+    meter_data_init();
+    meter_view_t two_k2 = view_of_frame(F_OHM_2K2, 6);
+    meter_view_t shorted = view_of_frame(F_OHM_SHORT, 6);
+    meter_data_init();
+    meter_view_t cell = view_of_frame(F_DCV_1V4977, 0);
+    meter_view_t none = { 0 };
+    float mv = -1.0f;
+
+    /* 2.168 kOhm on the Resistance bar (20 kOhm). */
+    float b = bar(&two_k2, false, 20.0f, "kOhm");
+    CHECK(fabsf(b - 0.1084f) < 1e-4f, "2.168 kOhm on 20 kOhm: %g, want 0.1084",
+          (double)b);
+    /* 0.17 Ohm on the same bar. */
+    b = bar(&shorted, false, 20.0f, "kOhm");
+    CHECK(b < 1e-4f, "0.17 Ohm on 20 kOhm is ~0: %g", (double)b);
+    /* 0.17 Ohm on the Continuity bar (200 Ohm). */
+    b = bar(&shorted, false, 200.0f, "Ohm");
+    CHECK(fabsf(b - 0.00085f) < 1e-5f, "0.17 Ohm on 200 Ohm: %g", (double)b);
+    /* OL pegs the bar; "---" leaves it empty. */
+    CHECK(bar(&none, true, 20.0f, "kOhm") == 1.0f, "OL fills the bar");
+    CHECK(bar(&none, false, 20.0f, "kOhm") == 0.0f, "no reading, no fill");
+    /* A unit of another family fills nothing. */
+    CHECK(bar(&cell, false, 20.0f, "kOhm") == 0.0f, "volts on an Ohm bar");
+
+    /* The fuse tester: 1.4977 V -> 1497.7 mV; nothing else. */
+    CHECK(fuse(0, &cell, &mv) && fabsf(mv - 1497.7f) < 0.05f,
+          "1.4977 V -> %g mV, want 1497.7", (double)mv);
+    CHECK(!fuse(6, &shorted, &mv), "a Resistance reading is not a fuse drop");
+    /* Volts, but not DC volts: an AC Voltage (or Diode) reading is in V too,
+     * and is not a DC drop across a fuse. */
+    CHECK(!fuse(1, &cell, &mv), "an AC Voltage reading is not a fuse drop");
+    CHECK(!fuse(8, &cell, &mv), "a Diode reading is not a fuse drop");
+    CHECK(!fuse(0, &none, &mv), "no reading, no fuse input");
+}
 
 /* ── The battery ────────────────────────────────────────────────────── */
 
@@ -376,6 +535,16 @@ int main(void)
     printf("  battery, %-34s %s\n", real_ops.name, g_fail ? "FAIL" : "PASS");
     total_fail += g_fail;
 
+    g_fail = 0;
+    view_battery(meter_view_from_reading);
+    printf("  marker / overload are not numbers:     %s\n", g_fail ? "FAIL" : "PASS");
+    total_fail += g_fail;
+
+    g_fail = 0;
+    bar_fuse_battery(meter_bar_fraction, meter_fuse_input_mv);
+    printf("  bar and fuse in their own unit:        %s\n", g_fail ? "FAIL" : "PASS");
+    total_fail += g_fail;
+
     printf("negative controls -- each broken variant must be caught:\n");
     g_verbose = 0;
     for (size_t i = 0; i < sizeof broken_ops / sizeof broken_ops[0]; i++) {
@@ -383,6 +552,21 @@ int main(void)
         battery(&broken_ops[i]);
         bool caught = g_fail > 0;
         printf("  %-40s %s (%d checks failed)\n", broken_ops[i].name,
+               caught ? "caught" : "NOT CAUGHT", g_fail);
+        if (!caught) total_fail++;
+    }
+    struct { const char *name; int which; } more[] = {
+        { "view: no result-class guard", 0 },
+        { "bar: raw value over the scale", 1 },
+        { "fuse: raw value taken as mV", 2 },
+    };
+    for (size_t i = 0; i < sizeof more / sizeof more[0]; i++) {
+        g_fail = 0;
+        if (more[i].which == 0) view_battery(broken_view_no_class_guard);
+        if (more[i].which == 1) bar_fuse_battery(broken_bar_raw, meter_fuse_input_mv);
+        if (more[i].which == 2) bar_fuse_battery(meter_bar_fraction, broken_fuse_raw);
+        bool caught = g_fail > 0;
+        printf("  %-40s %s (%d checks failed)\n", more[i].name,
                caught ? "caught" : "NOT CAUGHT", g_fail);
         if (!caught) total_fail++;
     }

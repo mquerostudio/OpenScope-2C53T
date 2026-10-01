@@ -36,6 +36,7 @@ C_SOURCES += src/ui/status_bar.c
 C_SOURCES += src/ui/scope_ui.c
 C_SOURCES += src/ui/meter_ui.c
 C_SOURCES += src/ui/meter_rel.c
+C_SOURCES += src/ui/meter_stats.c
 C_SOURCES += src/ui/meter_tier.c
 C_SOURCES += src/ui/siggen_ui.c
 C_SOURCES += src/ui/settings_ui.c
@@ -527,6 +528,17 @@ $(BUILD_DIR)/test_meter_tier: tests/test_meter_tier.c src/ui/meter_tier.c src/ui
 test-meter-tier: $(BUILD_DIR)/test_meter_tier
 	$<
 
+# MIN/MAX/AVG/P-P across the SoC's autorange: base-unit accumulation, live
+# numbers only, each statistic at the resolution of the readings behind it.
+# Runs the EXP-206 short-then-10k sequence (both orders) through the shipped
+# decoder. Two broken models -- the raw-value accumulator and the
+# first-reading-unit rule -- are the negative control.
+$(BUILD_DIR)/test_meter_stats: tests/test_meter_stats.c src/ui/meter_stats.c src/ui/meter_stats.h src/ui/meter_rel.c src/ui/meter_rel.h src/ui/meter_tier.c src/ui/meter_tier.h src/drivers/meter_data.c src/drivers/meter_data.h src/drivers/fpga_meter_plan.c src/drivers/fpga_meter_plan.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -DMETER_DATA_HOST_TESTS -Isrc/ui -Isrc/drivers $< src/ui/meter_stats.c src/ui/meter_rel.c src/ui/meter_tier.c src/drivers/meter_data.c src/drivers/fpga_meter_plan.c -lm -pthread -o $@
+
+test-meter-stats: $(BUILD_DIR)/test_meter_stats
+	$<
+
 $(BUILD_DIR)/test_fpga_meter_plan: tests/test_fpga_meter_plan.c src/drivers/fpga_meter_plan.c src/drivers/fpga_meter_plan.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Isrc/drivers $< src/drivers/fpga_meter_plan.c -o $@
 
@@ -672,7 +684,7 @@ test-config-persist: $(BUILD_DIR)/test_config_persist
 test-stock-meter-literals:
 	python3 ../scripts/test_stock_meter_literals.py
 
-test-meter: test-meter-data test-meter-auto test-meter-voltage-wave test-fpga-meter-plan test-meter-rel test-meter-tier test-stock-meter-literals
+test-meter: test-meter-data test-meter-auto test-meter-voltage-wave test-fpga-meter-plan test-meter-rel test-meter-tier test-meter-stats test-stock-meter-literals
 
 # Redraw gate (B2): counts full-area repaints for the scope/siggen screens
 # against a transcription of the pre-B2 logic. See tests/test_redraw_gate.c.
@@ -705,7 +717,7 @@ $(BUILD_DIR)/test_trig_edge: tests/test_trig_edge.c src/dsp/trig_edge.c src/dsp/
 test-trig-edge: $(BUILD_DIR)/test_trig_edge
 	$<
 
-.PHONY: all clean disasm size renode soak-test soak-quick flash flash-dfu bootloader flash-bootloader flash-all guest guest-warmtest guest-usart-silent emu test-meter-data test-meter-auto test-meter-voltage-wave test-fpga-meter-plan test-meter-rel test-meter-tier test-stock-meter-literals test-meter test-scope-measure test-scope-cal test-scope-timebase test-scope-freq test-redraw-gate test-fft-live test-trig-edge test-config-persist guest-persist guest-caldump guest-coldtrace-slow guest-coldtrace-la guest-debugclk guest-configA-gap guest-configA-csdummy guest-configA-gapless guest-bringup guest-bringup-bb guest-bringup-bb-slow guest-coldtrace-hwspi guest-bringup-bb-faithful fpga-alt-header guest-coldtrace-meter
+.PHONY: all clean disasm size renode soak-test soak-quick flash flash-dfu bootloader flash-bootloader flash-all guest guest-warmtest guest-usart-silent emu test-meter-data test-meter-auto test-meter-voltage-wave test-fpga-meter-plan test-meter-rel test-meter-tier test-meter-stats test-stock-meter-literals test-meter test-scope-measure test-scope-cal test-scope-timebase test-scope-freq test-redraw-gate test-fft-live test-trig-edge test-config-persist guest-persist guest-caldump guest-coldtrace-slow guest-coldtrace-la guest-debugclk guest-configA-gap guest-configA-csdummy guest-configA-gapless guest-bringup guest-bringup-bb guest-bringup-bb-slow guest-coldtrace-hwspi guest-bringup-bb-faithful fpga-alt-header guest-coldtrace-meter
 
 # ═══════════════════════════════════════════════════════════════════════════
 # BENCH / EXPERIMENT IMAGE INDEX                          (index added 2026-08-13)

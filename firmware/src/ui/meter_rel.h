@@ -59,6 +59,10 @@ const char *meter_unit_name(meter_unit_t unit);
  * untouched) when the families differ or either unit is unknown. */
 bool meter_unit_convert(float v, meter_unit_t from, meter_unit_t to, float *out);
 
+/* The next larger unit of the same family in the table ("Ohm" -> "kOhm",
+ * "nF" -> "uF"). False when `unit` is already the largest one. */
+bool meter_unit_next_larger(meter_unit_t unit, meter_unit_t *out);
+
 /* ── Text ───────────────────────────────────────────────────────────── */
 
 /* Digits after the decimal point in a display string ("1.6144" -> 4,
@@ -130,5 +134,27 @@ bool meter_rel_delta(const meter_rel_t *rel, const meter_view_t *now,
 
 /* Popup text for a REL key press (<= 16 chars). Never NULL. */
 const char *meter_rel_result_text(meter_rel_result_t result);
+
+/* ── What other parts of the screen take from a reading ────────────── */
+
+/*
+ * Fill of a fixed-scale bar (0..1) for what the digits show: |v| converted
+ * into bar_unit, over bar_fs, clamped. A non-number fills nothing, except
+ * an overload (OL), which fills the bar. A reading of another unit family
+ * than the bar's fills nothing. Until 2026-10-02 the screen divided
+ * reading.value by bar_fs whatever the reading's unit: 2.168 kOhm on a
+ * 20 kOhm bar was taken as 2168 and pegged the bar.
+ */
+float meter_bar_fraction(const meter_view_t *v, bool overload, float bar_fs,
+                         const char *bar_unit);
+
+/*
+ * The fuse tester's input (fuse_ui.c takes millivolts): a live DC Voltage
+ * reading, converted to mV. False for anything else -- another function, OL,
+ * "---" -- and the screen then says what it needs. Until 2026-10-02 it was
+ * handed reading.value whatever its unit or function: 0.0123 V went in as
+ * 0.0123 mV, and a Resistance reading went in as a voltage drop.
+ */
+bool meter_fuse_input_mv(uint8_t submode, const meter_view_t *v, float *mv);
 
 #endif /* METER_REL_H */

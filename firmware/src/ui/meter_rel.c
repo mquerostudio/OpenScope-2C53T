@@ -82,6 +82,27 @@ bool meter_unit_convert(float v, meter_unit_t from, meter_unit_t to, float *out)
     return true;
 }
 
+bool meter_unit_next_larger(meter_unit_t unit, meter_unit_t *out)
+{
+    bool found = false;
+    meter_unit_t best = unit;
+
+    if (unit.family == METER_UNIT_FAMILY_NONE) return false;
+    for (size_t i = 0; i < METER_UNIT_ROW_COUNT; i++) {
+        if (meter_unit_rows[i].family != unit.family ||
+            meter_unit_rows[i].exp10 <= unit.exp10) {
+            continue;
+        }
+        if (!found || meter_unit_rows[i].exp10 < best.exp10) {
+            best.family = meter_unit_rows[i].family;
+            best.exp10 = meter_unit_rows[i].exp10;
+            found = true;
+        }
+    }
+    if (found && out != NULL) *out = best;
+    return found;
+}
+
 /* ── Text ───────────────────────────────────────────────────────────── */
 
 uint8_t meter_display_decimals(const char *display_str)
@@ -235,4 +256,31 @@ const char *meter_rel_result_text(meter_rel_result_t result)
     case METER_REL_NOT_HERE:   return "REL: n/a here";
     default:                   return "REL: ?";
     }
+}
+
+/* ── What other parts of the screen take from a reading ────────────── */
+
+float meter_bar_fraction(const meter_view_t *v, bool overload, float bar_fs,
+                         const char *bar_unit)
+{
+    meter_unit_t unit;
+    float x;
+
+    if (v == NULL) return 0.0f;
+    if (!v->numeric) return overload ? 1.0f : 0.0f;
+    if (!(bar_fs > 0.0f) || !meter_unit_parse(bar_unit, &unit) ||
+        !meter_unit_convert(v->value, v->unit, unit, &x)) {
+        return 0.0f;
+    }
+    if (x < 0.0f) x = -x;
+    x /= bar_fs;
+    return x > 1.0f ? 1.0f : x;
+}
+
+bool meter_fuse_input_mv(uint8_t submode, const meter_view_t *v, float *mv)
+{
+    static const meter_unit_t millivolt = { METER_UNIT_FAMILY_VOLT, -3 };
+
+    if (submode != 0u || v == NULL || !v->numeric) return false;
+    return meter_unit_convert(v->value, v->unit, millivolt, mv);
 }

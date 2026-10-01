@@ -24,12 +24,22 @@
  *     the old badge drew as "OPEN".
  *  4. The function index reads "N/11" (it printed "N/10", and "10/10" for
  *     both Capacitance and Temperature).
+ *  5. The function step skips what the build cannot select: without the
+ *     selector, LEFT/RIGHT stay on DC volts instead of landing on functions
+ *     the SoC never switches to (EXP-23).
+ *  6. The function-key gate drops keys queued while the previous change
+ *     blocked the input task. The busy flag is already clear when such a key
+ *     is dequeued, so "refuse while busy" alone lets a held RIGHT turn into
+ *     one ~1.5 s transition per auto-repeat (button_scan.c, 150 ms); the
+ *     simulation below replays that queue. It also refuses during the AUTO
+ *     scan and during another task's transition.
  *
  * NEGATIVE CONTROL: two broken tier functions -- one that ignores the build
  * capability (every function looks available, today's behaviour) and one
- * that reports everything CHECKED (no tags) -- and two broken badge rules
- * (the old "not short means OPEN", and "any number means SHORT") must all be
- * caught.
+ * that reports everything CHECKED (no tags) -- two broken badge rules (the
+ * old "not short means OPEN", and "any number means SHORT"), a step that
+ * ignores availability (the old modulo-11 wrap) and a gate that only checks
+ * the busy flag must all be caught.
  */
 
 #include <stdio.h>
@@ -164,6 +174,70 @@ static void badge_battery(badge_fn badge)
     CHECK(badge(&open, 6, false) == METER_CONT_NONE, "no badge outside Continuity");
 }
 
+/* ── Function step and the function-key gate ────────────────────────── */
+
+typedef uint8_t (*step_fn)(uint8_t, int8_t, bool);
+typedef meter_fn_key_t (*gate_fn)(bool, bool, bool, uint32_t, uint32_t);
+
+/* Broken: the old LEFT/RIGHT, a plain modulo-11 wrap. */
+static uint8_t broken_step_wraps(uint8_t from, int8_t dir, bool selectable)
+{
+    (void)selectable;
+    if (dir < 0) return from == 0 ? 10 : (uint8_t)(from - 1);
+    return (uint8_t)((from + 1) % 11);
+}
+
+/* Broken: "drop or coalesce while fpga_meter_transition_busy()" only. */
+static meter_fn_key_t broken_gate_busy_only(bool busy, bool autoscan, bool have,
+                                            uint32_t now, uint32_t last)
+{
+    (void)have; (void)now; (void)last;
+    if (autoscan) return METER_FN_KEY_AUTO_RUNNING;
+    return busy ? METER_FN_KEY_BUSY : METER_FN_KEY_ACCEPT;
+}
+
+static void step_gate_battery(step_fn step, gate_fn gate)
+{
+    /* Step, with the selector. */
+    CHECK(step(0, +1, true) == 1, "0 -> 1");
+    CHECK(step(10, +1, true) == 0, "10 wraps to 0");
+    CHECK(step(0, -1, true) == 10, "0 back to 10");
+    CHECK(step(7, -1, true) == 6, "7 back to 6");
+    /* Without it: DC volts only. */
+    CHECK(step(0, +1, false) == 0, "no selector: RIGHT stays on DCV, got %u",
+          (unsigned)step(0, +1, false));
+    CHECK(step(0, -1, false) == 0, "no selector: LEFT stays on DCV, got %u",
+          (unsigned)step(0, -1, false));
+    CHECK(step(3, +1, false) == 0, "no selector: from DC A back to DCV, got %u",
+          (unsigned)step(3, +1, false));
+
+    /* Gate: the refusals. */
+    CHECK(gate(false, false, false, 0, 0) == METER_FN_KEY_ACCEPT, "idle accepts");
+    CHECK(gate(true, false, false, 0, 0) == METER_FN_KEY_BUSY, "busy refuses");
+    CHECK(gate(true, true, false, 0, 0) == METER_FN_KEY_AUTO_RUNNING,
+          "AUTO scan refuses, and says so even mid-transition");
+
+    /* Held RIGHT: one change runs 0..1400 ms (EXP-205: 1380 ms); the key
+     * auto-repeats at 500 ms then every 150 ms while it blocks, so seven keys
+     * wait in the queue and are dequeued 1 ms apart once it returns. */
+    unsigned accepted = 0;
+    for (unsigned k = 0; k < 7; k++) {
+        if (gate(false, false, true, 1401u + k, 1400u) == METER_FN_KEY_ACCEPT) {
+            accepted++;
+        }
+    }
+    CHECK(accepted == 0, "keys queued during the change must be dropped: %u accepted",
+          accepted);
+    CHECK(gate(false, false, true, 1550u, 1400u) == METER_FN_KEY_STALE,
+          "a repeat 150 ms after the change is still stale");
+    CHECK(gate(false, false, true, 1700u, 1400u) == METER_FN_KEY_ACCEPT,
+          "300 ms after the change a key is taken");
+    CHECK(gate(false, false, true, 0x00000010u, 0xFFFFFF00u) == METER_FN_KEY_STALE,
+          "the clock wraps: 272 ms after is stale");
+    CHECK(gate(false, false, true, 0x00000040u, 0xFFFFFF00u) == METER_FN_KEY_ACCEPT,
+          "the clock wraps: 320 ms after is taken");
+}
+
 static void fixed_checks(void)
 {
     CHECK(strcmp(meter_tier_tag(METER_TIER_CHECKED), "") == 0, "CHECKED has no tag");
@@ -182,6 +256,20 @@ static void fixed_checks(void)
     }
     CHECK(strcmp(meter_submode_why(3, false), "This build cannot select the function") == 0,
           "NOT IN BUILD explains itself");
+    /* DC volts names the band that was checked (cells 1.6-3.9 V, EXP-23/26,
+     * 205, 60): >10 V is open (docs/specs/README.md), and the screen must not
+     * read as if the whole range were. */
+    CHECK(strstr(meter_submode_why(0, true), "1.6-3.9V") != NULL,
+          "DCV why names the checked band: '%s'", meter_submode_why(0, true));
+
+    for (int r = METER_FN_KEY_ACCEPT; r <= METER_FN_KEY_NO_OTHER; r++) {
+        const char *t = meter_fn_key_text((meter_fn_key_t)r);
+        CHECK(t != NULL && strlen(t) <= 16, "fn-key text %d fits a popup", r);
+    }
+    CHECK(meter_fn_key_text(METER_FN_KEY_STALE)[0] == '\0',
+          "a dropped repeat raises no popup");
+    CHECK(meter_fn_key_text(METER_FN_KEY_AUTO_RUNNING)[0] != '\0',
+          "a key refused during AUTO says why");
 
     CHECK(meter_submode_available(0, false), "DCV is offered in every build");
     CHECK(!meter_submode_available(6, false), "Resistance is not offered without the selector");
@@ -226,6 +314,11 @@ int main(void)
     printf("  continuity badge, EXP-206 frames:        %s\n", g_fail ? "FAIL" : "PASS");
     total_fail += g_fail;
 
+    g_fail = 0;
+    step_gate_battery(meter_submode_step, meter_fn_key_gate);
+    printf("  function step and key gate:              %s\n", g_fail ? "FAIL" : "PASS");
+    total_fail += g_fail;
+
     printf("negative controls -- each broken variant must be caught:\n");
     g_verbose = 0;
     struct { const char *name; tier_fn fn; } broken[] = {
@@ -250,6 +343,16 @@ int main(void)
                g_fail ? "caught" : "NOT CAUGHT", g_fail);
         if (!g_fail) total_fail++;
     }
+    g_fail = 0;
+    step_gate_battery(broken_step_wraps, meter_fn_key_gate);
+    printf("  %-40s %s (%d checks failed)\n", "step: modulo-11 wrap (old LEFT/RIGHT)",
+           g_fail ? "caught" : "NOT CAUGHT", g_fail);
+    if (!g_fail) total_fail++;
+    g_fail = 0;
+    step_gate_battery(meter_submode_step, broken_gate_busy_only);
+    printf("  %-40s %s (%d checks failed)\n", "gate: refuse only while busy",
+           g_fail ? "caught" : "NOT CAUGHT", g_fail);
+    if (!g_fail) total_fail++;
 
     if (total_fail) {
         printf("FAILED (%d)\n", total_fail);

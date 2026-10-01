@@ -63,6 +63,59 @@ bool meter_submode_available(uint8_t submode, bool submodes_selectable);
  */
 bool meter_submode_rel_allowed(uint8_t submode);
 
+/*
+ * Next (dir > 0) or previous (dir < 0) function from `from` that
+ * meter_submode_available() offers, wrapping; `from` itself when there is
+ * none (a build without the selector: only DC volts). An out-of-range `from`
+ * steps from 0.
+ */
+uint8_t meter_submode_step(uint8_t from, int8_t dir, bool submodes_selectable);
+
+/*
+ * The function keys (LEFT/RIGHT in the meter today) and the transition they
+ * start. With FPGA_METER_SUBMODES a function change is a real transition: it
+ * restarts the meter SoC and waits for it, blocking the calling task about
+ * 1.4 s (1380 ms on unit #2, EXP-205 5a) and up to about 5 s on a wake
+ * timeout (3000 ms wait + 200 ms settle + 5 x 300 ms selector tries + the
+ * 20 ms settles, fpga.c fpga_apply_meter_transition). Three things must not
+ * start another one:
+ *
+ *   AUTO_RUNNING  the AUTO scan owns the function: its task runs its own
+ *                 transitions (meter_autoselect.c), and the transition is not
+ *                 re-entrant (a plain busy flag; transport suspend/resume
+ *                 would interleave).
+ *   BUSY          a transition is running in another task (AUTO, the shell).
+ *   STALE         the key was queued while the PREVIOUS change blocked the
+ *                 input task. The key queue carries no timestamps, and the
+ *                 busy flag is already clear when such a key is dequeued, so
+ *                 "refuse while busy" never catches it: auto-repeat keeps
+ *                 queueing every 150 ms (button_scan.c) and each stale key
+ *                 would become one more ~1.5 s transition. A key that arrives
+ *                 within METER_FN_KEY_STALE_MS of the previous change's end is
+ *                 taken as queued during it and dropped. Held, the key still
+ *                 steps, about once per transition + 0.3 s; released, it
+ *                 stops after the change in progress.
+ *
+ * Pure: the caller passes the times (ms, any wrapping uint32 clock).
+ */
+#define METER_FN_KEY_STALE_MS 300u   /* 2 x the 150 ms auto-repeat interval */
+
+typedef enum {
+    METER_FN_KEY_ACCEPT = 0,
+    METER_FN_KEY_AUTO_RUNNING,
+    METER_FN_KEY_BUSY,
+    METER_FN_KEY_STALE,
+    METER_FN_KEY_NO_OTHER,     /* step found no other available function */
+} meter_fn_key_t;
+
+meter_fn_key_t meter_fn_key_gate(bool transition_busy, bool autoscan_running,
+                                 bool have_last_change, uint32_t now_ms,
+                                 uint32_t last_change_done_ms);
+
+/* Popup text for a refused function key (<= 16 chars); "" for ACCEPT and
+ * STALE (a dropped repeat says nothing). Never NULL. */
+const char *meter_fn_key_text(meter_fn_key_t result);
+
 /* "N/total" for the function index on the Full layout ("1/11".."11/11").
  * Until 2026-10-02 the screen printed "N/10" over eleven functions and both
  * Capacitance and Temperature as "10/10". Writes "" if it does not fit. */

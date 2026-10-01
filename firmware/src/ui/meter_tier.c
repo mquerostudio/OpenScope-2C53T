@@ -8,8 +8,15 @@
  *                  (EXP-23) and 1.6144 V commanded (EXP-26). Unit #2: Li cell
  *                  3.862 V through this decoder (EXP-205 5d). Unit #3: 3.292 V
  *                  on a 3V3 rail (EXP-60, read on the unit itself). Cells, not
- *                  a reference; >10 V and the 0.2 V class remain open
- *                  (CLAUDE.md meter DCV notes).
+ *                  a reference. So the checked band is 1.6-3.9 V and the
+ *                  reason text says so. Open: >10 V (docs/specs/README.md
+ *                  lists "DCV >10 V | S1 (known-wrong)"; the only decode above
+ *                  10 V on record is a host fixture, test_meter_data.c
+ *                  dcv_live_32v, with no known source cited) and the 0.2 V
+ *                  class (a 0.200 V source decoded 0.4366 V on unit #1,
+ *                  live_dmm_visual_validation_2026_06_05.md; that frame now
+ *                  fails closed to "---", test_meter_data.c
+ *                  dcv_live_0200_bare_class_bit_fails_closed).
  *   1 AC Voltage   UNVERIFIED. Word 050D accepted, frame signature seen
  *                  (EXP-205 5c); no AC source was ever applied (EXP-205 6.2).
  *                  With a DC source the decoder refuses (MISSING_AC_EVIDENCE).
@@ -42,7 +49,7 @@ typedef struct {
 } meter_tier_row_t;
 
 static const meter_tier_row_t meter_tier_rows[METER_TIER_SUBMODE_COUNT] = {
-    /* 0  DCV  */ { METER_TIER_CHECKED,     "Checked on cells, units 1-3; no ref DMM" },
+    /* 0  DCV  */ { METER_TIER_CHECKED,     "Checked 1.6-3.9V cells only; no ref DMM" },
     /* 1  ACV  */ { METER_TIER_UNVERIFIED,  "No AC source ever applied" },
     /* 2  DCmA */ { METER_TIER_UNVERIFIED,  "No current source ever applied" },
     /* 3  DCA  */ { METER_TIER_UNVERIFIED,  "No current source ever applied" },
@@ -101,6 +108,49 @@ bool meter_submode_available(uint8_t submode, bool submodes_selectable)
 bool meter_submode_rel_allowed(uint8_t submode)
 {
     return submode < METER_TIER_SUBMODE_COUNT && submode != 7u && submode != 8u;
+}
+
+uint8_t meter_submode_step(uint8_t from, int8_t dir, bool submodes_selectable)
+{
+    uint8_t s = from < METER_TIER_SUBMODE_COUNT ? from : 0u;
+    uint8_t start = s;
+
+    for (unsigned i = 0; i < METER_TIER_SUBMODE_COUNT; i++) {
+        if (dir < 0) {
+            s = (s == 0u) ? (uint8_t)(METER_TIER_SUBMODE_COUNT - 1u)
+                          : (uint8_t)(s - 1u);
+        } else {
+            s = (uint8_t)((s + 1u) % METER_TIER_SUBMODE_COUNT);
+        }
+        if (s == start) break;
+        if (meter_submode_available(s, submodes_selectable)) return s;
+    }
+    return start;
+}
+
+meter_fn_key_t meter_fn_key_gate(bool transition_busy, bool autoscan_running,
+                                 bool have_last_change, uint32_t now_ms,
+                                 uint32_t last_change_done_ms)
+{
+    if (autoscan_running) return METER_FN_KEY_AUTO_RUNNING;
+    if (transition_busy) return METER_FN_KEY_BUSY;
+    if (have_last_change &&
+        (uint32_t)(now_ms - last_change_done_ms) < METER_FN_KEY_STALE_MS) {
+        return METER_FN_KEY_STALE;
+    }
+    return METER_FN_KEY_ACCEPT;
+}
+
+const char *meter_fn_key_text(meter_fn_key_t result)
+{
+    switch (result) {
+    case METER_FN_KEY_AUTO_RUNNING: return "AUTO scan on";
+    case METER_FN_KEY_BUSY:         return "Switching...";
+    case METER_FN_KEY_NO_OTHER:     return "Only DCV built";
+    case METER_FN_KEY_ACCEPT:
+    case METER_FN_KEY_STALE:
+    default:                        return "";
+    }
 }
 
 void meter_submode_index_text(char *out, size_t n, uint8_t submode,
