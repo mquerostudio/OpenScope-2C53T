@@ -83,8 +83,10 @@ const char       *ui_menu_row_value(const menu_row_t *r, char *buf, size_t n);
 const char       *ui_menu_row_note(const menu_row_t *r);
 /* The consequence line of a CONFIRM row (what the second OK does). */
 const char       *ui_menu_row_consequence(const menu_row_t *r);
-/* Why the last key was refused (a disabled row, or an unavailable value of
- * an ENUM row), or NULL. Cleared by the next key and when the menu opens. */
+/* Why the last key was refused (a disabled row, an unavailable value of an
+ * ENUM row, a hardware write that did not take: "CH1 coupling NOT SET"), or
+ * what the last action reported ("Reset done: defaults loaded"), or NULL.
+ * Cleared by the next key and when the menu opens. */
 const char       *ui_menu_refusal(void);
 
 #ifdef FEATURE_FFT

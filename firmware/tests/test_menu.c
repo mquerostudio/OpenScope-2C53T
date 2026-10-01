@@ -30,6 +30,10 @@
 #include "../src/ui/menu.h"
 #include "../src/ui/menu_keys.h"
 #include "../src/ui/scope_view_pool.h"
+#include "../src/ui/menu_values.h"
+#include "../src/util/auto_shutdown.h"
+#include "../src/util/sound_light.h"
+#include "../src/fonts/font.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -584,6 +588,321 @@ static void test_negative_controls(void)
     CHECK(caught > 0, "negative control: a frozen window must be detected");
 }
 
+/* ═══════════════════════════════════════════════════════════════════
+ * Binding A (2026-10-02): the rows that reach hardware — menu_values.c,
+ * the code menu_tree.c runs for Sound / Brightness / Auto power-off / Reset
+ * settings / Coupling / 20 MHz limit.
+ * ═══════════════════════════════════════════════════════════════════ */
+
+/* font_string_width() without font.c (which needs the LCD): the same sum. */
+static unsigned width_px(const char *s, const font_t *f)
+{
+    unsigned w = 0;
+    for (; *s; s++) {
+        uint8_t code = (uint8_t)*s;
+        if (code < f->first_char || code > f->last_char) { w += f->height / 3u; continue; }
+        uint8_t idx = f->charmap[code - f->first_char];
+        w += (idx < f->num_glyphs) ? f->advances[idx] : (unsigned)(f->height / 3u);
+    }
+    return w;
+}
+
+/* One System row driven through the REAL navigator, with the device's row
+ * flags and ops that read/write the leaf's own state through menu_values.c
+ * exactly as menu_tree.c's ops_get / apply_value do. */
+enum { ID_BRIGHT = 60, ID_AUTOOFF };
+static const menu_row_t sys_test_rows[] = {
+    { "Brightness",     MENU_ROW_ENUM, ID_BRIGHT,  MENU_SYS_BRIGHT_FLAGS,  NULL, NULL },
+    { "Auto power-off", MENU_ROW_ENUM, ID_AUTOOFF, MENU_SYS_AUTOOFF_FLAGS, NULL, NULL },
+};
+static const menu_page_t sys_test_page = { "System", sys_test_rows, 2 };
+
+static uint8_t sys_count(uint8_t id)
+{
+    return (id == ID_BRIGHT) ? SOUND_LIGHT_BRIGHTNESS_LEVELS : AUTO_SHUTDOWN_OPTION_COUNT;
+}
+static uint8_t sys_get(uint8_t id)
+{
+    return (id == ID_BRIGHT) ? menu_bright_index(sound_light_get_brightness())
+                             : menu_autooff_index(auto_shutdown_get_minutes());
+}
+static const menu_ops_t sys_ops = { NULL, sys_count, sys_get, NULL };
+
+static void sys_press(menu_nav_t *n, const menu_page_t *pg, menu_key_t k)
+{
+    (void)pg;
+    menu_fx_t fx = menu_input(n, &sys_ops, k);
+    if (fx.kind != MENU_FX_VALUE) return;
+    if (fx.id == ID_BRIGHT)  (void)sound_light_set_brightness(menu_bright_percent(fx.value));
+    if (fx.id == ID_AUTOOFF) (void)auto_shutdown_set_minutes(menu_autooff_minutes(fx.value));
+}
+
+/* The row must step exactly as the leaf's own step function does (clamp vs
+ * wrap) from every value, both directions. Returns the mismatches. */
+static int sys_row_mismatches(const menu_page_t *pg)
+{
+    int bad = 0;
+    for (int dir = -1; dir <= 1; dir += 2) {
+        for (uint8_t i = 0; i < SOUND_LIGHT_BRIGHTNESS_LEVELS; i++) {
+            menu_nav_t n;
+            menu_open(&n, pg);
+            (void)sound_light_set_brightness(sound_light_brightness_level(i));
+            const uint8_t want = sound_light_step_brightness(dir);   /* leaf's rule */
+            (void)sound_light_set_brightness(sound_light_brightness_level(i));
+            sys_press(&n, pg, dir > 0 ? MENU_KEY_RIGHT : MENU_KEY_LEFT);
+            if (sound_light_get_brightness() != want) bad++;
+        }
+        for (uint8_t i = 0; i < AUTO_SHUTDOWN_OPTION_COUNT; i++) {
+            menu_nav_t n;
+            menu_open(&n, pg);
+            menu_input(&n, &sys_ops, MENU_KEY_DOWN);                 /* row 1 */
+            (void)auto_shutdown_set_minutes(auto_shutdown_option(i));
+            const uint8_t want = auto_shutdown_step(dir);
+            (void)auto_shutdown_set_minutes(auto_shutdown_option(i));
+            sys_press(&n, pg, dir > 0 ? MENU_KEY_RIGHT : MENU_KEY_LEFT);
+            if (auto_shutdown_get_minutes() != want) bad++;
+        }
+    }
+    return bad;
+}
+
+static void test_system_rows(void)
+{
+    /* Index <-> value round trip over every option, labels from the leaf. */
+    for (uint8_t i = 0; i < AUTO_SHUTDOWN_OPTION_COUNT; i++) {
+        CHECK(menu_autooff_index(menu_autooff_minutes(i)) == i, "auto-off option %u round trip", i);
+        CHECK(strcmp(menu_autooff_label(i), auto_shutdown_label(auto_shutdown_option(i))) == 0,
+              "auto-off label %u", i);
+    }
+    for (uint8_t i = 0; i < SOUND_LIGHT_BRIGHTNESS_LEVELS; i++) {
+        CHECK(menu_bright_index(menu_bright_percent(i)) == i, "brightness level %u round trip", i);
+        CHECK(strcmp(menu_bright_label(i), sound_light_brightness_label(sound_light_brightness_level(i))) == 0,
+              "brightness label %u", i);
+    }
+    /* A stored value that is no option reads as the leaf reads it: auto-off
+     * Off (never another timeout), brightness 100 % (never dimmer). The 80 /
+     * 30 pair is what every pre-2026-10-02 record holds. */
+    CHECK(menu_autooff_index(7u) == 0u && menu_autooff_index(255u) == 0u,
+          "unknown auto-off minutes must read as Off");
+    CHECK(strcmp(menu_autooff_label(menu_autooff_index(7u)), "Off") == 0, "unknown auto-off label");
+    CHECK(menu_bright_percent(menu_bright_index(80u)) == 100u, "brightness 80 must read as 100%%");
+    CHECK(menu_bright_percent(menu_bright_index(0u)) == 100u, "brightness 0 must read as 100%%");
+
+    /* Through the navigator, with the device's flags. */
+    CHECK(sys_row_mismatches(&sys_test_page) == 0,
+          "Brightness / Auto power-off rows step differently from the leaves");
+
+    /* NEGATIVE CONTROL: the same rows with the flags swapped (Brightness
+     * wrapping 100 % -> 25 %, auto-off stopping at 60) must be caught. */
+    static const menu_row_t swapped_rows[] = {
+        { "Brightness",     MENU_ROW_ENUM, ID_BRIGHT,  MENU_SYS_AUTOOFF_FLAGS, NULL, NULL },
+        { "Auto power-off", MENU_ROW_ENUM, ID_AUTOOFF, MENU_SYS_BRIGHT_FLAGS,  NULL, NULL },
+    };
+    static const menu_page_t swapped_page = { "System", swapped_rows, 2 };
+    CHECK(sys_row_mismatches(&swapped_page) >= 2,
+          "negative control: swapped clamp/wrap flags must be detected");
+
+    (void)sound_light_set_brightness(100u);
+    (void)auto_shutdown_set_minutes(0u);
+}
+
+static void test_reset_footer(void)
+{
+    const settings_reset_result_t all[] = {
+        SETTINGS_RESET_OK, SETTINGS_RESET_NO_STORAGE,
+        SETTINGS_RESET_WRITES_DISABLED, SETTINGS_RESET_ERASE_FAILED,
+    };
+    for (unsigned i = 0; i < 4; i++) {
+        const char *t = menu_reset_footer(all[i]);
+        CHECK(t != NULL && t[0] != '\0', "result %u has no footer", i);
+        for (unsigned j = 0; j < i; j++)
+            CHECK(strcmp(t, menu_reset_footer(all[j])) != 0,
+                  "results %u and %u read the same: \"%s\"", i, j, t);
+    }
+    CHECK(strstr(menu_reset_footer(SETTINGS_RESET_OK), "NOT") == NULL &&
+          strstr(menu_reset_footer(SETTINGS_RESET_OK), "FAIL") == NULL, "OK must not read as a failure");
+    CHECK(strstr(menu_reset_footer(SETTINGS_RESET_ERASE_FAILED), "FAILED") != NULL &&
+          strstr(menu_reset_footer(SETTINGS_RESET_ERASE_FAILED), "kept") != NULL,
+          "erase failure must say it failed and the settings were kept");
+    CHECK(strstr(menu_reset_footer(SETTINGS_RESET_NO_STORAGE), "NOT saved") != NULL &&
+          strstr(menu_reset_footer(SETTINGS_RESET_WRITES_DISABLED), "NOT saved") != NULL,
+          "defaults that cannot persist must say NOT saved");
+    CHECK(menu_reset_footer((settings_reset_result_t)99) != NULL, "unknown result");
+}
+
+/* frontend.md item 0, the label rule's own examples, plus the rest. */
+static void test_coupling_value(void)
+{
+    static const struct {
+        uint8_t ch; coupling_t req, in_force; const char *want;
+    } tab[] = {
+        { 1, COUPLING_DC,  COUPLING_DC,    "DC" },
+        { 1, COUPLING_AC,  COUPLING_AC,    "AC" },
+        { 2, COUPLING_AC,  COUPLING_AC,    "~AC" },      /* CH2 relay PROVISIONAL */
+        { 2, COUPLING_DC,  COUPLING_DC,    "~DC" },
+        { 1, COUPLING_GND, COUPLING_GND,   "GND sw" },
+        { 2, COUPLING_GND, COUPLING_GND,   "GND sw" },
+        { 1, COUPLING_AC,  COUPLING_DC,    "DC!" },      /* flag off: AC persisted, DC in force */
+        { 1, COUPLING_GND, COUPLING_COUNT, "?no hw!" },  /* build that cannot drive */
+        { 1, COUPLING_DC,  COUPLING_COUNT, "?no hw!" },  /* unknown is never "set" */
+        { 2, COUPLING_DC,  COUPLING_AC,    "~AC!" },
+    };
+    char buf[16];
+    for (unsigned i = 0; i < sizeof tab / sizeof tab[0]; i++) {
+        const char *v = menu_coupling_value(tab[i].ch, tab[i].req, tab[i].in_force, buf, sizeof buf);
+        CHECK(strcmp(v, tab[i].want) == 0, "CH%u req %d force %d: \"%s\", want \"%s\"",
+              tab[i].ch, (int)tab[i].req, (int)tab[i].in_force, v, tab[i].want);
+    }
+
+    /* The property, over every combination: the label never names a coupling
+     * that is not in force, and "!" appears exactly when the request differs. */
+    int bad = 0;
+    for (uint8_t ch = 1; ch <= 2; ch++)
+        for (int r = 0; r < COUPLING_COUNT; r++)
+            for (int f = 0; f <= COUPLING_COUNT; f++) {
+                const char *v = menu_coupling_value(ch, (coupling_t)r, (coupling_t)f, buf, sizeof buf);
+                const int bang = (strchr(v, '!') != NULL);
+                if (bang != (r != f)) bad++;
+                for (int c = 0; c < COUPLING_COUNT; c++)
+                    if (c != f && strstr(v, coupling_labels[c]) != NULL) bad++;
+            }
+    CHECK(bad == 0, "%d coupling labels claim something not in force", bad);
+
+    /* NEGATIVE CONTROL: the label as the 2026-08-15 trap drew it (the
+     * request) must fail the same property. */
+    int trap = 0;
+    for (int r = 0; r < COUPLING_COUNT; r++)
+        for (int f = 0; f <= COUPLING_COUNT; f++) {
+            const char *v = coupling_labels[r];           /* the request */
+            for (int c = 0; c < COUPLING_COUNT; c++)
+                if (c != f && strstr(v, coupling_labels[c]) != NULL) trap++;
+        }
+    CHECK(trap > 0, "negative control: a request-drawn label must be caught");
+
+    /* Notes: soft GND is said; the CH2 relay's tier is said; unknown is said. */
+    CHECK(strstr(menu_coupling_note(1, COUPLING_GND, COUPLING_GND), "Software GND") != NULL,
+          "GND note must say it is a software ground");
+    CHECK(strstr(menu_coupling_note(2, COUPLING_AC, COUPLING_AC), "unverified") != NULL,
+          "CH2 note must say its relay is unverified");
+    CHECK(strstr(menu_coupling_note(1, COUPLING_DC, COUPLING_COUNT), "unknown") != NULL,
+          "unknown note");
+    CHECK(strstr(menu_coupling_note(1, COUPLING_AC, COUPLING_DC), "!") != NULL,
+          "not-set note explains the '!'");
+}
+
+/* Fake relay driver: records the call, refuses on demand. */
+static int  fake_calls;
+static uint8_t fake_ch;
+static int  fake_val;
+static bool fake_ok;
+static bool fake_apply_coupling(uint8_t ch, coupling_t c)
+{
+    fake_calls++; fake_ch = ch; fake_val = (int)c;
+    return fake_ok;
+}
+static bool fake_apply_bw(uint8_t ch, bool on)
+{
+    fake_calls++; fake_ch = ch; fake_val = on ? 1 : 0;
+    return fake_ok;
+}
+
+/* The old decorative order (store, then drive), for the negative control. */
+static const char *store_then_apply(channel_state_t *cs, uint8_t ch, coupling_t v,
+                                    bool (*apply)(uint8_t, coupling_t))
+{
+    cs->coupling = v;
+    return apply(ch, v) ? NULL : "NOT SET";
+}
+
+/* Does an apply function keep the request when the relay refuses? */
+static int refusal_moves_state(const char *(*fn)(channel_state_t *, uint8_t, coupling_t,
+                                                  bool (*)(uint8_t, coupling_t)))
+{
+    channel_state_t cs;
+    memset(&cs, 0, sizeof cs);
+    cs.coupling = COUPLING_DC;
+    fake_ok = false;
+    (void)fn(&cs, 1, COUPLING_AC, fake_apply_coupling);
+    return cs.coupling != COUPLING_DC;
+}
+
+static void test_coupling_and_bw_apply(void)
+{
+    channel_state_t cs;
+    memset(&cs, 0, sizeof cs);
+    cs.coupling = COUPLING_DC;
+
+    fake_calls = 0; fake_ok = true;
+    CHECK(menu_coupling_apply(&cs, 2, COUPLING_AC, fake_apply_coupling) == NULL, "accepted apply");
+    CHECK(fake_calls == 1 && fake_ch == 2 && fake_val == COUPLING_AC,
+          "the relay driver must get channel 2 (1-based) and AC");
+    CHECK(cs.coupling == COUPLING_AC, "an accepted apply stores the request");
+
+    fake_calls = 0; fake_ok = false;
+    const char *r = menu_coupling_apply(&cs, 1, COUPLING_GND, fake_apply_coupling);
+    CHECK(r != NULL && strstr(r, "CH1") && strstr(r, "NOT SET"), "refusal text: \"%s\"", r ? r : "(null)");
+    CHECK(cs.coupling == COUPLING_AC, "a refused apply must leave the request alone");
+    CHECK(menu_coupling_apply(&cs, 1, COUPLING_COUNT, fake_apply_coupling) != NULL &&
+          cs.coupling == COUPLING_AC, "an out-of-range value is refused");
+
+    CHECK(refusal_moves_state(menu_coupling_apply) == 0, "menu_coupling_apply moved state on refusal");
+    CHECK(refusal_moves_state(store_then_apply) == 1,
+          "negative control: store-then-drive (the decorative order) must be caught");
+
+    /* 20 MHz: records whatever the driver records; only a refusal keeps it. */
+    cs.bw_limit = false;
+    fake_ok = true;
+    CHECK(menu_bw_apply(&cs, 1, true, fake_apply_bw) == NULL && cs.bw_limit, "20M on");
+    fake_ok = false;
+    CHECK(menu_bw_apply(&cs, 1, false, fake_apply_bw) != NULL && cs.bw_limit,
+          "a refused 20M request keeps the state");
+
+    /* Value: "On no hw" is "On " + the tier tag of a path with no hardware. */
+    char want[16];
+    snprintf(want, sizeof want, "On %s", scope_fe_tier_tag(scope_fe_bw_limit_tier()));
+    CHECK(strcmp(menu_bw_value(true), want) == 0, "20M on reads \"%s\", want \"%s\"",
+          menu_bw_value(true), want);
+    CHECK(strcmp(menu_bw_value(false), "Off") == 0, "20M off");
+    CHECK(strstr(menu_bw_note(), "Unverified") != NULL, "20M note says unverified");
+}
+
+/* Every text this binding prints fits where it is printed: footers in
+ * font_small from x = 16; row values, selected ("< v >"), in font_medium to
+ * the right of their label (label from x = 32, value right edge x = 296). */
+static int footer_fits(const char *t) { return width_px(t, &font_small) <= MENU_FOOTER_MAX_PX; }
+
+static void test_texts_fit(void)
+{
+    const char *const *all = NULL;
+    unsigned n = menu_values_all_texts(&all);
+    CHECK(n > 0, "no texts");
+    for (unsigned i = 0; i < n; i++) {
+        CHECK(all[i] != NULL, "text %u missing", i);
+        if (all[i] == NULL) continue;
+        CHECK(footer_fits(all[i]), "\"%s\" is %u px, footer holds %u", all[i],
+              width_px(all[i], &font_small), MENU_FOOTER_MAX_PX);
+    }
+    for (int r = 0; r < MENU_NOTE_COUNT; r++)
+        CHECK(menu_note((menu_note_t)r)[0] != '\0', "note %d empty", r);
+
+    static const struct { const char *label; const char *value; } rows[] = {
+        { "Auto power-off", "60 min" }, { "Brightness", "100%" }, { "Sound", "Off" },
+        { "Coupling", "?no hw!" }, { "Coupling", "GND sw!" }, { "20 MHz limit", "On no hw" },
+    };
+    for (unsigned i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+        char shown[32];
+        snprintf(shown, sizeof shown, "< %s >", rows[i].value);
+        const unsigned lw = width_px(rows[i].label, &font_medium);
+        const unsigned vw = width_px(shown, &font_medium);
+        CHECK(32u + lw + 8u <= 296u - vw, "row \"%s\" %s: label %u px + value %u px overlap",
+              rows[i].label, shown, lw, vw);
+    }
+
+    /* NEGATIVE CONTROL: the width checker must reject an over-long footer. */
+    CHECK(!footer_fits("Reset FAILED: the settings log erase did not complete, kept"),
+          "negative control: the footer checker must reject a long line");
+}
+
 int main(void)
 {
     test_open_close();
@@ -596,6 +915,11 @@ int main(void)
     test_submenu_and_back();
     test_open_at_shortcut();
     test_negative_controls();
+    test_system_rows();
+    test_reset_footer();
+    test_coupling_value();
+    test_coupling_and_bw_apply();
+    test_texts_fit();
 
     if (failures == 0) {
         printf("test_menu: all %d checks passed\n", checks);

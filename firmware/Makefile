@@ -43,6 +43,7 @@ C_SOURCES += src/ui/siggen_form.c
 C_SOURCES += src/ui/settings_ui.c
 C_SOURCES += src/ui/menu.c
 C_SOURCES += src/ui/menu_tree.c
+C_SOURCES += src/ui/menu_values.c
 C_SOURCES += src/ui/hints.c
 C_SOURCES += src/ui/component_ui.c
 C_SOURCES += src/ui/resistor_calc_ui.c
@@ -716,8 +717,16 @@ $(BUILD_DIR)/test_scope_timebase: tests/test_scope_timebase.c src/ui/scope_timeb
 test-scope-timebase: $(BUILD_DIR)/test_scope_timebase
 	$<
 
-$(BUILD_DIR)/test_menu: tests/test_menu.c src/ui/menu.c src/ui/menu.h src/ui/menu_keys.h src/ui/ui.h src/ui/scope_view_pool.h | $(BUILD_DIR)
-	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/ui $< src/ui/menu.c -o $@
+# menu_values.c and the leaves it reads are linked so the rows' values, texts
+# and apply rules (UX binding A) are tested as the device runs them.
+MENU_TEST_SRCS = src/ui/menu.c src/ui/menu_values.c src/ui/scope_state.c \
+                 src/util/auto_shutdown.c src/util/sound_light.c \
+                 src/drivers/scope_frontend_map.c \
+                 src/fonts/font_small.c src/fonts/font_medium.c
+$(BUILD_DIR)/test_menu: tests/test_menu.c $(MENU_TEST_SRCS) src/ui/menu.h src/ui/menu_keys.h \
+                        src/ui/menu_values.h src/ui/ui.h src/ui/scope_view_pool.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/ui -Isrc/util -Isrc/drivers -Isrc/fonts \
+		$< $(MENU_TEST_SRCS) -o $@
 
 # The single hierarchical menu's navigator (UX phase 1, piece 1): wrap and the
 # 7-row window, ENUM rows changed in place (wrap / clamp / unavailable options
