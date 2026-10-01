@@ -582,6 +582,34 @@ $(BUILD_DIR)/test_remote_proto: tests/test_remote_proto.c src/drivers/esp_comm.c
 test-remote-proto: $(BUILD_DIR)/test_remote_proto test-esp-comm
 	$<
 
+# Button debounce / auto-repeat / hold-to-accelerate (UX phase 1, piece 9).
+# Compiles drivers/button_scan.c itself with -DBUTTON_SCAN_HOST_TEST (pure
+# part only: no HAL, no FreeRTOS) and checks it tick by tick against the
+# pre-change ISR loop transcribed verbatim, plus cadence, release reset and
+# accelerator thresholds, each with negative controls that must be caught.
+# The tick RATE (500 Hz vs 1 kHz) is not something a host can see.
+.PHONY: test-button-scan
+$(BUILD_DIR)/test_button_scan: tests/test_button_scan.c src/drivers/button_scan.c src/drivers/button_scan.h src/ui/ui.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -DBUTTON_SCAN_HOST_TEST \
+		-Isrc/drivers -Isrc/ui $< src/drivers/button_scan.c -o $@
+
+test-button-scan: $(BUILD_DIR)/test_button_scan
+	$<
+
+# Same test under ASan + UBSan. Run by name; not part of any aggregate,
+# because not every host toolchain ships the sanitizer runtimes. It is the
+# one place the latch accessor's bounds check has teeth: without the check,
+# button_event_repeats(16) is an out-of-bounds read that only a sanitizer
+# can see on the host.
+.PHONY: test-button-scan-san
+$(BUILD_DIR)/test_button_scan_san: tests/test_button_scan.c src/drivers/button_scan.c src/drivers/button_scan.h src/ui/ui.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+		-fno-omit-frame-pointer -Wall -Wextra -Werror -DBUTTON_SCAN_HOST_TEST \
+		-Isrc/drivers -Isrc/ui $< src/drivers/button_scan.c -o $@
+
+test-button-scan-san: $(BUILD_DIR)/test_button_scan_san
+	$<
+
 .PHONY: test-usb-evidence
 # CDC wedge evidence record (issue #39): the .noinit record that carries the
 # last stall across the reset that recovers the port. Trust rule (magic AND
