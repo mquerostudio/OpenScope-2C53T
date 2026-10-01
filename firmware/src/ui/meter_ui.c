@@ -155,6 +155,27 @@ static meter_rel_t meter_rel_state;
  * for the 1 s heartbeat so it is erased even if no new reading arrives. */
 static bool meter_transient_shown;
 
+/*
+ * When this screen was last painted. Nothing tells meter_ui.c that the user
+ * left the meter, so "painted within the last 1.5 s" is the proxy for "the
+ * LCD still shows the meter". It matters with FPGA_METER_SUBMODES: on MENU
+ * into the meter, input_handler.c runs the transition (about 1.4 s, input
+ * task blocked) BEFORE it sends DCMD_REDRAW_ALL, and the transition's
+ * meter_data_invalidate() bumps display_update_count (meter_data.c), so
+ * main.c draws the meter while the LCD still shows the previous mode. A
+ * partial repaint there would leave meter fragments over the old screen.
+ */
+static TickType_t meter_screen_last_draw_tick;
+static bool       meter_screen_drawn_once;
+#define METER_SCREEN_RECENT_MS 1500U
+
+static bool meter_screen_recent(void)
+{
+    return meter_screen_drawn_once &&
+           (xTaskGetTickCount() - meter_screen_last_draw_tick) <
+               pdMS_TO_TICKS(METER_SCREEN_RECENT_MS);
+}
+
 /* FPGA frame debug overlay toggle. Default off in release builds.
  * Flip to true from the debugger, a future settings entry, or a
  * button handler to re-enable the three-line RX frame / BCD / f6
@@ -953,8 +974,11 @@ bool meter_screen_needs_periodic_redraw(void)
     /* main.c turns true into a 1 s repaint. A SWITCHING / AUTO SCAN banner
      * has to be taken down even when the transition ends without a new
      * reading (a timed-out wake, a function whose frames are refused). */
+    /* Only a banner this screen drew in the current visit counts; a stale
+     * flag from an earlier visit must not make main.c paint the meter over
+     * another mode's screen on the way back in. */
     return meter_debug_overlay || (meter_hold_enabled && !meter_hold_locked) ||
-           meter_transient_shown || fpga_meter_transition_busy();
+           (meter_transient_shown && meter_screen_recent());
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -1513,7 +1537,9 @@ static uint16_t draw_tag(uint16_t x, uint16_t y, const char *text,
  *
  * Drawn after the layout so the layout's own fills cannot clip it. In the
  * compact layouts (Chart, Stats) the big reading occupies the top row right
- * of x ~150, so the tag and banner go on the row under it.
+ * of x ~150, so the tag and banner go on rows 45..57, the free band between
+ * the compact reading (rows 20..44) and the first content row (Chart's range
+ * text at 58, Stats' MIN/MAX labels at 60).
  */
 static void draw_meter_indicators(const theme_t *th, uint8_t mode,
                                   bool rel_active)
@@ -1537,8 +1563,8 @@ static void draw_meter_indicators(const theme_t *th, uint8_t mode,
     }
 
     if (compact) {
-        x = 60;
-        y = METER_TOP + 39;
+        x = 4;
+        y = METER_TOP + 27;
     }
 
     const char *tag = meter_ui_submode_tag(mode);
@@ -1699,7 +1725,13 @@ void draw_meter_screen(void)
     bool continuity_flash = continuity_short;
     uint8_t continuity_flash_u = continuity_flash ? 1U : 0U;
 
+    /* Not painted recently while a transition runs: the LCD is probably still
+     * showing the mode we came from (see meter_screen_last_draw_tick), so
+     * repaint the whole content area rather than the dynamic parts. */
+    bool screen_untrusted = fpga_meter_transition_busy() && !meter_screen_recent();
+
     bool full_clear =
+        screen_untrusted ||
         !meter_screen_retained_valid ||
         meter_screen_last_mode != mode ||
         meter_screen_last_layout != meter_layout ||
@@ -1754,6 +1786,8 @@ void draw_meter_screen(void)
     } else {
         meter_transient_shown = false;
     }
+    meter_screen_last_draw_tick = xTaskGetTickCount();
+    meter_screen_drawn_once = true;
 
     /* ── DEBUG OVERLAY — FPGA meter frame capture ──
      *

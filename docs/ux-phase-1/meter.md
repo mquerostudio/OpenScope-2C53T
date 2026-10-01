@@ -67,8 +67,8 @@ next to the flag it guards.
 | 10 | Temperature | UNVERIFIED | Open probes read 28–30 C, which is the SoC's internal sensor (EXP-205). No thermocouple ever attached. |
 
 **Where the tags appear.** In the Full layout the tag sits in the top
-indicator row, after REL and HOLD. In Chart and Stats it sits on the row under
-the compact reading.
+indicator row, after REL and HOLD. In Chart and Stats it sits on rows 45–57.
+That is the free band between the compact reading and the first content row.
 
 **Builds without the flag.** In a warm-handoff build without
 `FPGA_METER_SUBMODES`, such as `guest-coldtrace`, every function except DC
@@ -98,7 +98,8 @@ volts shows `NOT IN BUILD`. The menu should grey those out
 | Function index (ui-map §3; design doc §5) | `N/10` over 11 functions; Capacitance and Temperature both printed `10/10` | `1/11` … `11/11` (`meter_submode_index_text`, tested) |
 | `>` arrow covered (ui-map §3, v0.4.0 screenshot; design doc §5) | DCV/ACV drew the arrow, then cleared the unit area over it | Arrows are drawn after the unit area. A unit wider than 60 px (`MOhm`) drops to `font_medium`, so it never runs under the arrow |
 | Invisible "AUTO DMM" (design doc §5; ui-map §1) | Popup only drawn on the scope screen; meter redraw suspended during the scan with nothing on screen | `AUTO SCAN` banner, painted by the `DCMD_DRAW_METER` that AUTO already sends; it stays up until the scan ends |
-| Silent transition | `---` for ~1.4 s after every function change with no reason given | `SWITCHING` banner while `fpga_meter_transition_busy()`. The 1 s heartbeat (`meter_screen_needs_periodic_redraw`) takes it down even if no reading follows |
+| Silent transition | `---` for ~1.4 s after every function change with no reason given | `SWITCHING` banner while `fpga_meter_transition_busy()`. The 1 s heartbeat (`meter_screen_needs_periodic_redraw`) takes it down even if no reading follows; only a banner drawn within the last 1.5 s counts |
+| Meter fragments over another mode's screen (found here; a consequence of the flag) | On MENU into the meter, the transition's `meter_data_invalidate()` bumps `display_update_count`, so main.c draws the meter while the LCD still shows the previous mode. The draw is partial, because the retained state is from the last visit | If the screen was not painted in the last 1.5 s and a transition is running, the whole content area is repainted. Real fix: the MENU reorder in section 4 |
 | "Auto Range" only when true (design doc §5; ui-map §7) | `Auto DCV`, `Auto 20kOhm`, `Auto 200mA`, `200 Ohm`, `Thermo` | `Auto` where the SoC picks the range: no range word exists in the word table and none is sent, and the bands visibly move (EXP-206). No range block for Continuity, Diode or Temperature. The `status_bar.c` literal is the binding's (section 4) |
 | Bar label (ui-map §3) | DCV/ACV printed `Auto` over a fixed 20 V / 200 V scale; the bar mixed units (2168 Ω against a 20 kΩ scale = full) | Label = scale (`20V`, `200V`, …). The fill is converted into the bar's unit |
 | Continuity badge (found here; EXP-206 frames) | `OPEN` beside 0.17 Ω | SHORT, OPEN or nothing, as in section 2 |
@@ -159,10 +160,16 @@ Must-have: drop or coalesce LEFT/RIGHT while `fpga_meter_transition_busy()`.
 auto-repeats at 150 ms, several presses queue into the 15-deep input queue
 and become one transition after another.
 
-**MENU into meter (`input_handler.c:236-263`).** Today
-`fpga_set_meter_mode()` runs **before** `send_cmd(dq, DCMD_REDRAW_ALL)`, so
-the old screen stays up for ~1.4 s. Send the redraw first; the meter screen
-then shows `SWITCHING`.
+**MENU into meter (`input_handler.c:236-263`).** Must-have once the flag is
+on. Today `fpga_set_meter_mode()` runs **before**
+`send_cmd(dq, DCMD_REDRAW_ALL)`. The transition's `meter_data_invalidate()`
+bumps `display_update_count`, so main.c paints the meter during those ~1.4 s.
+The status and info bars still show the previous mode until the redraw
+arrives.
+
+meter_ui.c now repaints the whole content area in that case, so the result is
+coherent but the bars are wrong. Send the redraw first: the meter screen and
+its bars appear at once, with `SWITCHING`.
 
 **Menu ▸ Mode ▸ Meter functions.** For each `s`, show `meter_submode_name(s)`
 and `meter_ui_submode_tag(s)`, greyed when `!meter_ui_submode_available(s)`.
@@ -217,9 +224,13 @@ buttons, not the shell.
      1300–1500.
    - Fail if there is a wake timeout, or the scope rate drops > 20 %.
 2. **SWITCHING banner.**
-   - Predict: it appears on every LEFT/RIGHT and on meter entry.
+   - Predict: it appears on every LEFT/RIGHT.
    - Predict: it is gone ≤ 1 s after the first reading of the new function,
      or ≤ 1 s after a timeout.
+   - **On MENU entry, before the binding's reorder:** a complete meter content
+     area with `SWITCHING`, under a status bar that still names the old mode,
+     for ~1.4 s; then the full redraw.
+   - **Fail** if meter fragments are seen over the scope trace.
 3. **LEFT/RIGHT cascade.** Hold RIGHT for 2 s.
    - Predict: several queued transitions, about 1.5 s each.
    - This is a known defect until the binding coalesces.
@@ -263,18 +274,20 @@ buttons, not the shell.
 | | text | data | bss |
 |---|---|---|---|
 | Base `79fc800` | 626052 | 8 | 226608 |
-| This branch (UI + flag) | 629164 | 8 | 226608 |
-| Δ | +3112 | 0 | **0** |
+| This branch (UI + flag) | 629252 | 8 | 226616 |
+| Δ | +3200 | 0 | **+8** |
 
-**New statics: 15 B, offset by one removed array.** The added statics are:
+**New statics: 20 B, against one removed 16 B array.** The added statics are:
 
 - `meter_rel_state`: 8 B;
+- the last-draw tick and its flag: 5 B;
 - stats unit and decimals: 3 B;
 - hold unit and decimals: 3 B;
 - the banner flag: 1 B.
 
 A 16 B `static char adjusted_str[16]` is gone; its text buffer is now on the
-display task's stack. Free RAM is unchanged at 229376 − 226616 = 2760 B.
+display task's stack. The section grows 8 B after alignment. Free RAM is
+229376 − 226624 = 2752 B, against 2760 B at base.
 
 **`make -j8` race.** The target is `clean all`, so under `-j8` it sometimes
 races `rm -rf build` against the first compiles ("can't create build/x.o").
