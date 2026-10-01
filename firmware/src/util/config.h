@@ -61,15 +61,16 @@
 /* All user-configurable settings.
  *
  * WHICH FIELDS ARE LIVE: settings_store.c captures and re-applies the scope
- * block, the theme, the math block, the meter block and auto_shutdown_mins
- * (auto_shutdown.c, since 2026-10-02). The FFT, signal generator, brightness,
- * language and sound fields are stored and round-tripped but NOT yet applied
- * at boot — nothing in the firmware currently owns them (siggen is initialised
- * before this layer runs). They are listed here rather than deleted so a v3
+ * block, the theme, the math block, the meter block, auto_shutdown_mins
+ * (auto_shutdown.c) and sound_enabled / display_brightness (sound_light.c) —
+ * the last three since 2026-10-02. The FFT, signal generator, persist-mode,
+ * language and startup-mode fields are stored and round-tripped but NOT
+ * applied at boot — nothing owns them through this record (siggen is
+ * initialised before this layer runs; the startup mode lives in MCU flash). They are listed here rather than deleted so a v3
  * record stays forward-compatible when those get wired up; do not read them
  * back expecting them to mean anything on hardware yet.
  *
- * WIRING A STORED FIELD UP (as auto_shutdown_mins was) changes no byte of the
+ * WIRING A STORED FIELD UP (as the three above were) changes no byte of the
  * layout, so CONFIG_VERSION stays 3 and every saved record keeps loading. What
  * changes is that the value already in those records — whatever
  * config_init_defaults() put there, since nothing else ever wrote it — starts
@@ -103,14 +104,15 @@ typedef struct {
     float    siggen_amplitude;
     float    siggen_offset;
     /* Display */
-    uint8_t  display_brightness;
+    uint8_t  display_brightness; /* percent: 25/50/75/100 (sound_light.h); any
+                                  * other value reads as 100 */
     uint8_t  display_persist_mode;
     uint8_t  language;           /* 0=English */
     uint8_t  startup_mode;       /* CONFIG_MODE_* */
     /* System */
     uint8_t  auto_shutdown_mins; /* 0=Off, 5/15/30/60 (auto_shutdown.h); any
                                   * other value reads as Off */
-    uint8_t  sound_enabled;
+    uint8_t  sound_enabled;      /* 0 = buzzer off, else on (sound_light.h) */
     /* v3 block */
     uint8_t  theme;              /* theme_id_t */
     uint8_t  scope_ch1_probe;    /* 0=1x, 1=10x */

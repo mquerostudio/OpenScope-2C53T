@@ -18,6 +18,7 @@
 #include "math_channel.h"
 #include "ui.h"
 #include "auto_shutdown.h"
+#include "sound_light.h"
 
 #include <string.h>
 
@@ -59,10 +60,12 @@ static void stamp(device_config_t *cfg)
  *
  * The two functions must stay symmetric: a field captured but not applied is a
  * setting that silently does not restore, which is the exact failure this
- * whole task was fixing. Fields NOT listed here (fft_*, siggen_*, brightness,
- * language, sound) are carried through untouched — they are stored and
- * round-tripped but nothing in the firmware owns them yet, and config.h says
- * so. auto_shutdown_mins is owned by auto_shutdown.c (2026-10-02).
+ * whole task was fixing. Fields NOT listed here (fft_*, siggen_*, language,
+ * display_persist_mode, startup_mode) are carried through untouched — they
+ * are stored and round-tripped but nothing in the firmware owns them through
+ * this record, and config.h says so. auto_shutdown_mins (auto_shutdown.c),
+ * sound_enabled and display_brightness (sound_light.c) are owned since
+ * 2026-10-02.
  * ═══════════════════════════════════════════════════════════════════ */
 
 void settings_store_capture(device_config_t *cfg)
@@ -97,6 +100,8 @@ void settings_store_capture(device_config_t *cfg)
     cfg->meter_layout  = meter_layout;
 
     cfg->auto_shutdown_mins = auto_shutdown_get_minutes();
+    cfg->sound_enabled      = sound_light_buzzer_enabled() ? 1u : 0u;
+    cfg->display_brightness = sound_light_get_brightness();
 
     stamp(cfg);
 }
@@ -138,6 +143,13 @@ void settings_store_apply(const device_config_t *cfg)
     /* Not one of Off/5/15/30/60 -> Off: an unknown value must never switch
      * the device off. Every v3 record so far holds the default, 30. */
     (void)auto_shutdown_set_minutes(cfg->auto_shutdown_mins);
+
+    /* Not a level -> 100 %: an unknown value must never dim the screen. That
+     * includes the 80 every record before 2026-10-02 holds (a default nothing
+     * applied); the first saved change rewrites it as 100. The backlight pin
+     * follows from the input task (system_ctl.c), not from here. */
+    sound_light_set_buzzer(cfg->sound_enabled != 0u);
+    (void)sound_light_set_brightness(cfg->display_brightness);
 
     /* Deliberately NOT restored: ss->running (a scope always boots running),
      * the cursor state, and channel position — session state, not settings.

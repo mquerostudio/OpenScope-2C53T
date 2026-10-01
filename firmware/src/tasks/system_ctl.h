@@ -1,10 +1,11 @@
 /*
- * system_ctl.h — device side of the System menu's power features: the orderly
- * power-off and the auto power-off tick.
+ * system_ctl.h — device side of the System menu's features: the orderly
+ * power-off, the auto power-off tick, and the backlight following its level.
  *
  * The decisions live in pure, host-tested modules (util/auto_shutdown.c,
- * util/settings_store.c); this file is the glue that touches FreeRTOS, the
- * LCD, PC9 and the inhibitors, so it is not linked into host tests.
+ * util/sound_light.c, util/settings_store.c); this file is the glue that
+ * touches FreeRTOS, the LCD, PC9, PB8 and the inhibitors, so it is not linked
+ * into host tests.
  *
  * Everything here runs on the INPUT task: it is the only task that changes
  * settings, so it is the one allowed to flush them (settings_store.h), and its
@@ -29,9 +30,10 @@ void system_power_off(void) __attribute__((noreturn));
  * its end. */
 void system_note_activity(void);
 
-/* Call on every pass of the input task loop (<= 100 ms apart). Powers off via
- * system_power_off() when the auto power-off timeout has run out with nothing
- * holding it off:
+/* Call on every pass of the input task loop (<= 100 ms apart). Pushes the
+ * backlight level (sound_light_get_brightness()) to PB8 when it changed, and
+ * powers off via system_power_off() when the auto power-off timeout has run
+ * out with nothing holding it off:
  *   - a host holds the USB port open (DTR, usb_debug_host_port_open());
  *   - a firmware install is streaming (fw_loader_active());
  *   - an SWD/RTT debugger has attached (rtt_host_attached(), latched);

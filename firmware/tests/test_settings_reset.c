@@ -45,6 +45,7 @@
 #include "math_channel.h"
 #include "ui.h"
 #include "auto_shutdown.h"
+#include "sound_light.h"
 
 /* Globals that live in main.c on the device (see test_config_persist.c). */
 volatile bool     math_enabled  = false;
@@ -297,6 +298,8 @@ static void reset_ram_state(void)
     meter_submode = 0;
     meter_layout = 0;
     (void)auto_shutdown_set_minutes(0);   /* .bss after a reset: Off until applied */
+    sound_light_set_buzzer(true);         /* .bss / .data after a reset            */
+    (void)sound_light_set_brightness(SOUND_LIGHT_BRIGHTNESS_FULL);
 }
 
 /* A power cycle: the chip keeps its bits, RAM does not; then the boot path. */
@@ -761,20 +764,39 @@ static void test_system_settings_survive_a_power_cycle_and_reset_to_defaults(voi
     CHECK(auto_shutdown_get_minutes() == AUTO_SHUTDOWN_DEFAULT_MINUTES,
           "a blank-log boot has auto-off %u, expected the default", auto_shutdown_get_minutes());
 
+    CHECK(sound_light_buzzer_enabled(), "a blank-log boot has the buzzer off");
+    CHECK(sound_light_get_brightness() == SOUND_LIGHT_BRIGHTNESS_FULL,
+          "a blank-log boot has brightness %u, expected full", sound_light_get_brightness());
+
     CHECK(auto_shutdown_set_minutes(5), "5 min refused");
+    sound_light_set_buzzer(false);
+    CHECK(sound_light_set_brightness(50), "50 %% refused");
     CHECK(settings_store_flush(1000), "a System change was not flushed");
     power_cycle_and_boot();
     CHECK(auto_shutdown_get_minutes() == 5, "auto-off did not survive a power cycle (%u)",
           auto_shutdown_get_minutes());
+    CHECK(!sound_light_buzzer_enabled(), "buzzer off did not survive a power cycle");
+    CHECK(sound_light_get_brightness() == 50, "brightness did not survive a power cycle (%u)",
+          sound_light_get_brightness());
 
+    /* One at a time, so each field is shown to reach the record on its own. */
     CHECK(auto_shutdown_set_minutes(0), "Off refused");
-    CHECK(settings_store_flush(2000), "Off was not flushed");
+    CHECK(settings_store_flush(2000), "auto-off Off was not flushed");
+    sound_light_set_buzzer(true);
+    CHECK(settings_store_flush(3000), "buzzer on was not flushed");
+    CHECK(sound_light_set_brightness(25), "25 %% refused");
+    CHECK(settings_store_flush(4000), "25 %% was not flushed");
     power_cycle_and_boot();
     CHECK(auto_shutdown_get_minutes() == 0, "Off did not survive a power cycle");
+    CHECK(sound_light_buzzer_enabled(), "buzzer on did not survive a power cycle");
+    CHECK(sound_light_get_brightness() == 25, "25 %% did not survive a power cycle");
 
     CHECK(settings_factory_reset() == SETTINGS_RESET_OK, "reset failed");
     CHECK(auto_shutdown_get_minutes() == AUTO_SHUTDOWN_DEFAULT_MINUTES,
           "reset did not restore the auto-off default");
+    CHECK(sound_light_buzzer_enabled(), "reset did not turn the buzzer back on");
+    CHECK(sound_light_get_brightness() == SOUND_LIGHT_BRIGHTNESS_FULL,
+          "reset did not restore full brightness");
 }
 
 static void test_the_default_record_is_accepted_by_its_owners(void)
@@ -792,6 +814,10 @@ static void test_the_default_record_is_accepted_by_its_owners(void)
     settings_store_capture(&back);
     CHECK(back.auto_shutdown_mins == def.auto_shutdown_mins,
           "auto-off default %u came back as %u", def.auto_shutdown_mins, back.auto_shutdown_mins);
+    CHECK(back.sound_enabled == def.sound_enabled,
+          "sound default %u came back as %u", def.sound_enabled, back.sound_enabled);
+    CHECK(back.display_brightness == def.display_brightness,
+          "brightness default %u came back as %u", def.display_brightness, back.display_brightness);
     CHECK(memcmp(&def, &back, sizeof def) == 0, "the default record does not round-trip");
 }
 
@@ -801,10 +827,40 @@ static void test_a_stored_value_that_is_not_an_option_is_the_safe_state(void)
     device_config_t cfg;
     config_init_defaults(&cfg);
     cfg.auto_shutdown_mins = 80;            /* not Off/5/15/30/60 */
+    cfg.display_brightness = 7;             /* not a level           */
     CHECK(config_save(&cfg), "save failed");
     power_cycle_and_boot();
     CHECK(settings_store_get_status()->load_result == CONFIG_LOAD_OK, "record not loaded");
     CHECK(auto_shutdown_get_minutes() == 0, "auto-off %u from a stored 80, expected Off",
+          auto_shutdown_get_minutes());
+    CHECK(sound_light_get_brightness() == SOUND_LIGHT_BRIGHTNESS_FULL,
+          "brightness %u from a stored 7, expected full", sound_light_get_brightness());
+}
+
+/* The record every unit updated in the field boots on: written by a build
+ * whose config_init_defaults() put 80 in display_brightness, 30 in
+ * auto_shutdown_mins and 1 in sound_enabled — fields nothing applied. The
+ * panel must stay at the full brightness it always had, the buzzer on, and
+ * the 30 min auto-off is the one behaviour that appears. */
+static void test_a_record_from_before_these_settings_existed(void)
+{
+    fresh_device();
+    device_config_t old;
+    config_init_defaults(&old);
+    old.display_brightness = 80;
+    old.auto_shutdown_mins = 30;
+    old.sound_enabled = 1;
+    old.scope_ch1_vdiv = 6;                 /* and the user's own settings */
+    CHECK(config_save(&old), "save failed");
+    power_cycle_and_boot();
+    CHECK(settings_store_get_status()->load_result == CONFIG_LOAD_OK,
+          "an old v3 record no longer loads (\"%s\") — the layout changed",
+          config_load_result_name(settings_store_get_status()->load_result));
+    CHECK(scope_state_get()->ch1.vdiv_idx == 6, "the user's settings were lost");
+    CHECK(sound_light_get_brightness() == SOUND_LIGHT_BRIGHTNESS_FULL,
+          "an old record's 80 dimmed the panel to %u %%", sound_light_get_brightness());
+    CHECK(sound_light_buzzer_enabled(), "an old record's sound 1 muted the buzzer");
+    CHECK(auto_shutdown_get_minutes() == 30, "an old record's 30 min auto-off read as %u",
           auto_shutdown_get_minutes());
 }
 
@@ -846,6 +902,8 @@ int main(void)
         test_system_settings_survive_a_power_cycle_and_reset_to_defaults);
     run("a stored value that is not an option is the safe state",
         test_a_stored_value_that_is_not_an_option_is_the_safe_state);
+    run("a record from before these settings existed",
+        test_a_record_from_before_these_settings_existed);
 #else
     run("a reset with writes disabled touches nothing",
         test_a_reset_with_writes_disabled_touches_nothing);

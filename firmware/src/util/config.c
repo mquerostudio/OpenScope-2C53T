@@ -71,7 +71,9 @@ void config_init_defaults(device_config_t *cfg)
     cfg->siggen_offset    = 0.0f;
 
     /* Display defaults */
-    cfg->display_brightness  = 80;
+    cfg->display_brightness  = 100; /* percent; sound_light.h levels. Was 80
+                                     * until 2026-10-02, when nothing applied
+                                     * it — such records read as 100 */
     cfg->display_persist_mode = 0;
     cfg->language = 0;              /* English */
     cfg->startup_mode = CONFIG_MODE_MULTIMETER;

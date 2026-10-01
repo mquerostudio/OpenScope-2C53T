@@ -91,6 +91,8 @@ C_SOURCES += src/util/usb_evidence.c
 C_SOURCES += src/util/cal_reference.c
 C_SOURCES += src/util/settings_store.c
 C_SOURCES += src/util/auto_shutdown.c
+C_SOURCES += src/util/sound_light.c
+C_SOURCES += src/drivers/backlight.c
 C_SOURCES += src/util/screenshot.c
 C_SOURCES += src/decode/decode_uart.c
 C_SOURCES += src/decode/decode_i2c.c
@@ -641,12 +643,12 @@ $(BUILD_DIR)/test_config_persist: tests/test_config_persist.c src/util/config.c 
                                   src/drivers/flash_regions.c src/drivers/flash_regions.h \
                                   src/ui/theme.c src/ui/scope_state.c \
                                   src/ui/scope_cal.c src/ui/scope_timebase.c \
-                                  src/util/auto_shutdown.c | $(BUILD_DIR)
+                                  src/util/auto_shutdown.c src/util/sound_light.c | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O1 -DSETTINGS_PERSIST_WRITES=1 \
 		-Isrc/util -Isrc/drivers -Isrc/ui -Isrc/dsp \
 		$< src/util/config.c src/util/settings_store.c src/drivers/flash_regions.c \
 		src/ui/theme.c src/ui/scope_state.c src/ui/scope_cal.c src/ui/scope_timebase.c \
-		src/util/auto_shutdown.c -o $@
+		src/util/auto_shutdown.c src/util/sound_light.c -o $@
 
 test-config-persist: $(BUILD_DIR)/test_config_persist
 	$<
@@ -657,7 +659,7 @@ test-config-persist: $(BUILD_DIR)/test_config_persist
 # it in both SETTINGS_PERSIST_WRITES modes and mutates the guards.
 SETTINGS_RESET_SRCS = src/util/config.c src/util/settings_store.c src/drivers/flash_regions.c \
                       src/ui/theme.c src/ui/scope_state.c src/ui/scope_cal.c src/ui/scope_timebase.c \
-                      src/util/auto_shutdown.c
+                      src/util/auto_shutdown.c src/util/sound_light.c
 $(BUILD_DIR)/test_settings_reset: tests/test_settings_reset.c $(SETTINGS_RESET_SRCS) \
                                   src/util/config.h src/util/settings_store.h | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O1 -DSETTINGS_PERSIST_WRITES=1 \
@@ -675,6 +677,16 @@ $(BUILD_DIR)/test_auto_shutdown: tests/test_auto_shutdown.c src/util/auto_shutdo
 
 .PHONY: test-auto-shutdown
 test-auto-shutdown: $(BUILD_DIR)/test_auto_shutdown
+	$<
+
+# Sound and light (pure half): buzzer on/off, the backlight levels, unknown
+# stored values never dimming, the PWM compare mapping drivers/backlight.c uses.
+$(BUILD_DIR)/test_sound_light: tests/test_sound_light.c src/util/sound_light.c \
+                               src/util/sound_light.h | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O1 -Isrc/util $< src/util/sound_light.c -o $@
+
+.PHONY: test-sound-light
+test-sound-light: $(BUILD_DIR)/test_sound_light
 	$<
 
 test-stock-meter-literals:

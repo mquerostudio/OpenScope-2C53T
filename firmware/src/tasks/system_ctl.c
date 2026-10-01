@@ -1,11 +1,13 @@
 /*
- * system_ctl.c — orderly power-off and the auto power-off tick.
+ * system_ctl.c — orderly power-off, auto power-off tick, backlight level.
  * See system_ctl.h.
  */
 
 #include "system_ctl.h"
 
 #include "auto_shutdown.h"
+#include "sound_light.h"
+#include "backlight.h"
 #include "settings_store.h"
 #include "theme.h"
 #include "lcd.h"
@@ -71,6 +73,14 @@ static bool power_off_inhibited(void)
 
 void system_idle_service(void)
 {
+    /* The backlight follows the setting: a menu change shows on the pass
+     * right after the press, the level restored at boot on the first pass.
+     * Comparing first means the pin is touched only when the level moves. */
+    const uint8_t want = sound_light_get_brightness();
+    if (backlight_get_percent() != want) {
+        backlight_set_percent(want);
+    }
+
     if (auto_shutdown_tick(now_ms(), power_off_inhibited())) {
         system_power_off();
     }

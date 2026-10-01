@@ -5,6 +5,7 @@
 #include "continuity_buzzer.h"
 #include "at32f403a_407.h"
 #include "meter_data.h"
+#include "sound_light.h"
 #include "ui.h"
 
 #include "FreeRTOS.h"
@@ -86,7 +87,12 @@ static void buzzer_task(void *arg)
         if (!force_active && buzzer_force_until_tick != 0) {
             buzzer_force_until_tick = 0;
         }
-        buzzer_active_now = force_active || continuity_short_active(now);
+        /* The continuity beep obeys "Sound" (System menu); the latch is
+         * still evaluated so it is current when sound comes back on. A forced
+         * beep (`buzzer` shell probe) is a bench request by name and does
+         * not ask. */
+        bool shorted = continuity_short_active(now);
+        buzzer_active_now = force_active || (shorted && sound_light_buzzer_enabled());
 
         if (buzzer_active_now) {
             if (level) {

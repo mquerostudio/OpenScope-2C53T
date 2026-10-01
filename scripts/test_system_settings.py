@@ -12,6 +12,8 @@ WHAT IT RUNS
   firmware/tests/test_auto_shutdown.c  The auto power-off idle timer (pure):
       never early, once per idle, Off / unknown never fire, inhibitors hold it
       off and restart the window, tick-counter wrap.
+  firmware/tests/test_sound_light.c  Sound and light (pure half): buzzer
+      on/off, backlight levels, unknown values never dim, PWM compare mapping.
 
 WHY THE MUTATIONS
 -----------------
@@ -58,12 +60,14 @@ SETTINGS_RESET_SRCS = (
     "src/ui/scope_cal.c",
     "src/ui/scope_timebase.c",
     "src/util/auto_shutdown.c",
+    "src/util/sound_light.c",
 )
 
 SUITES = {
     "settings_reset": Suite("tests/test_settings_reset.c", SETTINGS_RESET_SRCS,
                             ("-DSETTINGS_PERSIST_WRITES=1",)),
     "auto_shutdown": Suite("tests/test_auto_shutdown.c", ("src/util/auto_shutdown.c",)),
+    "sound_light": Suite("tests/test_sound_light.c", ("src/util/sound_light.c",)),
     # The write-path tests (and their helpers) are compiled out of this build.
     "settings_reset_nowrite": Suite("tests/test_settings_reset.c", SETTINGS_RESET_SRCS,
                                     ("-DSETTINGS_PERSIST_WRITES=0", "-Wno-unused-function")),
@@ -208,6 +212,55 @@ MUTATIONS: tuple[Mutation, ...] = (
         file="src/util/auto_shutdown.c",
         old="    s_last_ms = now_ms;\n    s_fired = false;",
         new="    s_last_ms = now_ms;",
+    ),
+    Mutation(
+        name="a stored brightness is not applied at boot",
+        suite="settings_reset",
+        file="src/util/settings_store.c",
+        old="    (void)sound_light_set_brightness(cfg->display_brightness);",
+        new="",
+    ),
+    Mutation(
+        name="the buzzer setting is not captured -> 'Sound off' never reaches the record",
+        suite="settings_reset",
+        file="src/util/settings_store.c",
+        old="    cfg->sound_enabled      = sound_light_buzzer_enabled() ? 1u : 0u;",
+        new="",
+    ),
+    Mutation(
+        name="a non-level brightness is kept -> an old record's 80 dims every panel",
+        suite="sound_light",
+        file="src/util/sound_light.c",
+        old="    if (level_index(percent) < 0) {\n        s_brightness = SOUND_LIGHT_BRIGHTNESS_FULL;",
+        new="    if (0) {\n        s_brightness = SOUND_LIGHT_BRIGHTNESS_FULL;",
+    ),
+    Mutation(
+        name="a non-level brightness is kept (seen through the store and an old record)",
+        suite="settings_reset",
+        file="src/util/sound_light.c",
+        old="    if (level_index(percent) < 0) {\n        s_brightness = SOUND_LIGHT_BRIGHTNESS_FULL;",
+        new="    if (0) {\n        s_brightness = SOUND_LIGHT_BRIGHTNESS_FULL;",
+    ),
+    Mutation(
+        name="brightness step wraps -> one press past brightest jumps to dimmest",
+        suite="sound_light",
+        file="src/util/sound_light.c",
+        old="    if (dir > 0 && i < (int)SOUND_LIGHT_BRIGHTNESS_LEVELS - 1) i++;",
+        new="    if (dir > 0) i = (i + 1) % (int)SOUND_LIGHT_BRIGHTNESS_LEVELS;",
+    ),
+    Mutation(
+        name="100 % is one count short of the period -> PB8 glitches low every period",
+        suite="sound_light",
+        file="src/util/sound_light.c",
+        old="    if (percent >= 100u) return period_counts;",
+        new="    if (percent >= 100u) return (uint16_t)(period_counts - 1u);",
+    ),
+    Mutation(
+        name="the buzzer powers on muted",
+        suite="sound_light",
+        file="src/util/sound_light.c",
+        old="static bool    s_muted;",
+        new="static bool    s_muted = true;",
     ),
     Mutation(
         name="writes-disabled build erases anyway",
