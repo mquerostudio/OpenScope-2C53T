@@ -3235,6 +3235,8 @@ static void cmd_settings(void)
                      (unsigned long)cs->saves_failed,
                      (unsigned long)cs->saves_disabled,
                      (long)cs->last_save_status);
+    usb_debug_printf("log compactions/resets: %lu/%lu\r\n",
+                     (unsigned long)cs->compactions, (unsigned long)cs->resets);
     usb_send_str("(a change carries only if a later button press or an "
                  "orderly power-off follows it - see settings_store.h)\r\n");
 }

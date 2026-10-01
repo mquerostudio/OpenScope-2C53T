@@ -92,4 +92,47 @@ void settings_store_capture(device_config_t *cfg);
 
 const settings_store_status_t *settings_store_get_status(void);
 
+/* ── Reset settings ─────────────────────────────────────────────────
+ * The "Reset settings" row of the System menu, and the recovery path for a
+ * wedged settings log (issue #57: a torn record header at the end of the log
+ * makes every later save fail with NEEDS_ERASE, silently and for good).
+ *
+ * Erases the whole settings log (config_erase_log(), top sector first), then
+ * puts the DEFAULT settings into the live state — exactly the state a boot on a
+ * blank log produces — and makes the store's bookkeeping agree with the blank
+ * flash: nothing pending, the write block lifted. Nothing is written after the
+ * erase: a blank log already boots on defaults, so the first record is the
+ * first real change, and an orderly power-off right after a reset writes
+ * nothing (there is nothing to flush). That is also why a reset cannot be
+ * re-wedged by the flush paths: they only ever append a complete record to a
+ * log this call has just made blank.
+ *
+ * Input task only, like the rest of this store (it owns g_live / g_saved).
+ * Blocks for the erases: one 4 KB sector per sector the log reached (a typical
+ * log is one sector, ~45 ms; a full 64 KB log is 16, ~0.7 s typical).
+ *
+ * LIVE STATE ONLY. This updates scope_state, theme, math, meter and the
+ * system settings (sound and light, auto power-off) in RAM; it does not push
+ * the scope's vdiv / timebase / trigger level to the FPGA, because this file
+ * is host-linked without fpga.c. A caller in scope mode must follow it with
+ * the same writes the buttons use (fpga_apply_timebase, fpga_apply_vdiv x2,
+ * fpga_apply_trigger_level), or the labels would show defaults while the
+ * hardware keeps the old ranges — the decorative-control bug (EXP-17/19).
+ * The backlight follows on its own (sound_light.h). */
+typedef enum {
+    SETTINGS_RESET_OK = 0,          /* log erased; defaults are live             */
+    SETTINGS_RESET_NO_STORAGE,      /* no flash bound: defaults are live, nothing
+                                     * was erased and nothing can persist        */
+    SETTINGS_RESET_WRITES_DISABLED, /* SETTINGS_PERSIST_WRITES == 0: defaults are
+                                     * live, flash untouched (the build's choice) */
+    SETTINGS_RESET_ERASE_FAILED,    /* an erase failed: live settings are KEPT and
+                                     * re-marked unsaved, so the next flush writes
+                                     * them back; config_persist_stats()->
+                                     * last_save_status says why. Try again.     */
+} settings_reset_result_t;
+
+settings_reset_result_t settings_factory_reset(void);
+
+const char *settings_reset_result_name(settings_reset_result_t r);
+
 #endif /* SETTINGS_STORE_H */

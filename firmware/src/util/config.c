@@ -234,7 +234,8 @@ bool config_save(const device_config_t *cfg)
     flash_region_status_t st = flash_region_append(CONFIG_REGION, buf, sizeof(buf));
 
     if (st == FLASH_REGION_ERR_FULL) {
-        /* The log filled. This is the ONE place this file erases anything, it
+        /* The log filled. This is one of the two places this file erases
+         * anything (the other is config_erase_log(), "Reset settings"), it
          * is an explicit whole-region reset of our own append region (the
          * layer bounds it), and it is the documented way out of a full log.
          * A power cut between the reset and the re-append costs the settings
@@ -263,6 +264,38 @@ bool config_save(const device_config_t *cfg)
 
     g_stats.saves_ok++;
     return true;
+#endif /* SETTINGS_PERSIST_WRITES */
+}
+
+flash_region_status_t config_erase_log(void)
+{
+#if !SETTINGS_PERSIST_WRITES
+    /* Same chosen refusal as config_save(): a build with writes disabled
+     * issues no erase either. Not counted as a failure. */
+    return FLASH_REGION_ERR_READ_ONLY;
+#else
+    if (!flash_regions_ready()) {
+        return FLASH_REGION_ERR_NOT_INIT;
+    }
+    const flash_region_t *r = flash_region_get(CONFIG_REGION);
+    if (r == NULL) {
+        return FLASH_REGION_ERR_BAD_ARG;
+    }
+
+    /* Top down, one sector per call — see config.h for why the order is the
+     * whole point. Each call is bounded by the region layer to our own append
+     * region and skips a sector that already reads blank. */
+    for (uint32_t off = r->length; off >= FLASH_REGION_SECTOR_SIZE; ) {
+        off -= FLASH_REGION_SECTOR_SIZE;
+        flash_region_status_t st = flash_region_erase(CONFIG_REGION, off,
+                                                      FLASH_REGION_SECTOR_SIZE);
+        if (st != FLASH_REGION_OK) {
+            g_stats.last_save_status = (int32_t)st;
+            return st;
+        }
+    }
+    g_stats.resets++;
+    return FLASH_REGION_OK;
 #endif /* SETTINGS_PERSIST_WRITES */
 }
 

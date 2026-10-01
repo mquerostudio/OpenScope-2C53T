@@ -43,6 +43,8 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+#include "flash_regions.h"   /* flash_region_status_t */
+
 #define CONFIG_MAGIC    0x4F534332  /* "OSC2" */
 
 /* Bumped to 3 on 2026-08-13: v3 adds the theme/probe/bw-limit/trigger-source/
@@ -193,6 +195,34 @@ bool config_deserialize(device_config_t *cfg, const uint8_t *buf, uint32_t buf_s
  * refused the write, or could not verify it. */
 bool config_save(const device_config_t *cfg);
 
+/* Erase every record in the settings log: the storage half of "Reset
+ * settings", and the way out of the #57 wedge (a torn header at the end of the
+ * log makes every later append return FLASH_REGION_ERR_NEEDS_ERASE, which
+ * config_save() deliberately refuses to answer with an erase).
+ *
+ * This is the second, and only other, place this file erases, and like the
+ * compaction it is an explicit whole-region erase of our own append region by
+ * id. It is never called on a guess: only a person asking for it (the menu's
+ * confirmed "Reset settings" row) gets here.
+ *
+ * Sectors are erased from the TOP of the region down, one at a time, not with
+ * flash_region_reset() (bottom up). The log is a prefix that grows upward, so
+ * a reset interrupted between sectors (power cut, watchdog) still leaves a
+ * valid prefix of the old log: the next boot loads the newest record in that
+ * prefix and appends after it, and running the reset again finishes the job.
+ * Bottom-up leaves the inverse — blank low sectors over old CRC-valid ones —
+ * which boots on defaults and resurrects a pre-reset record once the log grows
+ * back into them (issue #58's mechanism). Blank sectors are skipped by the
+ * region layer, so a reset of a short log costs one erase.
+ *
+ * Returns FLASH_REGION_OK once every sector reads blank (resets++). Otherwise
+ * the status of the erase that failed (also left in last_save_status), with the
+ * sectors above it already erased and the ones below untouched.
+ * FLASH_REGION_ERR_NOT_INIT with no backend bound; FLASH_REGION_ERR_READ_ONLY,
+ * touching nothing, when SETTINGS_PERSIST_WRITES == 0 (the same chosen refusal
+ * as config_save(); settings_factory_reset() reports it as such). */
+flash_region_status_t config_erase_log(void);
+
 /* Load the newest valid record. Returns false — leaving *cfg BYTE-FOR-BYTE
  * untouched — when there is no storage, no record, or the record fails any
  * integrity check. Nothing partially-parsed is ever left in the caller's
@@ -224,6 +254,7 @@ typedef struct {
                                 * of these stats never has to guess which build
                                 * produced them. */
     uint32_t compactions;      /* log full -> region reset -> re-append */
+    uint32_t resets;           /* config_erase_log() completed ("Reset settings") */
     uint32_t loads_ok;
     uint32_t loads_defaulted;
     int32_t  last_save_status; /* flash_region_status_t of the last append */

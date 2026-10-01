@@ -244,6 +244,59 @@ bool settings_store_flush(uint32_t now_ms)
 const settings_store_status_t *settings_store_get_status(void) { return &g_status; }
 
 /* ═══════════════════════════════════════════════════════════════════
+ * Reset settings
+ * ═══════════════════════════════════════════════════════════════════ */
+
+const char *settings_reset_result_name(settings_reset_result_t r)
+{
+    switch (r) {
+    case SETTINGS_RESET_OK:              return "settings reset";
+    case SETTINGS_RESET_NO_STORAGE:      return "defaults loaded (no storage)";
+    case SETTINGS_RESET_WRITES_DISABLED: return "defaults loaded (writes off)";
+    case SETTINGS_RESET_ERASE_FAILED:    return "reset failed: erase";
+    }
+    return "unknown";
+}
+
+settings_reset_result_t settings_factory_reset(void)
+{
+    settings_reset_result_t result = SETTINGS_RESET_OK;
+
+    if (!config_persist_stats()->writes_enabled) {
+        result = SETTINGS_RESET_WRITES_DISABLED;
+    } else if (!flash_regions_ready()) {
+        result = SETTINGS_RESET_NO_STORAGE;
+    } else if (config_erase_log() != FLASH_REGION_OK) {
+        /* Part of the log may be gone (the sectors above the one that failed)
+         * and what is left is a valid prefix of it, so the newest record on
+         * flash may now be an OLDER one than the live settings. Keep the live
+         * settings — the person asked for a reset and did not get one, so
+         * nothing they see should change — and forget what flash holds: the
+         * next press or flush writes them back (capture() then sees "differs
+         * from flash" and re-arms the settle window by itself). */
+        memset(&g_saved, 0, sizeof g_saved);
+        g_write_blocked = false;
+        return SETTINGS_RESET_ERASE_FAILED;
+    }
+
+    /* Defaults, exactly as a boot on a blank log produces them
+     * (config_load_or_defaults() -> config_init_defaults() -> apply). */
+    config_init_defaults(&g_live);
+    settings_store_apply(&g_live);
+
+    /* The flash is blank and a blank log boots on these same defaults, so as
+     * far as change detection is concerned they are "what flash holds": the
+     * first real change writes the first record, and no change writes
+     * nothing. Lifting the write block is what lets that first record land
+     * on a log that was wedged a moment ago (#57). */
+    g_saved = g_live;
+    g_write_blocked = false;
+    config_autosave_done(&g_auto);
+
+    return result;
+}
+
+/* ═══════════════════════════════════════════════════════════════════
  * Boot
  * ═══════════════════════════════════════════════════════════════════ */
 

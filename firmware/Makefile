@@ -647,6 +647,21 @@ $(BUILD_DIR)/test_config_persist: tests/test_config_persist.c src/util/config.c 
 test-config-persist: $(BUILD_DIR)/test_config_persist
 	$<
 
+# Reset settings (settings_factory_reset / config_erase_log): wedges the log the
+# issue-#57 way through a power-cut NOR model, then requires the reset to bring
+# saves back; also cuts the reset itself. scripts/test_system_settings.py builds
+# it in both SETTINGS_PERSIST_WRITES modes and mutates the guards.
+SETTINGS_RESET_SRCS = src/util/config.c src/util/settings_store.c src/drivers/flash_regions.c \
+                      src/ui/theme.c src/ui/scope_state.c src/ui/scope_cal.c src/ui/scope_timebase.c
+$(BUILD_DIR)/test_settings_reset: tests/test_settings_reset.c $(SETTINGS_RESET_SRCS) \
+                                  src/util/config.h src/util/settings_store.h | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O1 -DSETTINGS_PERSIST_WRITES=1 \
+		-Isrc/util -Isrc/drivers -Isrc/ui -Isrc/dsp $< $(SETTINGS_RESET_SRCS) -o $@
+
+.PHONY: test-settings-reset
+test-settings-reset: $(BUILD_DIR)/test_settings_reset
+	$<
+
 test-stock-meter-literals:
 	python3 ../scripts/test_stock_meter_literals.py
 
