@@ -161,6 +161,9 @@ static void test_scope_other_views(void)
     }
     c.view = HINT_VIEW_XY;
     CHECK(has(hint_text(&c), "PRM:Disp"), "XY names PRM");
+    /* XY shares its line with "STOP" while stopped (status_bar.c). */
+    CHECK(width_px(hint_text(&c), &font_small) <= HINT_SPECTRUM_MAX_PX,
+          "XY hint leaves no room for STOP");
 }
 
 static void test_menu(void)

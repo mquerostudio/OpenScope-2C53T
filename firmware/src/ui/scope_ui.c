@@ -176,7 +176,8 @@ static void draw_trigger_indicator(const scope_state_t *ss, const theme_t *th,
 
     /* Dotted horizontal line at trigger level; denser while UP/DOWN are
      * adjusting it, so the user can see which control the arrows own. */
-    for (uint16_t x = 0; x < LCD_WIDTH - 6; x += (scope_trig_level_focus ? 2u : 4u))
+    for (uint16_t x = 0; x < LCD_WIDTH - 6;
+         x += (ss->focus == SCOPE_FOCUS_TRIGGER ? 2u : 4u))
         lcd_set_pixel(x, (uint16_t)trig_y, th->trigger);
 
     /* Trigger edge indicator (small arrow next to the trigger arrow) */
@@ -705,9 +706,15 @@ static void draw_popup_box(const theme_t *th)
     lcd_fill_rect(POPUP_X, POPUP_Y, 1, POPUP_H, th->highlight);
     lcd_fill_rect(POPUP_X + POPUP_W - 1, POPUP_Y, 1, POPUP_H, th->highlight);
 
-    /* Centered text */
-    font_draw_string_center(LCD_WIDTH / 2, POPUP_Y + 10, popup_text,
-                            th->text_primary, th->background, &font_large);
+    /* Centered text, in font_large when it fits the box and font_medium
+     * otherwise. Glyphs past the box are not erased by the live compositor
+     * (its hole is exactly the box), so an over-wide popup used to leave its
+     * ends scribbled over the trace: "Trig +100  code 255" is 220 px and
+     * "CH1 ~10.37V NOT SET" 242 px in font_large, against a 200 px box. */
+    const font_t *f = (font_string_width(popup_text, &font_large) <= POPUP_W - 8)
+                      ? &font_large : &font_medium;
+    font_draw_string_center(LCD_WIDTH / 2, (f == &font_large) ? POPUP_Y + 6 : POPUP_Y + 10,
+                            popup_text, th->text_primary, th->background, f);
     popup_painted = true;
 }
 
@@ -1389,6 +1396,23 @@ static void draw_cursors(void)
                                "H2", h2_active ? color_active : color_inactive,
                                h2_active ? color_active : color_inactive, &font_small);
     }
+}
+
+/* Cursor readouts, drawn INTO the badge rows while cursors are on (layer 10
+ * of draw_scope_screen picks either these or the measurement badges). They
+ * used to sit at SCOPE_BOT-28 / -13, underneath the badges drawn after them,
+ * i.e. invisible; the badge rows are the one band no layer paints over. The
+ * mode tag is boxed while the cursors own the arrows (scope_state.h focus). */
+static void draw_cursor_readouts(void)
+{
+    const scope_state_t *ss = scope_state_get();
+    const cursor_state_t *c = &ss->cursor;
+    const theme_t *th = theme_get();
+
+    if (c->mode == CURSOR_OFF) return;
+
+    lcd_fill_rect(0, BADGE_ROW2_Y, LCD_WIDTH,
+                  (uint16_t)(BADGE_ROW_Y + BADGE_H - BADGE_ROW2_Y), th->background);
 
     /*
      * Delta readout.
@@ -1419,8 +1443,8 @@ static void draw_cursors(void)
      * but left it disconnected from the tables that had just been measured.
      * The floats are gone; there is no second copy of either constant now.
      */
-    uint16_t badge_y = SCOPE_BOT - 28;
-    uint16_t badge_x = 4;
+    uint16_t badge_y = BADGE_ROW2_Y + 1;     /* row 2: dt, dV  */
+    uint16_t badge_x = 4;                    /* row 1: 1/dt, mode tag */
     char buf[24];
     char label[40];
 
@@ -1440,8 +1464,8 @@ static void draw_cursors(void)
         scope_cursor_reading_t f = scope_cursor_one_over_dt(ss->timebase_idx, dx);
         scope_cursor_format(&f, buf, sizeof(buf));
         snprintf(label, sizeof(label), "1/dt=%s", buf);
-        lcd_fill_rect(badge_x, badge_y + 14, 100, 13, th->background);
-        font_draw_string(badge_x, badge_y + 14, label,
+        lcd_fill_rect(badge_x, BADGE_ROW_Y + 1, 100, 13, th->background);
+        font_draw_string(badge_x, BADGE_ROW_Y + 1, label,
                          th->highlight, th->highlight, &font_small);
     }
 
@@ -1486,8 +1510,10 @@ static void draw_cursors(void)
                          th->highlight, th->highlight, &font_small);
     }
 
-    /* Cursor mode indicator */
+    /* Cursor mode and the cursor the arrows move ("CUR:TV H1"), boxed while
+     * the cursors own the arrows — the same marker the bottom bar uses. */
     {
+        static const char *const sel_names[] = { "V1", "V2", "H1", "H2" };
         const char *mode_str;
         switch (c->mode) {
         case CURSOR_VERTICAL:    mode_str = "CUR:T"; break;
@@ -1495,8 +1521,18 @@ static void draw_cursors(void)
         case CURSOR_BOTH:        mode_str = "CUR:TV"; break;
         default:                 mode_str = ""; break;
         }
-        font_draw_string_right(LCD_WIDTH - 4, SCOPE_BOT - 13,
-                               mode_str, th->highlight, th->highlight, &font_small);
+        snprintf(label, sizeof(label), "%s %s", mode_str,
+                 (c->active <= CURSOR_SEL_H2) ? sel_names[c->active] : "?");
+        const uint16_t w = font_string_width(label, &font_small);
+        const uint16_t tx = (uint16_t)(LCD_WIDTH - w - 8);
+        if (ss->focus == SCOPE_FOCUS_CURSOR) {
+            lcd_fill_rect(tx, BADGE_ROW_Y, (uint16_t)(w + 6), BADGE_H, th->highlight);
+            font_draw_string((uint16_t)(tx + 3), BADGE_ROW_Y + 1, label,
+                             th->background, th->highlight, &font_small);
+        } else {
+            font_draw_string((uint16_t)(tx + 3), BADGE_ROW_Y + 1, label,
+                             th->highlight, th->background, &font_small);
+        }
     }
 }
 
@@ -2139,8 +2175,12 @@ void draw_scope_screen(uint32_t frame)
     /* Layer 9: Run/Stop */
     draw_run_stop(ss, th);
 
-    /* Layer 10: Measurement badges */
-    draw_measurement_badges(ss, th);
+    /* Layer 10: the badge rows carry the cursor readouts while cursors are
+     * on, the measurement badges otherwise. */
+    if (ss->cursor.mode != CURSOR_OFF)
+        draw_cursor_readouts();
+    else
+        draw_measurement_badges(ss, th);
 
     /* Layer 11: Quick-change popup (on top of everything) */
     draw_popup(th);
@@ -2276,7 +2316,7 @@ void draw_scope_live_frame(void)
     int16_t trig_y = trigger_marker_y(ss, (ss->trigger.source == TRIG_SRC_CH2) ? &a2 : &a1);
     if (trig_y < SCOPE_TOP + 2) trig_y = SCOPE_TOP + 2;
     if (trig_y > SCOPE_BOT - 3) trig_y = SCOPE_BOT - 3;
-    const uint16_t trig_step = scope_trig_level_focus ? 1u : 3u;   /* dot mask */
+    const uint16_t trig_step = (ss->focus == SCOPE_FOCUS_TRIGGER) ? 1u : 3u;   /* dot mask */
 
     int16_t p1 = 0, p2 = 0;  /* previous column's y — vertical continuity */
 

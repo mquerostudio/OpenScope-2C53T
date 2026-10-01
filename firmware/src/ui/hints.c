@@ -45,7 +45,7 @@ static const char *const k_hints[H_COUNT] = {
      * it leaves HINT_SPECTRUM_MAX_PX free: OK (RUN/STOP, as printed on the
      * key, in every scope view) is not repeated here. */
     [H_SPECTRUM]   = "SEL:Window  L/R:Zoom  UP/DN:Ref  PRM:Disp",
-    [H_XY]         = "PRM:Disp  OK:Run/Stop  (arrows, SEL, MOVE: none)",
+    [H_XY]         = "PRM:Disp  OK:Run/Stop  (arrows/SEL/MOVE: none)",
 
     [H_M_OPEN_BACK]  = "UP/DN:Select  OK:Open  MENU:Back",
     [H_M_OPEN_CLOSE] = "UP/DN:Select  OK:Open  MENU:Close",

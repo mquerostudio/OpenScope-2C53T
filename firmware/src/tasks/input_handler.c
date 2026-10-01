@@ -5,11 +5,15 @@
  * The input task (in main.c) handles GPIO polling and debounce,
  * then calls input_handle_button() for the actual logic.
  *
- * Integrated features from 4 agent worktrees:
- *   - Cursor measurement mode (TRIGGER toggles, arrows move cursors)
- *   - Meter sub-modes (LEFT/RIGHT cycle, SELECT resets min/max/avg)
- *   - Signal gen: amplitude stepping, duty cycle, frequency presets
- *   - Math channel, persistence, component tester (settings sub-menus)
+ * Who gets a key, in order:
+ *   1. POWER, always (power-off countdown; MENU+POWER -> factory IAP).
+ *   2. The menu, while it is open (current_mode == MODE_SETTINGS):
+ *      menu_tree.c.
+ *   3. The scope TIME view: scope_time_key() below, the key map of the UX
+ *      proposal 2026-10-02, section 2 (arrows = V/div and time/div unless a
+ *      function key borrowed them; the bottom bar and the hint strip say who
+ *      has them).
+ *   4. Everything else (spectrum/XY views, meter, generator): the switch.
  */
 
 #include "input_handler.h"
@@ -64,15 +68,248 @@ static void send_cmd(QueueHandle_t q, uint8_t cmd)
     xQueueSend(q, &cmd, 0);
 }
 
-volatile bool scope_trig_level_focus = false;
-volatile bool scope_hpos_focus = false;
+/* ═══════════════════════════════════════════════════════════════════
+ * Scope: shared pieces
+ * ═══════════════════════════════════════════════════════════════════ */
 
-/* Helper: show popup and send redraw */
-static void popup_and_redraw(QueueHandle_t q, const char *text)
+static bool scope_in_time_view(void)
 {
-    scope_show_popup(text);
-    uint8_t cmd = DCMD_REDRAW_ALL;
-    send_cmd(q, cmd);
+#ifdef FEATURE_FFT
+    return scope_view == SCOPE_VIEW_TIME;
+#else
+    return true;
+#endif
+}
+
+/* The spectrum views (FFT / Split / Waterfall) — the ones whose arrows,
+ * SELECT and AUTO drive the FFT engine. X-Y is not one of them. */
+static bool scope_in_spectrum_view(void)
+{
+#ifdef FEATURE_FFT
+    return scope_view == SCOPE_VIEW_FFT || scope_view == SCOPE_VIEW_SPLIT ||
+           scope_view == SCOPE_VIEW_WATERFALL;
+#else
+    return false;
+#endif
+}
+
+/* Open the menu over the scope; a deliberate boundary like any MENU press. */
+static void open_menu_at(ui_menu_entry_t where)
+{
+    (void)settings_store_flush(settings_now_ms());
+    ui_menu_open(where);
+}
+
+/* CH1 / CH2 (every scope view). A press SELECTS the channel: the arrows'
+ * V/div acts on it, and a function key that held the arrows gives them back
+ * — the bottom bar's box moves, that is the feedback. Pressing the channel
+ * that is already selected, with the arrows already on its V/div, opens its
+ * submenu (Enabled, Probe, Coupling, 20 MHz), which is also where a channel
+ * that reads "off" is turned on.
+ *
+ * Until 2026-10-02 every press also cycled that channel's coupling
+ * DC -> AC -> GND with a popup, while no coupling relay was driven: a control
+ * that moved a label. */
+static uint8_t scope_channel_key(scope_state_t *ss, uint8_t ch_idx)
+{
+    if (active_channel == ch_idx && ss->focus == SCOPE_FOCUS_BASE) {
+        open_menu_at(ch_idx == 0 ? UI_MENU_AT_CH1 : UI_MENU_AT_CH2);
+        return DCMD_REDRAW_ALL;
+    }
+    active_channel = ch_idx;
+    ss->focus = scope_focus_step(ss->focus, (uint8_t)ss->cursor.mode,
+                                 SCOPE_FKEY_CHANNEL).focus;
+    return DCMD_REDRAW_ALL;
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+ * Scope TIME view key map
+ * ═══════════════════════════════════════════════════════════════════ */
+
+/* V/div of the active channel. The bar shows the new value (same derived
+ * label, scope_cal.h); a popup only when the relays refused it. */
+static void scope_step_vdiv(scope_state_t *ss, int dir)
+{
+    channel_state_t *ch = (active_channel == 0) ? &ss->ch1 : &ss->ch2;
+    scope_adjust_vdiv(ch, dir);
+    /* Push it to the RELAYS. Before 2026-08-20 (EXP-19) this line did
+     * not exist and the button only changed the label and the
+     * counts->volts k while the frontend stayed at the boot range —
+     * the decorative-timebase-button bug (EXP-17), on the axis where
+     * it prints a confidently wrong VOLTAGE. */
+    const bool vd_ok = fpga_apply_vdiv((uint8_t)(active_channel + 1), ch->vdiv_idx);
+    if (!vd_ok) {
+        char vd[12], pb[32];
+        scope_cal_range_label((uint8_t)(active_channel + 1), ch->vdiv_idx, vd, sizeof(vd));
+        snprintf(pb, sizeof(pb), "CH%d %s NOT SET", active_channel + 1, vd);
+        scope_show_popup(pb);
+    }
+}
+
+/* Time/div. As above: the bar shows H=, a popup only on a refused write. */
+static void scope_step_timebase(scope_state_t *ss, int dir)
+{
+    scope_adjust_timebase(ss, dir);
+    /* Push it to the FPGA. Before 2026-08-19 this line did not exist
+     * and the button only relabelled the axis while the hardware kept
+     * sampling at whatever the arm block left in reg 0x01 — so the
+     * derived s/div below was a confident, wrong number. If the write
+     * fails the rate did NOT change, so say so rather than print a
+     * label for a rate that is not in force. */
+    const bool tb_ok = fpga_apply_timebase(ss->timebase_idx);
+    if (!tb_ok) {
+        char tb[12], pb[32];
+        scope_timebase_label(ss->timebase_idx, tb, sizeof(tb));
+        snprintf(pb, sizeof(pb), "H=%s NOT SET", tb);
+        scope_show_popup(pb);
+    }
+}
+
+/* Trigger level, TRIGGER focus. Through the ONE writer of reg 0x08, so the
+ * register, the persisted level and the marker cannot diverge. The level is
+ * not on the state line, so the popup stays: it shows the code the firmware
+ * records as in force, not a recomputation (report the wire, not the
+ * setter's intent). */
+static void scope_step_trigger_level(scope_state_t *ss, int dir)
+{
+    char pb[24];
+    scope_adjust_trigger_level(ss, dir);
+    const bool lv_ok = fpga_apply_trigger_level(ss->trigger.level);
+    snprintf(pb, sizeof(pb), lv_ok ? "Trig %+d  code %u" : "Trig %+d  NOT SET",
+             ss->trigger.level, (unsigned)fpga_acq_trig_code_get());
+    scope_show_popup(pb);
+}
+
+/* Trigger position, TRIGGER focus: 16 px per press. The popup reports the
+ * column it was ASKED for; the marker at the top shows where it landed. */
+static void scope_step_trigger_x(scope_state_t *ss, int dir)
+{
+    char pb[24];
+    int tx = ss->trig_x + 16 * dir;
+    if (tx < 8) tx = 8;
+    if (tx > 312) tx = 312;
+    ss->trig_x = (int16_t)tx;
+    snprintf(pb, sizeof(pb), "Trig at x=%d", tx);
+    scope_show_popup(pb);
+}
+
+/* Arrows with CURSOR focus. The pair along the cursor's own axis moves it
+ * 4 px, the other pair 1 px (fine); UP and RIGHT always increase (a time
+ * cursor moves right, a volts cursor moves up). Auto-repeat on the arrows
+ * (button_scan.c) gives the hold-to-run. */
+static void scope_cursor_arrow(const scope_state_t *ss, button_id_t b)
+{
+    const bool time_cursor = (ss->cursor.active == CURSOR_SEL_V1 ||
+                              ss->cursor.active == CURSOR_SEL_V2);
+    int16_t d;
+    if (time_cursor)        /* vertical line, moves along x */
+        d = (b == BTN_RIGHT) ? 4 : (b == BTN_LEFT) ? -4 : (b == BTN_UP) ? 1 : -1;
+    else                    /* horizontal line, screen y grows downward */
+        d = (b == BTN_UP) ? -4 : (b == BTN_DOWN) ? 4 : (b == BTN_RIGHT) ? -1 : 1;
+    scope_cursor_move(d);
+}
+
+/* TODO(UX phase 1, piece 6): in STOP, LEFT/RIGHT should pan and UP/DOWN zoom
+ * the 1024-sample record (only 320 samples are on screen). Not done here
+ * because STOP does not freeze the record today: the acquisition task keeps
+ * committing frames and ss->running only stops the periodic redraw (main.c),
+ * so a pan would scroll a buffer that changes under it. Piece 6 has to latch
+ * the record first. Until then this declines and, in STOP, the arrows keep
+ * their base meaning (V/div, time/div) — the hint strip says nothing else. */
+static bool scope_stop_navigate(scope_state_t *ss, button_id_t b)
+{
+    (void)ss;
+    (void)b;
+    return false;
+}
+
+static uint8_t scope_time_key(button_id_t b, scope_state_t *ss)
+{
+    switch (b) {
+    case BTN_CH1:
+        return scope_channel_key(ss, 0);
+    case BTN_CH2:
+        return scope_channel_key(ss, 1);
+
+    case BTN_TRIGGER:
+    case BTN_MOVE:
+    case BTN_MENU: {
+        const scope_focus_key_t k = (b == BTN_TRIGGER) ? SCOPE_FKEY_TRIGGER
+                                  : (b == BTN_MOVE)    ? SCOPE_FKEY_MOVE
+                                                       : SCOPE_FKEY_MENU;
+        const scope_focus_step_t r = scope_focus_step(ss->focus,
+                                                      (uint8_t)ss->cursor.mode, k);
+        if (r.open_menu) {
+            open_menu_at(UI_MENU_AT_TOP);
+            return DCMD_REDRAW_ALL;
+        }
+        if (r.cursor_mode != (uint8_t)ss->cursor.mode)
+            scope_cursor_set_mode((cursor_mode_t)r.cursor_mode);
+        ss->focus = r.focus;
+        return DCMD_REDRAW_ALL;
+    }
+
+    case BTN_SELECT:
+        open_menu_at(UI_MENU_AT_MEASURE);
+        return DCMD_REDRAW_ALL;
+    case BTN_PRM:
+        open_menu_at(UI_MENU_AT_DISPLAY);
+        return DCMD_REDRAW_ALL;
+
+    case BTN_AUTO:
+        /* There is no autoset yet (piece 8). Say so instead of repainting
+         * the screen and leaving the user to wonder what changed. */
+        scope_show_popup("Autoset: not yet");
+        return DCMD_REDRAW_ALL;
+
+    case BTN_SAVE:
+        /* Nothing on the device writes a screenshot yet (piece 16): the only
+         * path is the USB `screen dump` (scripts/screenshot.py). This used to
+         * print "SAVED #n" over a write that never happened — and, in the
+         * warm-handoff builds, to toggle the PC12 relay, a bench A/B from
+         * 2026-08-12 that now lives only on the shell: `gpio set C12 0|1`. */
+        scope_show_popup("Screenshot: via USB only");
+        return DCMD_REDRAW_ALL;
+
+    case BTN_OK:
+        if (ss->focus == SCOPE_FOCUS_TRIGGER) {
+            scope_cycle_trigger_mode(ss);       /* Auto -> Normal -> Single */
+        } else if (ss->focus == SCOPE_FOCUS_CURSOR) {
+            scope_cursor_next_sel();
+            return DCMD_DRAW_SCOPE;
+        } else {
+            /* RUN/STOP: the bar prints STOP and the trace carries its badge,
+             * so no popup. */
+            scope_toggle_running(ss);
+        }
+        return DCMD_REDRAW_ALL;
+
+    case BTN_UP:
+    case BTN_DOWN:
+    case BTN_LEFT:
+    case BTN_RIGHT: {
+        const int dir = (b == BTN_UP || b == BTN_RIGHT) ? 1 : -1;
+        const bool vertical = (b == BTN_UP || b == BTN_DOWN);
+        if (ss->focus == SCOPE_FOCUS_CURSOR && ss->cursor.mode != CURSOR_OFF) {
+            scope_cursor_arrow(ss, b);
+            return DCMD_DRAW_SCOPE;
+        }
+        if (ss->focus == SCOPE_FOCUS_TRIGGER) {
+            if (vertical) scope_step_trigger_level(ss, dir);
+            else          scope_step_trigger_x(ss, dir);
+            return DCMD_REDRAW_ALL;
+        }
+        if (!ss->running && scope_stop_navigate(ss, b))
+            return DCMD_REDRAW_ALL;
+        /* Base: UP = larger V/div (as before), RIGHT = slower timebase. */
+        if (vertical) scope_step_vdiv(ss, dir);
+        else          scope_step_timebase(ss, dir);
+        return DCMD_REDRAW_ALL;
+    }
+
+    default:
+        return DCMD_REDRAW_ALL;
+    }
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -83,7 +320,6 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
 {
     scope_state_t *ss = scope_state_get();
     uint8_t cmd = DCMD_REDRAW_ALL;
-    char pb[24];
 
     /* The menu (MODE_SETTINGS) owns every key but POWER, which keeps its
      * global meaning (power-off countdown, MENU+POWER -> factory IAP). */
@@ -93,6 +329,27 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
             send_cmd(dq, cmd);
         else
             cmd = 0;            /* "0 if none", as input_handler.h says */
+        goto persist;
+    }
+
+    /* The scope's time view has its own key map (above). */
+    if (current_mode == MODE_OSCILLOSCOPE && scope_in_time_view() &&
+        button != BTN_POWER) {
+#if defined(FPGA_PIN_SWEEP_BUILD) && FPGA_PIN_SWEEP_BUILD
+        /* Bench build: SAVE runs the RECONFIG_N candidate pin sweep instead of
+         * its normal action. Gated to a button and run from here — NOT from
+         * fpga_init — so a bad pulse costs a power-cycle rather than a failed
+         * boot; three failed boots latch the bootloader into SAFE MODE, which
+         * this unit has already done twice. Re-runnable without a reflash. */
+        if (button == BTN_SAVE) {
+            scope_show_popup("PIN SWEEP...");
+            fpga_reconfig_pin_sweep();
+            send_cmd(dq, cmd);
+            goto persist;
+        }
+#endif
+        cmd = scope_time_key(button, ss);
+        send_cmd(dq, cmd);
         goto persist;
     }
 
@@ -106,35 +363,17 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
          * the menu (MENU, RIGHT, MENU), and closing the menu returns to the
          * mode it was opened from. Opening is a deliberate boundary, as the
          * mode cycle was: commit pending settings now. */
-        (void)settings_store_flush(settings_now_ms());
-        ui_menu_open(UI_MENU_AT_TOP);
+        open_menu_at(UI_MENU_AT_TOP);
         send_cmd(dq, cmd);
         break;
 
     /* -- Channel buttons ------------------------------------------ */
 
     case BTN_CH1:
-        if (current_mode == MODE_OSCILLOSCOPE) {
-            active_channel = 0;
-            scope_cycle_coupling(&ss->ch1);
-            snprintf(pb, sizeof(pb), "CH1 %s",
-                     coupling_labels[ss->ch1.coupling]);
-            popup_and_redraw(dq, pb);
-        } else {
-            send_cmd(dq, cmd);
-        }
-        break;
-
     case BTN_CH2:
-        if (current_mode == MODE_OSCILLOSCOPE) {
-            active_channel = 1;
-            scope_cycle_coupling(&ss->ch2);
-            snprintf(pb, sizeof(pb), "CH2 %s",
-                     coupling_labels[ss->ch2.coupling]);
-            popup_and_redraw(dq, pb);
-        } else {
-            send_cmd(dq, cmd);
-        }
+        if (current_mode == MODE_OSCILLOSCOPE)
+            cmd = scope_channel_key(ss, (button == BTN_CH1) ? 0u : 1u);
+        send_cmd(dq, cmd);
         break;
 
     /* -- Trigger -------------------------------------------------- */
@@ -143,102 +382,32 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
         if (current_mode == MODE_MULTIMETER) {
             meter_toggle_hold();
             send_cmd(dq, cmd);
-        } else if (current_mode == MODE_OSCILLOSCOPE) {
-#ifdef FEATURE_FFT
-            if (scope_view == SCOPE_VIEW_TIME)
-#endif
-            {
-                /* Toggle cursor mode in time view */
-                scope_cursor_cycle_mode();
-                send_cmd(dq, cmd);
-                break;
-            }
-            /* Fall through for non-time views: cycle trigger mode */
-            scope_cycle_trigger_mode(ss);
-            snprintf(pb, sizeof(pb), "Trig: %s",
-                     trigger_mode_labels[ss->trigger.mode]);
-            popup_and_redraw(dq, pb);
-        } else {
+        } else if (current_mode == MODE_SIGNAL_GEN) {
             send_cmd(dq, cmd);
         }
+        /* Spectrum / X-Y views: nothing. It used to cycle the trigger mode
+         * here with a popup only the time view draws — an invisible change.
+         * The trigger lives in the time view and in Menu > Trigger. */
         break;
 
     case BTN_MOVE:
-        if (current_mode == MODE_OSCILLOSCOPE) {
-            /* MOVE switches what UP/DOWN adjust: volts/div <-> trigger level.
-             *
-             * Until 2026-09-22 the trigger level had NO control at all:
-             * scope_adjust_trigger_level() had zero callers, so reg 0x08 was
-             * whatever the boot reconcile or the shell last wrote and NORMAL
-             * mode could not be aimed. MOVE used to cycle the edge; the edge
-             * stays reachable in Settings -> Trigger Edge (it steers the
-             * display's soft trigger; the FPGA fires on either edge, EXP-55). */
-            /* Cycle: V/div -> Trig level (UP/DN) -> Position (LT/RT). */
-            if (!scope_trig_level_focus && !scope_hpos_focus) {
-                scope_trig_level_focus = true;
-                popup_and_redraw(dq, "UP/DN: Trig level");
-            } else if (scope_trig_level_focus) {
-                scope_trig_level_focus = false;
-                scope_hpos_focus = true;
-                popup_and_redraw(dq, "LT/RT: Position");
-            } else {
-                scope_hpos_focus = false;
-                popup_and_redraw(dq, "UP/DN: V/div  LT/RT: Time");
-            }
-        } else {
+        /* Cursors are drawn in the time view only; elsewhere MOVE does
+         * nothing (it used to switch on cursors that then hijacked the
+         * spectrum views' arrows — UI map section 8). */
+        if (current_mode != MODE_OSCILLOSCOPE)
             send_cmd(dq, cmd);
-        }
         break;
 
     /* -- Save (screenshot) ---------------------------------------- */
 
     case BTN_SAVE:
-#if defined(FPGA_WARM_HANDOFF_TEST) && FPGA_WARM_HANDOFF_TEST
-        /* Warm-handoff bench build: SAVE toggles the input-routing relay
-         * PC12 for a live A/B. Bench run 4 (2026-08-12) showed the input
-         * path connected but AC-coupled — finger noise passes, DC blocked —
-         * and PC12 (driven LOW by our approximate range table) is the
-         * suspected coupling/routing select. Pure GPIO relay write (Exp C:
-         * signal relay, not a config strap); costs nothing to flip live. */
-        if (current_mode == MODE_OSCILLOSCOPE) {
-            if (GPIOC->odt & (1U << 12)) {
-                GPIOC->clr = (1U << 12);
-                scope_show_popup("PC12: LOW");
-            } else {
-                GPIOC->scr = (1U << 12);
-                scope_show_popup("PC12: HIGH");
-            }
-            send_cmd(dq, cmd);
-            break;
-        }
-#endif
-#if defined(FPGA_PIN_SWEEP_BUILD) && FPGA_PIN_SWEEP_BUILD
-        /* Bench build: SAVE runs the RECONFIG_N candidate pin sweep instead of
-         * its normal action. Gated to a button and run from here — NOT from
-         * fpga_init — so a bad pulse costs a power-cycle rather than a failed
-         * boot; three failed boots latch the bootloader into SAFE MODE, which
-         * this unit has already done twice. Re-runnable without a reflash. */
-        if (current_mode == MODE_OSCILLOSCOPE) {
-            scope_show_popup("PIN SWEEP...");
-            fpga_reconfig_pin_sweep();
-            send_cmd(dq, cmd);
-            break;
-        }
-#endif
         if (current_mode == MODE_MULTIMETER) {
             meter_toggle_debug_overlay();
             send_cmd(dq, cmd);
-        } else {
-            /* TODO: On real hardware, capture shadow framebuffer to SPI flash.
-             * For now, show confirmation popup — the emulator's lcd_viewer
-             * independently saves screenshots on 'S' key via its own BMP writer. */
-            static uint16_t screenshot_num = 0;
-            screenshot_num++;
-            char sb[24];
-            snprintf(sb, sizeof(sb), "SAVED #%d", screenshot_num);
-            scope_show_popup(sb);
-            send_cmd(dq, cmd);
         }
+        /* Elsewhere nothing: no screenshot writer exists yet (piece 16),
+         * and "SAVED #n" announced a write that never happened. The time
+         * view says "Screenshot: via USB only"; only it draws popups. */
         break;
 
     /* -- Auto ----------------------------------------------------- */
@@ -257,32 +426,30 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
             }
             cmd = DCMD_DRAW_METER;
             send_cmd(dq, cmd);
-        } else if (current_mode == MODE_OSCILLOSCOPE) {
+        } else if (current_mode == MODE_OSCILLOSCOPE && scope_in_spectrum_view()) {
 #ifdef FEATURE_FFT
-            if (scope_view != SCOPE_VIEW_TIME) {
-                /* Auto-configure the spectrum view on what it actually
-                 * analyses: the live CH1 record (head skipped, as the views
-                 * do) when there is one, the demo signal only otherwise —
-                 * and never in the live-capture builds, where the demo is
-                 * compiled out (scope_ui.c fft_prepare_input). */
-                int16_t *sbuf = fft_get_sample_buf();
-                const volatile uint8_t *b = fpga_get_ch1_buf();
-                if (sbuf && fpga_data_ready() && b != NULL) {
-                    uint16_t n = fft_live_prepare((const uint8_t *)b,
-                                                  FPGA_ADC_BUF_SIZE,
-                                                  sbuf, FFT_SIZE);
-                    if (n > 0)
-                        fft_auto_configure(sbuf, n);
-                }
-#if !(defined(FPGA_WARM_HANDOFF_TEST) && FPGA_WARM_HANDOFF_TEST)
-                else if (sbuf) {
-                    test_signal_generate(TEST_SIG_SQUARE, sbuf,
-                                         FFT_SIZE, fft_get_config()->sample_rate_hz,
-                                         1000.0f, 0.0f, 0.8f);
-                    fft_auto_configure(sbuf, FFT_SIZE);
-                }
-#endif
+            /* Auto-configure the spectrum view on what it actually
+             * analyses: the live CH1 record (head skipped, as the views
+             * do) when there is one, the demo signal only otherwise —
+             * and never in the live-capture builds, where the demo is
+             * compiled out (scope_ui.c fft_prepare_input). */
+            int16_t *sbuf = fft_get_sample_buf();
+            const volatile uint8_t *b = fpga_get_ch1_buf();
+            if (sbuf && fpga_data_ready() && b != NULL) {
+                uint16_t n = fft_live_prepare((const uint8_t *)b,
+                                              FPGA_ADC_BUF_SIZE,
+                                              sbuf, FFT_SIZE);
+                if (n > 0)
+                    fft_auto_configure(sbuf, n);
             }
+#if !(defined(FPGA_WARM_HANDOFF_TEST) && FPGA_WARM_HANDOFF_TEST)
+            else if (sbuf) {
+                test_signal_generate(TEST_SIG_SQUARE, sbuf,
+                                     FFT_SIZE, fft_get_config()->sample_rate_hz,
+                                     1000.0f, 0.0f, 0.8f);
+                fft_auto_configure(sbuf, FFT_SIZE);
+            }
+#endif
 #endif
             send_cmd(dq, cmd);
         }
@@ -290,12 +457,11 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
 
     /* -- PRM / SELECT --------------------------------------------- */
 
-#ifdef FEATURE_FFT
     case BTN_PRM:
         if (current_mode == MODE_OSCILLOSCOPE) {
-            /* Pool lifecycle (claim FFT pool entering a spectrum view,
-             * release it back in time view) lives in ui_scope_set_view(). */
-            ui_scope_set_view((uint8_t)((scope_view + 1) % SCOPE_VIEW_COUNT));
+            /* Display settings, the view among them (Menu > Display). PRM
+             * used to cycle the views blind. */
+            open_menu_at(UI_MENU_AT_DISPLAY);
             send_cmd(dq, cmd);
         } else if (current_mode == MODE_SIGNAL_GEN) {
             /* Cycle frequency presets: 1 -> 10 -> 100 -> 1k -> 10k -> 25k -> 1 Hz */
@@ -321,12 +487,6 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
         break;
 
     case BTN_SELECT:
-        if (current_mode == MODE_OSCILLOSCOPE &&
-            scope_view != SCOPE_VIEW_TIME) {
-            fft_cycle_window();
-            send_cmd(dq, cmd);
-        } else
-#endif
         if (current_mode == MODE_SIGNAL_GEN) {
             siggen_cycle_waveform();
             cmd = DCMD_DRAW_SIGGEN;
@@ -338,63 +498,25 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
                 meter_reset_minmaxavg();
             }
             send_cmd(dq, cmd);
-        } else if (current_mode == MODE_OSCILLOSCOPE) {
-            channel_state_t *ch = (active_channel == 0) ? &ss->ch1 : &ss->ch2;
-            scope_cycle_probe(ch);
+        }
+#ifdef FEATURE_FFT
+        else if (current_mode == MODE_OSCILLOSCOPE && scope_in_spectrum_view()) {
+            fft_cycle_window();             /* named on the bottom bar */
             send_cmd(dq, cmd);
         }
+#endif
         break;
 
     /* -- UP / DOWN ------------------------------------------------ */
 
     case BTN_UP:
-        /* Cursor movement in scope time view */
-        if (current_mode == MODE_OSCILLOSCOPE &&
-                 ss->cursor.mode != CURSOR_OFF) {
-            scope_cursor_move(-4);
-            cmd = DCMD_DRAW_SCOPE;
-            send_cmd(dq, cmd);
-        }
 #ifdef FEATURE_FFT
-        else if (current_mode == MODE_OSCILLOSCOPE &&
-                 scope_view != SCOPE_VIEW_TIME) {
+        if (current_mode == MODE_OSCILLOSCOPE && scope_in_spectrum_view()) {
             fft_adjust_ref_level(5.0f);
             send_cmd(dq, cmd);
-        }
+        } else
 #endif
-        else if (current_mode == MODE_OSCILLOSCOPE && scope_trig_level_focus) {
-            scope_adjust_trigger_level(ss, 1);
-            /* Through the ONE writer of reg 0x08, so the register, the
-             * persisted level and the marker cannot diverge. The popup shows
-             * the code the firmware records as in force, not a recomputation:
-             * the inert-controls lesson is to report the wire, not the
-             * setter's intent. */
-            const bool lv_ok = fpga_apply_trigger_level(ss->trigger.level);
-            snprintf(pb, sizeof(pb), lv_ok ? "Trig %+d  code %u" : "Trig %+d  NOT SET",
-                     ss->trigger.level, (unsigned)fpga_acq_trig_code_get());
-            popup_and_redraw(dq, pb);
-        }
-        else if (current_mode == MODE_OSCILLOSCOPE) {
-            channel_state_t *ch = (active_channel == 0) ? &ss->ch1 : &ss->ch2;
-            scope_adjust_vdiv(ch, 1);
-            /* Push it to the RELAYS. Before 2026-08-20 (EXP-19) this line did
-             * not exist and the button only changed the label and the
-             * counts->volts k while the frontend stayed at the boot range —
-             * the decorative-timebase-button bug (EXP-17), on the axis where
-             * it prints a confidently wrong VOLTAGE. */
-            const bool vd_ok = fpga_apply_vdiv((uint8_t)(active_channel + 1),
-                                               ch->vdiv_idx);
-            /* Same derived label the status bar shows — see scope_cal.h.
-             * Two different volts/div strings for one range would be worse
-             * than the wrong one we replaced. */
-            char vd[12];
-            scope_cal_range_label((uint8_t)(active_channel + 1),
-                                  ch->vdiv_idx, vd, sizeof(vd));
-            snprintf(pb, sizeof(pb), vd_ok ? "CH%d %s/div" : "CH%d %s NOT SET",
-                     active_channel + 1, vd);
-            popup_and_redraw(dq, pb);
-        }
-        else if (current_mode == MODE_MULTIMETER &&
+        if (current_mode == MODE_MULTIMETER &&
                  meter_layout == METER_LAYOUT_FUSE) {
             fuse_prev_rating();
             send_cmd(dq, cmd);
@@ -407,53 +529,13 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
         break;
 
     case BTN_DOWN:
-        /* Cursor movement */
-        if (current_mode == MODE_OSCILLOSCOPE &&
-                 ss->cursor.mode != CURSOR_OFF) {
-            scope_cursor_move(4);
-            cmd = DCMD_DRAW_SCOPE;
-            send_cmd(dq, cmd);
-        }
 #ifdef FEATURE_FFT
-        else if (current_mode == MODE_OSCILLOSCOPE &&
-                 scope_view != SCOPE_VIEW_TIME) {
+        if (current_mode == MODE_OSCILLOSCOPE && scope_in_spectrum_view()) {
             fft_adjust_ref_level(-5.0f);
             send_cmd(dq, cmd);
-        }
+        } else
 #endif
-        else if (current_mode == MODE_OSCILLOSCOPE && scope_trig_level_focus) {
-            scope_adjust_trigger_level(ss, -1);
-            /* Through the ONE writer of reg 0x08, so the register, the
-             * persisted level and the marker cannot diverge. The popup shows
-             * the code the firmware records as in force, not a recomputation:
-             * the inert-controls lesson is to report the wire, not the
-             * setter's intent. */
-            const bool lv_ok = fpga_apply_trigger_level(ss->trigger.level);
-            snprintf(pb, sizeof(pb), lv_ok ? "Trig %+d  code %u" : "Trig %+d  NOT SET",
-                     ss->trigger.level, (unsigned)fpga_acq_trig_code_get());
-            popup_and_redraw(dq, pb);
-        }
-        else if (current_mode == MODE_OSCILLOSCOPE) {
-            channel_state_t *ch = (active_channel == 0) ? &ss->ch1 : &ss->ch2;
-            scope_adjust_vdiv(ch, -1);
-            /* Push it to the RELAYS. Before 2026-08-20 (EXP-19) this line did
-             * not exist and the button only changed the label and the
-             * counts->volts k while the frontend stayed at the boot range —
-             * the decorative-timebase-button bug (EXP-17), on the axis where
-             * it prints a confidently wrong VOLTAGE. */
-            const bool vd_ok = fpga_apply_vdiv((uint8_t)(active_channel + 1),
-                                               ch->vdiv_idx);
-            /* Same derived label the status bar shows — see scope_cal.h.
-             * Two different volts/div strings for one range would be worse
-             * than the wrong one we replaced. */
-            char vd[12];
-            scope_cal_range_label((uint8_t)(active_channel + 1),
-                                  ch->vdiv_idx, vd, sizeof(vd));
-            snprintf(pb, sizeof(pb), vd_ok ? "CH%d %s/div" : "CH%d %s NOT SET",
-                     active_channel + 1, vd);
-            popup_and_redraw(dq, pb);
-        }
-        else if (current_mode == MODE_MULTIMETER &&
+        if (current_mode == MODE_MULTIMETER &&
                  meter_layout == METER_LAYOUT_FUSE) {
             fuse_next_rating();
             send_cmd(dq, cmd);
@@ -468,15 +550,8 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
     /* -- LEFT / RIGHT --------------------------------------------- */
 
     case BTN_LEFT:
-        /* Cursor: switch active cursor */
-        if (current_mode == MODE_OSCILLOSCOPE &&
-            ss->cursor.mode != CURSOR_OFF) {
-            scope_cursor_next_sel();
-            cmd = DCMD_DRAW_SCOPE;
-            send_cmd(dq, cmd);
-        }
         /* Meter: fuse type or previous sub-mode */
-        else if (current_mode == MODE_MULTIMETER) {
+        if (current_mode == MODE_MULTIMETER) {
             if (meter_layout == METER_LAYOUT_FUSE) {
                 fuse_prev_type();
             } else {
@@ -490,8 +565,7 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
             send_cmd(dq, cmd);
         }
 #ifdef FEATURE_FFT
-        else if (current_mode == MODE_OSCILLOSCOPE &&
-            scope_view != SCOPE_VIEW_TIME) {
+        else if (current_mode == MODE_OSCILLOSCOPE && scope_in_spectrum_view()) {
             fft_zoom_in();
             send_cmd(dq, cmd);
         }
@@ -501,45 +575,11 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
             cmd = DCMD_DRAW_SIGGEN;
             send_cmd(dq, cmd);
         }
-        else if (current_mode == MODE_OSCILLOSCOPE && scope_hpos_focus) {
-            /* Move the trigger point across the screen, 16 px per press.
-             * The popup reports the column it was ASKED for; the marker at
-             * the top shows where it actually landed. */
-            int tx = ss->trig_x + (-16);
-            if (tx < 8) tx = 8;
-            if (tx > 312) tx = 312;
-            ss->trig_x = (int16_t)tx;
-            snprintf(pb, sizeof(pb), "Trig at x=%d", tx);
-            popup_and_redraw(dq, pb);
-        }
-        else if (current_mode == MODE_OSCILLOSCOPE) {
-            scope_adjust_timebase(ss, -1);
-            /* Push it to the FPGA. Before 2026-08-19 this line did not exist
-             * and the button only relabelled the axis while the hardware kept
-             * sampling at whatever the arm block left in reg 0x01 — so the
-             * derived s/div below was a confident, wrong number. If the write
-             * fails the rate did NOT change, so say so rather than print a
-             * label for a rate that is not in force. */
-            const bool tb_ok = fpga_apply_timebase(ss->timebase_idx);
-            char tb[12];
-            scope_timebase_label(ss->timebase_idx, tb, sizeof(tb));
-            /* Short on purpose: pb is 24 bytes and a truncated warning is
-             * worse than a terse one. */
-            snprintf(pb, sizeof(pb), tb_ok ? "H=%s/div" : "H=%s NOT SET", tb);
-            popup_and_redraw(dq, pb);
-        }
         break;
 
     case BTN_RIGHT:
-        /* Cursor: switch active cursor */
-        if (current_mode == MODE_OSCILLOSCOPE &&
-            ss->cursor.mode != CURSOR_OFF) {
-            scope_cursor_next_sel();
-            cmd = DCMD_DRAW_SCOPE;
-            send_cmd(dq, cmd);
-        }
         /* Meter: fuse type or next sub-mode */
-        else if (current_mode == MODE_MULTIMETER) {
+        if (current_mode == MODE_MULTIMETER) {
             if (meter_layout == METER_LAYOUT_FUSE) {
                 fuse_next_type();
             } else {
@@ -550,8 +590,7 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
             send_cmd(dq, cmd);
         }
 #ifdef FEATURE_FFT
-        else if (current_mode == MODE_OSCILLOSCOPE &&
-            scope_view != SCOPE_VIEW_TIME) {
+        else if (current_mode == MODE_OSCILLOSCOPE && scope_in_spectrum_view()) {
             fft_zoom_out();
             send_cmd(dq, cmd);
         }
@@ -560,33 +599,6 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
             siggen_duty_cycle_up();
             cmd = DCMD_DRAW_SIGGEN;
             send_cmd(dq, cmd);
-        }
-        else if (current_mode == MODE_OSCILLOSCOPE && scope_hpos_focus) {
-            /* Move the trigger point across the screen, 16 px per press.
-             * The popup reports the column it was ASKED for; the marker at
-             * the top shows where it actually landed. */
-            int tx = ss->trig_x + (16);
-            if (tx < 8) tx = 8;
-            if (tx > 312) tx = 312;
-            ss->trig_x = (int16_t)tx;
-            snprintf(pb, sizeof(pb), "Trig at x=%d", tx);
-            popup_and_redraw(dq, pb);
-        }
-        else if (current_mode == MODE_OSCILLOSCOPE) {
-            scope_adjust_timebase(ss, 1);
-            /* Push it to the FPGA. Before 2026-08-19 this line did not exist
-             * and the button only relabelled the axis while the hardware kept
-             * sampling at whatever the arm block left in reg 0x01 — so the
-             * derived s/div below was a confident, wrong number. If the write
-             * fails the rate did NOT change, so say so rather than print a
-             * label for a rate that is not in force. */
-            const bool tb_ok = fpga_apply_timebase(ss->timebase_idx);
-            char tb[12];
-            scope_timebase_label(ss->timebase_idx, tb, sizeof(tb));
-            /* Short on purpose: pb is 24 bytes and a truncated warning is
-             * worse than a terse one. */
-            snprintf(pb, sizeof(pb), tb_ok ? "H=%s/div" : "H=%s NOT SET", tb);
-            popup_and_redraw(dq, pb);
         }
         break;
 
@@ -602,8 +614,9 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
             meter_layout = (meter_layout + 1) % METER_LAYOUT_COUNT;
             send_cmd(dq, cmd);
         } else if (current_mode == MODE_OSCILLOSCOPE) {
+            /* RUN/STOP in the spectrum and X-Y views too; the bar there
+             * shows STOP in place of the FFT window while stopped. */
             scope_toggle_running(ss);
-            scope_show_popup(ss->running ? "RUN" : "STOP");
             send_cmd(dq, cmd);
         }
         break;

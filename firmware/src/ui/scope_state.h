@@ -240,10 +240,44 @@ void scope_adjust_timebase(scope_state_t *s, int direction);
 void scope_adjust_trigger_level(scope_state_t *s, int direction);
 void scope_toggle_running(scope_state_t *s);
 
+/* ── Who owns the arrows: the one transition table (UX piece 3) ──────
+ *
+ * Pure: (focus, cursor mode, key) -> (focus, cursor mode, open the menu?).
+ * input_handler.c applies the result; tests/test_scope_focus.c pins it.
+ *
+ *   TRIGGER  toggles TRIGGER focus (taking it from BASE or CURSOR; giving it
+ *            back always lands in BASE — cursors stay drawn, MOVE retakes them).
+ *   MOVE     with the arrows elsewhere: takes them for the cursors, turning
+ *            cursors on (Time) if they were off. With the arrows already on
+ *            the cursors: next cursor mode Time -> Volts -> Both -> Off; Off
+ *            hands the arrows back to BASE.
+ *   MENU     while TRIGGER owns the arrows: gives them back, nothing else
+ *            (the hint says "TRIG/MENU:Done"). Otherwise: open the menu.
+ *   CH       selecting another channel: the arrows go to its V/div (BASE).
+ */
+typedef enum {
+    SCOPE_FKEY_TRIGGER = 0,
+    SCOPE_FKEY_MOVE,
+    SCOPE_FKEY_MENU,
+    SCOPE_FKEY_CHANNEL,
+} scope_focus_key_t;
+
+typedef struct {
+    uint8_t focus;        /* scope_focus_t after the key   */
+    uint8_t cursor_mode;  /* cursor_mode_t after the key   */
+    bool    open_menu;    /* the key is MENU's "open"      */
+} scope_focus_step_t;
+
+scope_focus_step_t scope_focus_step(uint8_t focus, uint8_t cursor_mode,
+                                    scope_focus_key_t key);
+
 /* Cursor operations */
 void scope_cursor_cycle_mode(void);
-/* Set the cursor mode directly (Menu > Measurements > Cursors), selecting the
- * first cursor of the new mode exactly as scope_cursor_cycle_mode() does. */
+/* Set the cursor mode directly (Menu > Measurements > Cursors, MOVE),
+ * selecting the first cursor of the new mode exactly as
+ * scope_cursor_cycle_mode() does. Turning cursors OFF also hands a cursor
+ * focus back to BASE, so no path can leave the arrows owned by cursors that
+ * are not there. */
 void scope_cursor_set_mode(cursor_mode_t mode);
 void scope_cursor_next_sel(void);
 void scope_cursor_move(int16_t delta);

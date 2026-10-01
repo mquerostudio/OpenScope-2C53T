@@ -190,10 +190,47 @@ void scope_cursor_cycle_mode(void)
     scope_cursor_set_mode((cursor_mode_t)((g_scope.cursor.mode + 1) % CURSOR_MODE_COUNT));
 }
 
+scope_focus_step_t scope_focus_step(uint8_t focus, uint8_t cursor_mode,
+                                    scope_focus_key_t key)
+{
+    scope_focus_step_t r;
+    r.focus       = (focus <= SCOPE_FOCUS_CURSOR) ? focus : (uint8_t)SCOPE_FOCUS_BASE;
+    r.cursor_mode = (cursor_mode < CURSOR_MODE_COUNT) ? cursor_mode : (uint8_t)CURSOR_OFF;
+    r.open_menu   = false;
+
+    switch (key) {
+    case SCOPE_FKEY_TRIGGER:
+        r.focus = (r.focus == SCOPE_FOCUS_TRIGGER) ? SCOPE_FOCUS_BASE : SCOPE_FOCUS_TRIGGER;
+        break;
+    case SCOPE_FKEY_MOVE:
+        if (r.focus != SCOPE_FOCUS_CURSOR) {
+            if (r.cursor_mode == CURSOR_OFF) r.cursor_mode = CURSOR_VERTICAL;
+            r.focus = SCOPE_FOCUS_CURSOR;
+        } else {
+            r.cursor_mode = (uint8_t)((r.cursor_mode + 1u) % CURSOR_MODE_COUNT);
+            if (r.cursor_mode == CURSOR_OFF) r.focus = SCOPE_FOCUS_BASE;
+        }
+        break;
+    case SCOPE_FKEY_MENU:
+        if (r.focus == SCOPE_FOCUS_TRIGGER) r.focus = SCOPE_FOCUS_BASE;
+        else                                r.open_menu = true;
+        break;
+    case SCOPE_FKEY_CHANNEL:
+        r.focus = SCOPE_FOCUS_BASE;
+        break;
+    }
+    /* Invariant: the arrows are never owned by cursors that are off. */
+    if (r.focus == SCOPE_FOCUS_CURSOR && r.cursor_mode == CURSOR_OFF)
+        r.focus = SCOPE_FOCUS_BASE;
+    return r;
+}
+
 void scope_cursor_set_mode(cursor_mode_t mode)
 {
     cursor_state_t *c = &g_scope.cursor;
     c->mode = (mode < CURSOR_MODE_COUNT) ? mode : CURSOR_OFF;
+    if (c->mode == CURSOR_OFF && g_scope.focus == SCOPE_FOCUS_CURSOR)
+        g_scope.focus = SCOPE_FOCUS_BASE;
 
     switch (c->mode) {
     case CURSOR_VERTICAL:    c->active = CURSOR_SEL_V1; break;

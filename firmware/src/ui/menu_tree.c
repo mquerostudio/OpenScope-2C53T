@@ -442,6 +442,11 @@ void ui_scope_set_view(uint8_t view)
     if (view >= SCOPE_VIEW_COUNT || view == (uint8_t)scope_view) return;
     const scope_view_t prev = scope_view;
     scope_view = (scope_view_t)view;
+    /* Borrowed arrows (TRIGGER / cursors) are a time-view state: leaving it
+     * hands them back, so nothing returns to the time view still borrowed
+     * without the user having asked. */
+    if (scope_view != SCOPE_VIEW_TIME)
+        scope_state_get()->focus = SCOPE_FOCUS_BASE;
 
     if (prev == SCOPE_VIEW_TIME && scope_view != SCOPE_VIEW_TIME) {
         fft_config_t fft_cfg;

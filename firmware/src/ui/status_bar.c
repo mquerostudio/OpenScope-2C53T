@@ -266,6 +266,15 @@ void draw_info_bar(void)
         const char *h = ui_hint_now();
         if (h != NULL)
             font_draw_string(2, LCD_HEIGHT - 14, h, th->text_secondary, ib, &font_small);
+        if (!scope_state_get()->running) {
+            /* Stopped: these views have no other STOP mark (the trigger
+             * badge is a time-view layer), and while stopped the spectrum is
+             * not recomputed, so the window name would show nothing SEL
+             * could change. */
+            font_draw_string_right(LCD_WIDTH - 2, LCD_HEIGHT - 14, "STOP",
+                                   th->warning, ib, &font_small);
+            break;
+        }
 #ifdef FEATURE_FFT
         if (scope_view != SCOPE_VIEW_XY) {
             /* The window SEL cycles: always drawn (it is SEL's only feedback;
