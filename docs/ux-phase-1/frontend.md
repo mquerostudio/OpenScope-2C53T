@@ -120,12 +120,24 @@ fpga scope bwlimit 1 on             # prints the word, USART2 CTRL1 UEN/TE, NOT 
 fpga usart on                       # (existing) bring USART2 up so the word can leave the MCU
 ```
 
+## MCP host levels
+
+`tools/openscope_host`: `fpga scope coupling` is in `BENCH_SHELL` (same class as
+`fpga scope range` / `vdiv`: a fixed relay pair, volatile); `fpga scope bwlimit`
+is reviewed unsafe-only (it can put the legacy word on USART2, like `fpga usart`).
+
 ## Budget and tests
 
 - `make guest-coldtrace-crumbs`: text 628724 (+2672), data 8 (+0), bss 226616 (+8)
   vs base 626052 / 8 / 226608. New RAM: 6 bytes of state (+2 alignment).
 - `make test-scope-frontend-map` (new) and `scripts/test_scope_frontend_map.py`
   (12 source mutants, each must fail the suite; registered in `scripts/run_tests.py`).
+- Full gate `python3 scripts/run_tests.py --strict`: 20/20 suites pass, 275 tests;
+  6 skips, all `mcp SDK not installed (needs Python >= 3.10)` (this Mac's python3
+  is 3.9 and no other interpreter has the SDK). Neighbouring Makefile targets
+  pass: test-config-persist, test-scope-cal, -timebase, -measure, -cursor, -freq,
+  test-fpga-meter-plan, test-meter, test-redraw-gate, test-fft-live,
+  test-trig-edge, test-usb-evidence, test-fw-loader, test-remote-proto.
 - Verified on host only: the pure mapping, packing, tiers, drivable-pin check and
   the build. Not verified anywhere yet: that the relay moves on unit #3 at runtime
   (PD12 was bench-confirmed on 2026-08-15 by driving the pin directly on that
