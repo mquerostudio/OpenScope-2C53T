@@ -190,7 +190,8 @@ class ScopeSession:
                             f"{already}{b.upper()} refused at --level {self.level}: the scope is "
                             "in its Settings menu (STATUS mode 3: the menu or a tool screen is "
                             "open), where OK confirms rows that rewrite the MCU's boot-mode flash "
-                            "sector (Startup on boot) or reboot the scope (Firmware update), and "
+                            "sector (Startup on boot) or reboot the scope (Firmware update, "
+                            "\"Reboot\" in guest builds), and "
                             "LEFT/RIGHT change values (on older images they rewrote that flash "
                             "sector too). MENU/UP/DOWN still work; MENU at the top closes the "
                             "menu. To change mode: at --level bench use scope_shell \"mode "
@@ -328,7 +329,8 @@ def build_server(session: ScopeSession):
         at the top closes the menu. Below --level unsafe, OK, LEFT and RIGHT are refused
         while the scope is in the Settings menu (STATUS mode 3), because there OK, OK on
         "Startup on boot" erases and rewrites an MCU flash sector and on "Firmware
-        update" reboots the scope (ending the session); on older firmware images
+        update" reboots the scope (ending the session; guest builds label that row
+        "Reboot"); on older firmware images
         LEFT/RIGHT on "Startup on Boot" rewrote that sector and OK on "FPGA SPI
         Scanner" started an hour-long sweep. MENU/UP/DOWN still navigate. So below
         unsafe the mode cannot be changed from the panel: at --level bench use
