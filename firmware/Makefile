@@ -35,6 +35,9 @@ C_SOURCES += src/drivers/lcd.c
 C_SOURCES += src/ui/status_bar.c
 C_SOURCES += src/ui/scope_ui.c
 C_SOURCES += src/ui/meter_ui.c
+C_SOURCES += src/ui/meter_rel.c
+C_SOURCES += src/ui/meter_stats.c
+C_SOURCES += src/ui/meter_tier.c
 C_SOURCES += src/ui/siggen_ui.c
 C_SOURCES += src/ui/siggen_form.c
 C_SOURCES += src/ui/settings_ui.c
@@ -519,6 +522,37 @@ $(BUILD_DIR)/test_meter_voltage_wave: tests/test_meter_voltage_wave.c src/ui/met
 test-meter-voltage-wave: $(BUILD_DIR)/test_meter_voltage_wave
 	$<
 
+# Meter REL (relative) model: reference capture refused without a live
+# reading, units carried across the SoC's autorange, the delta printed at the
+# reading's own resolution. Runs live frames from EXP-205/206 through the
+# shipped decoder. Three broken variants are the negative control.
+$(BUILD_DIR)/test_meter_rel: tests/test_meter_rel.c src/ui/meter_rel.c src/ui/meter_rel.h src/ui/meter_tier.c src/ui/meter_tier.h src/drivers/meter_data.c src/drivers/meter_data.h src/drivers/fpga_meter_plan.c src/drivers/fpga_meter_plan.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -DMETER_DATA_HOST_TESTS -Isrc/ui -Isrc/drivers $< src/ui/meter_rel.c src/ui/meter_tier.c src/drivers/meter_data.c src/drivers/fpga_meter_plan.c -lm -pthread -o $@
+
+test-meter-rel: $(BUILD_DIR)/test_meter_rel
+	$<
+
+# Per-function evidence tier on the meter screen and in the menu (UNVERIFIED /
+# NOT DECODED / NOT IN BUILD), the continuity badge on the EXP-206 frames and
+# the function index. Two broken tier functions and two broken badge rules
+# are the negative control.
+$(BUILD_DIR)/test_meter_tier: tests/test_meter_tier.c src/ui/meter_tier.c src/ui/meter_tier.h src/drivers/meter_data.c src/drivers/meter_data.h src/drivers/fpga_meter_plan.c src/drivers/fpga_meter_plan.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -DMETER_DATA_HOST_TESTS -Isrc/ui -Isrc/drivers $< src/ui/meter_tier.c src/drivers/meter_data.c src/drivers/fpga_meter_plan.c -lm -pthread -o $@
+
+test-meter-tier: $(BUILD_DIR)/test_meter_tier
+	$<
+
+# MIN/MAX/AVG/P-P across the SoC's autorange: base-unit accumulation, live
+# numbers only, each statistic at the resolution of the readings behind it.
+# Runs the EXP-206 short-then-10k sequence (both orders) through the shipped
+# decoder. Two broken models -- the raw-value accumulator and the
+# first-reading-unit rule -- are the negative control.
+$(BUILD_DIR)/test_meter_stats: tests/test_meter_stats.c src/ui/meter_stats.c src/ui/meter_stats.h src/ui/meter_rel.c src/ui/meter_rel.h src/ui/meter_tier.c src/ui/meter_tier.h src/drivers/meter_data.c src/drivers/meter_data.h src/drivers/fpga_meter_plan.c src/drivers/fpga_meter_plan.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -DMETER_DATA_HOST_TESTS -Isrc/ui -Isrc/drivers $< src/ui/meter_stats.c src/ui/meter_rel.c src/ui/meter_tier.c src/drivers/meter_data.c src/drivers/fpga_meter_plan.c -lm -pthread -o $@
+
+test-meter-stats: $(BUILD_DIR)/test_meter_stats
+	$<
+
 $(BUILD_DIR)/test_fpga_meter_plan: tests/test_fpga_meter_plan.c src/drivers/fpga_meter_plan.c src/drivers/fpga_meter_plan.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Isrc/drivers $< src/drivers/fpga_meter_plan.c -o $@
 
@@ -798,7 +832,7 @@ test-sound-light: $(BUILD_DIR)/test_sound_light
 test-stock-meter-literals:
 	python3 ../scripts/test_stock_meter_literals.py
 
-test-meter: test-meter-data test-meter-auto test-meter-voltage-wave test-fpga-meter-plan test-stock-meter-literals
+test-meter: test-meter-data test-meter-auto test-meter-voltage-wave test-fpga-meter-plan test-meter-rel test-meter-tier test-meter-stats test-stock-meter-literals
 
 # Redraw gate (B2): counts full-area repaints for the scope/siggen screens
 # against a transcription of the pre-B2 logic. See tests/test_redraw_gate.c.
@@ -868,7 +902,7 @@ test-siggen: $(BUILD_DIR)/test_siggen $(BUILD_DIR)/test_siggen_nooutput $(BUILD_
 	$(BUILD_DIR)/test_siggen_nooutput
 	$(BUILD_DIR)/test_siggen_persist
 
-.PHONY: all clean disasm size renode soak-test soak-quick flash flash-dfu bootloader flash-bootloader flash-all guest guest-warmtest guest-usart-silent emu test-meter-data test-meter-auto test-meter-voltage-wave test-fpga-meter-plan test-stock-meter-literals test-meter test-scope-measure test-scope-cal test-scope-timebase test-scope-freq test-redraw-gate test-fft-live test-trig-edge test-siggen test-config-persist guest-persist guest-caldump guest-coldtrace-slow guest-coldtrace-la guest-debugclk guest-configA-gap guest-configA-csdummy guest-configA-gapless guest-bringup guest-bringup-bb guest-bringup-bb-slow guest-coldtrace-hwspi guest-bringup-bb-faithful fpga-alt-header guest-coldtrace-meter
+.PHONY: all clean disasm size renode soak-test soak-quick flash flash-dfu bootloader flash-bootloader flash-all guest guest-warmtest guest-usart-silent emu test-meter-data test-meter-auto test-meter-voltage-wave test-fpga-meter-plan test-stock-meter-literals test-meter test-scope-measure test-scope-cal test-scope-timebase test-scope-freq test-redraw-gate test-fft-live test-trig-edge test-siggen test-config-persist guest-persist guest-caldump guest-coldtrace-slow guest-coldtrace-la guest-debugclk guest-configA-gap guest-configA-csdummy guest-configA-gapless guest-bringup guest-bringup-bb guest-bringup-bb-slow guest-coldtrace-hwspi guest-bringup-bb-faithful fpga-alt-header guest-coldtrace-meter test-meter-rel test-meter-tier test-meter-stats
 
 # ═══════════════════════════════════════════════════════════════════════════
 # BENCH / EXPERIMENT IMAGE INDEX                          (index added 2026-08-13)
@@ -1198,8 +1232,20 @@ guest-coldtrace: clean all
 # MENU+pinhole recovery (EXP-57 follow-up: which of the installer's exits
 # fires on genuine-Winbond units). The trail is ~500 B of RAM code and RAM is
 # full, so this build shrinks the RTT up-buffer (SWD console) 2048 -> 512 B.
+#
+# [UX phase 1, 2026-10-02] Also carries FPGA_METER_SUBMODES=1, so every meter
+# function is selectable here (it is the image unit #3 runs for the UX work).
+# Costs 0 B of RAM (nm diff against the flagless build: only code differs).
+# The guard that matters for a shared frontend -- a meter visit must not break
+# the scope -- is on record on two units: EXP-24 (restore diff empty after the
+# most disruptive function), EXP-28 (SPI3 rate 15.7 -> 16.0/s and CH1 tracking
+# amplitude after a session of meter work), EXP-205 5f (unit #2, 15.3 -> 14.2/s,
+# with the current wait-for-SoC transition). What is NOT on record is listed in
+# guest-coldtrace-meter's comment below; the meter screen tags each function
+# with its evidence (src/ui/meter_tier.c) instead of hiding it.
+# guest-coldtrace (the release image) is deliberately unchanged.
 .PHONY: guest-coldtrace-crumbs
-guest-coldtrace-crumbs: CFLAGS += -DGUEST_BUILD -DFPGA_WARM_HANDOFF_TEST=1 -DFPGA_USART_SILENT_SCOPE=1 -DFPGA_CONFIG_B=1 -DFPGA_CONFIG_B_ARM=1 -DFWL_INSTALL_CRUMBS=1 -DRTT_UP_SIZE=512u
+guest-coldtrace-crumbs: CFLAGS += -DGUEST_BUILD -DFPGA_WARM_HANDOFF_TEST=1 -DFPGA_USART_SILENT_SCOPE=1 -DFPGA_CONFIG_B=1 -DFPGA_CONFIG_B_ARM=1 -DFWL_INSTALL_CRUMBS=1 -DRTT_UP_SIZE=512u -DFPGA_METER_SUBMODES=1
 guest-coldtrace-crumbs: LDSCRIPT = ld/at32f403a_guest.ld
 guest-coldtrace-crumbs: clean all
 
@@ -1224,6 +1270,18 @@ guest-coldtrace-crumbs: clean all
 #   3. mode meter 6, `gpio scan` diff vs step 2 NON-EMPTY    <- the actual fix
 #   4. mode scope, SPI3 OK still climbing, trace still right <- the regression
 # Step 4 is the one that decides whether this ships.
+#
+# On record (2026-10-02 reading): unit #1 ran steps 1-4 on the pre-#33 code
+# (EXP-24 steps 1/3/4, one cycle, by counter; EXP-26 step 2, commanded DCV
+# 1.6144 V; EXP-28 steps 1/4 with CH1 tracking amplitude). Unit #2 ran the
+# current transition (wait-for-SoC, confirmed selector, 11/11 words) with the
+# scope undisturbed (EXP-205). NOT on record: the current transition driven
+# from the BUTTONS on any unit (every bench run used `mode meter N` from the
+# shell), unit #1 or #3 on the post-#33 code, and any reading of AC volts,
+# the four current functions, diode or a thermocouple. The README's fold
+# criterion ("once validated on ours") is therefore still open for
+# guest-coldtrace; guest-coldtrace-crumbs carries the flag for the UX bench
+# work with per-function tags on screen (src/ui/meter_tier.c).
 guest-coldtrace-meter: CFLAGS += -DGUEST_BUILD -DFPGA_WARM_HANDOFF_TEST=1 -DFPGA_USART_SILENT_SCOPE=1 -DFPGA_CONFIG_B=1 -DFPGA_CONFIG_B_ARM=1 -DFPGA_METER_SUBMODES=1
 guest-coldtrace-meter: LDSCRIPT = ld/at32f403a_guest.ld
 guest-coldtrace-meter: clean all

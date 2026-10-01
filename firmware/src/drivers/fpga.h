@@ -1130,6 +1130,12 @@ bool     fpga_acq_record_time_ordered(void);
  * The coldtrace family does not, so its meter screen must not wait for
  * samples that never come (2026-09-30). */
 bool     fpga_meter_wave_available(void);
+/* true when this build can command a meter function, i.e. fpga_set_meter_mode()
+ * reaches the SoC. False only in a warm-handoff build without
+ * FPGA_METER_SUBMODES, where the SoC stays in its power-on auto mode and only
+ * DC volts is measured (EXP-23). The meter screen tags every other function
+ * "NOT IN BUILD" from this (meter_tier.h). */
+bool     fpga_meter_submodes_selectable(void);
 /* EXP-52: un-rotate the record so index 0 is the trigger crossing. The FPGA's
  * capture memory is read from address 0; the write pointer starts at the
  * arming read and reaches L at the crossing, so the readout is rotated by L

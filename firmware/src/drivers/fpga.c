@@ -3610,6 +3610,16 @@ bool fpga_meter_wave_available(void)
     return true;
 #endif
 }
+bool fpga_meter_submodes_selectable(void)
+{
+    /* Same condition as the early return in fpga_set_meter_mode() /
+     * fpga_meter_reinit(): keep the three in step. */
+#if FPGA_WARM_HANDOFF_TEST && !FPGA_METER_SUBMODES
+    return false;
+#else
+    return true;
+#endif
+}
 void fpga_acq_unrotate_offset_set(int16_t n)  { acq_unrotate_offset = n; }
 int16_t fpga_acq_unrotate_offset_get(void)    { return acq_unrotate_offset; }
 
