@@ -47,6 +47,7 @@ C_SOURCES += src/ui/scope_cal.c
 C_SOURCES += src/ui/scope_timebase.c
 C_SOURCES += src/ui/scope_cursor.c
 C_SOURCES += src/ui/scope_probe.c
+C_SOURCES += src/ui/scope_autoset.c
 C_SOURCES += src/ui/scope_freq.c
 C_SOURCES += src/tasks/input_handler.c
 C_SOURCES += src/drivers/flash_fs.c
@@ -631,6 +632,20 @@ $(BUILD_DIR)/test_scope_probe: tests/test_scope_probe.c src/ui/scope_probe.c src
 		src/ui/scope_probe.c src/ui/scope_cal.c src/ui/scope_cursor.c src/ui/scope_timebase.c -lm -o $@
 
 test-scope-probe: $(BUILD_DIR)/test_scope_probe
+	$<
+
+# AUTOSET (UX phase 1 item 8), closed loop against a simulated front end
+# (railed NONE ranges, wrong PROVISIONAL gains, off-centre zero, noise) through
+# the firmware's own scope_measure + scope_freq. Mutation list in the file.
+.PHONY: test-scope-autoset
+$(BUILD_DIR)/test_scope_autoset: tests/test_scope_autoset.c src/ui/scope_autoset.c src/ui/scope_autoset.h \
+                                 src/ui/scope_measure.c src/ui/scope_freq.c src/ui/scope_cal.c \
+                                 src/ui/scope_timebase.c src/ui/scope_record.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/ui $< \
+		src/ui/scope_autoset.c src/ui/scope_measure.c src/ui/scope_freq.c \
+		src/ui/scope_cal.c src/ui/scope_timebase.c -lm -o $@
+
+test-scope-autoset: $(BUILD_DIR)/test_scope_autoset
 	$<
 
 $(BUILD_DIR)/test_scope_freq: tests/test_scope_freq.c src/ui/scope_freq.c src/ui/scope_freq.h | $(BUILD_DIR)

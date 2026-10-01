@@ -132,3 +132,138 @@ P8 no-cal label `0mV` (27), P9 negative zero (1).
 Cost: `scope_probe.o` 814 B text, 0 data, 0 bss. The crumbs image grows
 **text +120 B, data +0, bss +0** (the cursor now goes through it); the rest is
 dropped by `--gc-sections` until the binding calls it.
+
+---
+
+## Item 8 — AUTOSET (`src/ui/scope_autoset.{c,h}`)
+
+### What was true before
+
+`BTN_AUTO` in the scope time view only redraws (`input_handler.c:397-440`; the
+FFT views keep `fft_auto_configure`, which this does not touch).
+
+### What the module does
+
+A pure decision step, iterated by the caller: measure -> `scope_autoset_step()`
+-> apply -> wait for a fresh record -> again, until the status is terminal.
+Statuses: `AGAIN` (NEEDS ANOTHER PASS), `DONE`, `NO_SIGNAL`, `CLIPPED`
+(CLIPPED-STILL), `UNSETTLED` (pass budget spent; the last *measured*
+configuration is kept). At most `SCOPE_AUTOSET_MAX_PASSES` = 8 calls.
+
+Policy, each rule pinned by a test in `tests/test_scope_autoset.c`:
+
+- **Vertical (per enabled channel).** Never a NONE-tier range while another
+  exists (if none exists: keep, flag `CF_RANGE_NONE`). Clipped = >= 2 body
+  samples at a rail (<= 1 or >= 254, as EXP-11 counted them,
+  `docs/experiments/2026-08-18-11-low-ranges.md:61`): that range and every
+  more sensitive one are struck for the press, step 1 (2 if both rails) less
+  sensitive. Flat (< 6 counts): one jump to the most sensitive range. Else
+  predict counts on every allowed range from the table gains and take the most
+  sensitive <= 6 div (192 counts), aiming 5-6 div; a PROVISIONAL winner yields
+  to a MEASURED range that still gives >= 2 div. A->B->A between two ranges
+  stays put (`CF_OSCILLATION`). While the timebase is moving and the record
+  holds < 2 crossings (a fraction of a period), the range may only go *less*
+  sensitive.
+- **Horizontal (from the first channel with a swing).** 2-4 periods on the
+  320-sample screen. In-band MEASURED > in-band PROVISIONAL > closest
+  (`F_TB_OUT_OF_BAND`, `F_TB_PROVISIONAL`). Frequency from `scope_freq` (the
+  Freq badge's estimator); when it declines, the crossing count is a coarse
+  direction only (`F_TB_ROUGH`, EXP-13: 5-50% out), about a decade per pass.
+  **Aliases:** a frequency is not settled on until seen at two codes (one look
+  from the next slower MEASURED code, then back); a frequency that changes
+  with the code, or an A->B->A choice, triggers one re-measure at the fastest
+  MEASURED code (`F_ALIAS`); a second bounce keeps the code (`F_TB_BOUNCE`).
+  All channels flat: one look at ~2.5 kS/s (0x12) before NO SIGNAL — a 50 Hz
+  square is a flat line in a 205 us record.
+- **Trigger** (DONE/CLIPPED only, from the final record): source = that
+  channel, level = its mid-level `(min+max+1)/2` in record counts, reg 0x08 =
+  mid + 28 (EXP-55/56; `FPGA_ADC_OFFSET` `fpga.h:157`). CH2 source sets
+  `F_TRIG_SOFT_ONLY`: reg 0x08 was measured on CH1 only (`scope_ui.c:1010-1016`),
+  so only `trigger.source` should change.
+- **NO SIGNAL** restores the user's ranges and timebase (except a range known
+  to clip).
+
+What it does **not** claim: no volts for DC or the level (no offset cal); a
+one-rail clip with a small swing is reported `CF_OFF_CENTRE` because no button
+re-centres the offset reference (`fpga_apply_vdiv` drives relays only,
+`fpga.c:3739-3751`; only the shell's `fpga scope center`).
+
+### API
+
+```c
+void scope_autoset_begin(scope_autoset_session_t *, uint8_t ch1_range, uint8_t ch2_range, uint8_t tb_code);
+void scope_autoset_chan_from_record(const uint8_t *rec, uint16_t n, bool enabled, uint8_t range_idx,
+                                    float sample_rate_hz, scope_autoset_chan_t *out);  /* display task only */
+scope_autoset_status_t scope_autoset_step(scope_autoset_session_t *, const scope_autoset_in_t *,
+                                          scope_autoset_out_t *);
+int16_t scope_autoset_level_for_code(uint8_t reg_code, uint8_t (*code_from_level)(int), bool *exact);
+```
+
+### Binding (intended call sites)
+
+1. **`input_handler.c:397-440`, BTN_AUTO, `MODE_OSCILLOSCOPE` and
+   `scope_view == SCOPE_VIEW_TIME`:** do not run it here. Post a request
+   (e.g. a new `DCMD_AUTOSET` in `ui.h`, or a flag) to the display task,
+   because `scope_autoset_chan_from_record()` calls `scope_freq`, whose 12 KB
+   scratch is not reentrant (`scope_freq.c:16-21`) and is already used by the
+   Freq badge on the display task. Leave the FFT branch as it is.
+2. **Display task (`main.c` loop), on the request:** `static
+   scope_autoset_session_t as;` (20 B) and a small run state (pass active,
+   generation stamp). `scope_autoset_begin(&as, ss->ch1.vdiv_idx,
+   ss->ch2.vdiv_idx, fpga_acq_rate_idx_get())`; set `ss->trigger.mode =
+   TRIG_AUTO` for the duration (NORMAL with a stale level would starve the
+   next pass of a record); stamp `g = fpga_acq_frame_generation()`.
+3. **Each time the generation has advanced by >= 2 commits past the stamp**
+   (the first commit after a change may have been in flight; at 0x14 a
+   record is ~2 s plus the ~189 ms hold, EXP-53): fill `in.ch[n]` with
+   `scope_autoset_chan_from_record(fpga_get_chN_buf(), FPGA_ADC_BUF_SIZE,
+   ss->chN.enabled, ss->chN.vdiv_idx,
+   scope_timebase_sample_rate(fpga_acq_rate_idx_get()), &in.ch[n])` (inside
+   the same generation-retry loop the badges use), `in.tb_code =
+   fpga_acq_rate_idx_get()`, `in.tables = NULL`; `st =
+   scope_autoset_step(&as, &in, &out)`.
+4. **Apply:** for each channel whose range changed, `ss->chN.vdiv_idx = r;
+   fpga_apply_vdiv(n+1, r)`; if the code changed, `if
+   (fpga_apply_timebase(code)) ss->timebase_idx = code; else` stop with "NOT
+   SET". On DONE/CLIPPED with `trig_valid`: `ss->trigger.source =
+   out.trig_source`; unless `F_TRIG_SOFT_ONLY`, `lv =
+   scope_autoset_level_for_code(out.trig_reg_code,
+   fpga_trigger_code_from_level, &exact); ss->trigger.level = lv;
+   fpga_apply_trigger_level(lv)`. Restamp the generation.
+5. **Feedback:** popup "AUTO n/8" while `AGAIN`; the final popup and the
+   OK-on-value "why" text come from item 10
+   (`scope_why_autoset()`).
+6. Add `_Static_assert((int)FPGA_ADC_OFFSET ==
+   -SCOPE_AUTOSET_TRIG_OFFSET_CODES, ...)` in a file that sees both headers.
+
+RAM for the binding: 20 B session + a few bytes of run state. The module
+itself: `scope_autoset.o` 4225 B text, **0 data, 0 bss**.
+
+### Found on the way: `scope_freq` hang (separate commit)
+
+The closed-loop tests drive slow signals through fast timebases. A record
+holding < 1 cycle puts the spectral peak in bin 1; `analyse()` then took
+`sqrtf()` of bin 0's raw (negative) real part, NaN propagated into the
+harmonic comb and the loop never ended. Reproduced directly (0.14-period sine,
+`peak=1 re0=-5.76 a=nan`). The Freq badge runs this on every live record, so
+the shipped image can stall its display task on a slow signal at a fast
+timebase. Fixed (`fft_re[0] = 0`, plus an `fbin > 0` guard), regression test
+with a SIGALRM watchdog; bench fixtures unchanged (63/9 and 52/8, 0 wrong).
+
+### Hardware verification (pre-registered)
+
+| Check | Procedure | Prediction |
+|---|---|---|
+| H8.1 1 kHz sine, 1 Vpp, from r9 / 0x08 | Kode Dot or JDS into CH1, AUTO | DONE in <= 6 passes; CH1 r4 (`~` on the label, PROVISIONAL); 0x0D (125 kS/s, 2.56 periods on screen); trigger marker mid-swing |
+| H8.2 2 Vpp 1 kHz | same | r5 (MEASURED) chosen over r4 |
+| H8.3 50 Hz square 5 Vpp from 0x0B | same | slow-code look at 0x12, then r6 / 0x11, DONE |
+| H8.4 nothing connected | AUTO | NO SIGNAL, ranges and timebase back to what they were |
+| H8.5 100 kHz from 0x10 | same | must NOT settle at 0x10 (80 Hz alias); ends on 0x07/0x08 with `F_ALIAS` |
+| H8.6 real offset | a 0.3 Vpp sine with the channel NOT centred (skip `fpga scope center`) | either DONE on a non-railing range, or CLIPPED with `CF_OFF_CENTRE` — never DONE on a railed record |
+| H8.7 the hang | Freq badge on: 1 kHz sine at 0x08 on the pre-fix image vs this one | pre-fix: the screen can freeze (display task spinning); fixed: badge shows `--` |
+
+The simulator assumes ranges 0-3 read 255 (EXP-11), table gains exact on
+MEASURED rows, +/-1 count noise, a decimating (not averaging) front end at
+slow codes — the last is **NONE (not known)**; the slow-code look is ordered
+after the range search so an averaging front end cannot hide a fast signal
+behind it.
