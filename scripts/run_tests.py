@@ -43,6 +43,7 @@ SCRIPTS = Path(__file__).resolve().parent
 SUITES = (
     "test_iap_erase_guard.py",
     "test_flash_regions.py",
+    "test_screenshot_store.py",
     "test_cal_backup.py",
     "test_usb_evidence.py",
     "test_flash_switcher.py",

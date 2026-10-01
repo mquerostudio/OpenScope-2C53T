@@ -229,6 +229,11 @@ const uint8_t *lcd_shadow_bits(void)
     return &lcd_shadow[0][0];
 }
 
+const uint16_t *lcd_shadow_palette565(void)
+{
+    return lcd_shadow_palette;
+}
+
 void lcd_shadow_clear(void)
 {
     for (uint32_t y = 0; y < LCD_SHADOW_HEIGHT; y++) {

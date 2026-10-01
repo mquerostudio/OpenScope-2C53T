@@ -52,6 +52,12 @@ int health_register(const char *name, TaskHandle_t handle);
 /* Task check-in: call this periodically from each task's main loop */
 void health_checkin(int slot);
 
+/* Check in for whichever registered task is running now (no-op for a task
+ * that never registered). For long operations that run inside one iteration
+ * of a task's loop — screenshot_save() on the input task — so they need not
+ * know their caller's slot. */
+void health_checkin_current(void);
+
 /* Run one health check cycle: update HWMs, check deadlines, feed or starve WDT.
  * Called from a timer callback or dedicated low-priority task. */
 void health_check(void);

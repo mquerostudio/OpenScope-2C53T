@@ -87,6 +87,16 @@ void health_checkin(int slot)
     }
 }
 
+void health_checkin_current(void)
+{
+    TaskHandle_t self = xTaskGetCurrentTaskHandle();
+    for (int i = 0; i < health_count; i++) {
+        if (health_tasks[i].registered && health_tasks[i].handle == self) {
+            health_tasks[i].last_checkin = xTaskGetTickCount();
+        }
+    }
+}
+
 bool health_is_stalled(int slot)
 {
     if (slot < 0 || slot >= HEALTH_MAX_TASKS || !health_tasks[slot].registered)
