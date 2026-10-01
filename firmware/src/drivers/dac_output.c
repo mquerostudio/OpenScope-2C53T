@@ -105,13 +105,27 @@ static void dac_ctrl_ch2(uint32_t clear, uint32_t set)
     __set_PRIMASK(primask);
 }
 
+/* PA5 mode change, masked for the same reason as dac_ctrl_ch2(): GPIOA CFGLR
+ * is shared too. gpio_init() rewrites PA5's nibble with two plain
+ * read-modify-writes of the whole register (at32f403a_407_gpio.c, the
+ * `cfglr &=` / `cfglr |=` pair), and the TMR3 button-scan ISR reconfigures
+ * PA7 in that same register on every scan (button_scan.c matrix_scan() ->
+ * pin_input_pullup/pin_output_pp(GPIOA, PA7), from TMR3_GLOBAL_IRQHandler).
+ * Unmasked, an ISR landing between our load and store would get its PA7
+ * mode overwritten with a stale copy for one scan. Nibble values written:
+ * ANALOG = 0x0, INPUT with GPIO_PULL_NONE = 0x4 (floating), the measured boot
+ * state. The masked window is one 8-iteration loop, well under a microsecond
+ * at 240 MHz. */
 static void pa5_mode(gpio_mode_type mode)
 {
     gpio_init_type g;
     gpio_default_para_init(&g);          /* pull NONE */
     g.gpio_pins = GPIO_PINS_5;
     g.gpio_mode = mode;
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
     gpio_init(GPIOA, &g);
+    __set_PRIMASK(primask);
 }
 
 uint32_t dac_output_timer_clock_hz(void)

@@ -49,6 +49,11 @@ int          siggen_ui_digit(void);      /* exp10 of the edited digit, -1..4 */
 /* The hint line as it is drawn now (for tests and for a remote client). */
 const char *siggen_ui_hint(void);
 
+/* The small note beside OUTPUT ON/OFF: where the signal goes when ON, and
+ * that the jack is NOT at 0 V when OFF (it idles at a high DC level; see
+ * siggen_form.c for the measurements). */
+const char *siggen_ui_output_note(void);
+
 /* Hash of the screen state that is NOT in siggen_config_t (focus row, digit,
  * key map). main.c's siggen_ui_epoch() must mix this in, or a focus move is
  * gated out as "nothing changed" -- see the integration note. */

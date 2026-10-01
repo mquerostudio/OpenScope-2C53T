@@ -12,7 +12,10 @@
  * the GEN connector sits behind an output stage whose gain, polarity and
  * offset are uncalibrated (signal_gen.h). The frequency carries no "~": it is
  * exact against the timer clock, whose derivation is PROVISIONAL until the
- * bench check in docs/ux-phase-1/siggen.md (a 2x error would show there).
+ * bench check in docs/ux-phase-1/siggen.md. Its only failure mode is a whole
+ * factor (exactly 2x or 0.5x if the APB1 timer-clock rule is wrong), which
+ * bench step B1 decides at a glance, not a calibration spread that "~"
+ * would describe; siggen.md section 3 records that decision.
  *
  * Layout (the panel owns rows 16..223; status bar above, info bar below):
  *    20..75   preview, 2.5 cycles, scaled 0 V (bottom) .. VREF (top)
@@ -188,7 +191,7 @@ void draw_siggen_screen(uint32_t frame)
     /* Output state, where it goes, and how sure we are of that. */
     if (!siggen_output_available()) {
         font_draw_string(8, OUT_Y, "OUTPUT N/A", th->text_secondary, th->background, &font_large);
-        font_draw_string(NOTE_X + 10u, OUT_Y + 6u, "off in this build", th->text_secondary,
+        font_draw_string(NOTE_X + 10u, OUT_Y + 6u, siggen_ui_output_note(), th->text_secondary,
                          th->background, &font_small);
     } else {
         if (cfg->output_enabled) {
@@ -196,9 +199,10 @@ void draw_siggen_screen(uint32_t frame)
         } else {
             font_draw_string(8, OUT_Y, "OUTPUT OFF", th->warning, th->background, &font_large);
         }
-        /* GEN <- DAC2/PA5 is MEASURED (static codes, unit #3, 2026-10-02).
-         * The volts legend stays until the output stage is calibrated. */
-        font_draw_string(NOTE_X + 10u, OUT_Y + 1u, "GEN = DAC2/PA5", th->text_secondary,
+        /* ON: GEN <- DAC2/PA5 (MEASURED, static codes, unit #3, 2026-10-02).
+         * OFF: the jack idles at ~3.2 V DC, not 0 V (siggen_form.c). The
+         * volts legend stays until the output stage is calibrated. */
+        font_draw_string(NOTE_X + 10u, OUT_Y + 1u, siggen_ui_output_note(), th->text_secondary,
                          th->background, &font_small);
         font_draw_string(NOTE_X + 10u, OUT_Y + 13u, "~V: pin, amp uncal", th->text_secondary,
                          th->background, &font_small);

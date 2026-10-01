@@ -13,6 +13,7 @@
 #include "signal_gen.h"
 #include "siggen_ui.h"
 #include "fake_dac_output.h"
+#include "font_px.h"
 
 static int failed = 0, checks = 0;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { failed++;                 \
@@ -32,6 +33,23 @@ int main(void)
     CHECK(fake_dac.starts == 0 && !siggen_get_config()->output_enabled, "OK started it");
     CHECK(strstr(siggen_ui_hint(), "none") != NULL || strstr(siggen_ui_hint(), "no output") != NULL,
           "hint must not offer OK: %s", siggen_ui_hint());
+    CHECK(strcmp(siggen_ui_output_note(), "off in this build") == 0,
+          "output note in a build without output: %s", siggen_ui_output_note());
+    /* This variant has the widest hint ("... OK: none"); drawn at x = 4, the
+     * note at x = 170. */
+    unsigned hint_max = font_px(siggen_ui_hint(), &font_small);
+    siggen_ui_use_form_keys(true);
+    siggen_set_waveform(SIGGEN_SQUARE);
+    for (int r = 0; r < SIGGEN_ROW_COUNT; r++) {
+        unsigned px = font_px(siggen_ui_hint(), &font_small);
+        if (px > hint_max) hint_max = px;
+        siggen_ui_row_step(+1);
+    }
+    siggen_ui_use_form_keys(false);
+    CHECK(hint_max <= 316u, "widest hint %u px", hint_max);
+    CHECK(font_px(siggen_ui_output_note(), &font_small) <= 150u, "N/A note too wide");
+    printf("  widest hint %u px, N/A note %u px\n", hint_max,
+           font_px(siggen_ui_output_note(), &font_small));
     siggen_set_frequency(440.0f);
     CHECK(siggen_plan_ok() && siggen_actual_mhz() > 0u, "plan must still be computed");
     printf("=== %d checks, %d failed ===\n", checks, failed);

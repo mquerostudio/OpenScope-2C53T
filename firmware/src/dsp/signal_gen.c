@@ -552,6 +552,25 @@ int siggen_format_summary(char *buf, int len)
     return (n > 0 && n < len) ? n : 0;
 }
 
+uint32_t siggen_summary_epoch(void)
+{
+    /* Exactly the inputs of siggen_format_summary(), in the units it prints
+     * them: waveform (4 bits), ON/OFF (1 bit), amplitude rounded to the
+     * printed centivolt (0..330, 9 bits) in one word; the actual frequency in
+     * mHz (a superset of the four digits shown) in another. Combined FNV-1a
+     * style, the same mixing redraw_gate.h uses, so main.c can mix the result
+     * in like any other field. */
+    const siggen_config_t *c = siggen_get_config();
+    uint32_t cv = (uint32_t)lroundf(c->amplitude_vpp * 100.0f) & 0x1FFu;
+    uint32_t a = ((uint32_t)c->waveform & 0x0Fu)
+               | ((uint32_t)(c->output_enabled ? 1u : 0u) << 4)
+               | (cv << 5);
+    uint32_t h = 2166136261u;
+    h = (h ^ a) * 16777619u;
+    h = (h ^ siggen_actual_mhz()) * 16777619u;
+    return h;
+}
+
 /* ═══════════════════════════════════════════════════════════════════
  * Persistence
  * ═══════════════════════════════════════════════════════════════════ */

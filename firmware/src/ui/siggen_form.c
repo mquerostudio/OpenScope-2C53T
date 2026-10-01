@@ -114,6 +114,26 @@ const char *siggen_ui_hint(void)
     }
 }
 
+/* OFF is not 0 V at the jack. OFF (and boot) leave DAC2 disabled and PA5 a
+ * floating input, and in that state GEN sits at a high DC level:
+ *   - unit 2, 2026-06-13, meter on the GEN jack: "a fixed ~3.245 VDC
+ *     regardless of DAC code", DAC2 never enabled by that firmware
+ *     (reverse_engineering/analysis_v120/trig_dac_bench_2026-06-13.md:20-22);
+ *   - unit #3, 2026-10-02, CH2 on GEN: 196.35 counts with DAC2 disabled,
+ *     against 135.63 / 156.24 / 176.96 at DAC2 codes 1024 / 2048 / 3072, i.e.
+ *     about the code-4030 level, ~3.25 V in DAC-pin terms
+ *     (docs/ux-phase-1/siggen-gen-output-probe-2026-10-02.log, part B).
+ * Two units, two instruments, one answer: about 3.2 V. "~" because it tracks
+ * the analog supply and was not measured on every unit. When ON the useful
+ * fact is where the signal comes from. Widths in font_small (12 px), drawn
+ * from x = 170 with 150 px available: 98 px ON, 107 px OFF, 80 px N/A
+ * (tests/test_siggen.c and test_siggen_nooutput.c check these). */
+const char *siggen_ui_output_note(void)
+{
+    if (!siggen_output_available()) return "off in this build";
+    return siggen_get_config()->output_enabled ? "GEN = DAC2/PA5" : "GEN idles ~3.2V DC";
+}
+
 uint32_t siggen_ui_view_epoch(void)
 {
     return (uint32_t)siggen_ui_row()

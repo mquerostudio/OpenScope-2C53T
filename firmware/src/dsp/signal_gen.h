@@ -111,8 +111,19 @@ const char *siggen_waveform_name(siggen_waveform_t w);
 
 /* One-line summary for the info bar, e.g. "Sine 1.000kHz ~3.30Vpp OFF".
  * Frequency is the ACTUAL one; "~" marks DAC-pin volts. Returns length, 0 if
- * buf too small. */
+ * buf too small. The longest possible summary ("Sawtooth 25.00kHz ~3.30Vpp
+ * OFF", 30 chars) needs SIGGEN_SUMMARY_MAX bytes and is 188 px wide in
+ * font_small; tests/test_siggen.c checks both over every waveform. */
+#define SIGGEN_SUMMARY_MAX  32
 int siggen_format_summary(char *buf, int len);
+
+/* Changes whenever siggen_format_summary() would print something different:
+ * waveform, ACTUAL frequency, amplitude in centivolts, ON/OFF (read through
+ * siggen_get_config(), so a stop made elsewhere counts). For main.c's
+ * info_bar_epoch(), whose display-loop poll repaints the bar when its hash
+ * moves; without this the bar keeps the old ON/OFF and frequency after OK or
+ * a parameter change (docs/ux-phase-1/siggen.md section 5). */
+uint32_t siggen_summary_epoch(void);
 
 /* Frequency with four significant digits and a unit ("1.000kHz", "100.0Hz",
  * "0.100Hz"), from milli-hertz. Returns length, 0 if buf too small. */

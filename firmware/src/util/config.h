@@ -59,13 +59,14 @@
 /* All user-configurable settings.
  *
  * WHICH FIELDS ARE LIVE: settings_store.c captures and re-applies the scope
- * block, the theme, the math block and the meter block. The FFT, signal
- * generator, brightness, language, auto-shutdown and sound fields are stored
- * and round-tripped but NOT yet applied at boot — nothing in the firmware
- * currently owns them (there is no backlight PWM, and siggen is initialised
- * before this layer runs). They are listed here rather than deleted so a v3
- * record stays forward-compatible when those get wired up; do not read them
- * back expecting them to mean anything on hardware yet. */
+ * block, the theme, the math block, the meter block and the signal generator
+ * block (through signal_gen.c's siggen_persist_get/set; the output on/off
+ * state is never stored). The FFT, brightness, language, auto-shutdown and
+ * sound fields are stored and round-tripped but NOT yet applied at boot —
+ * nothing in the firmware currently owns them (there is no backlight PWM).
+ * They are listed here rather than deleted so a v3 record stays
+ * forward-compatible when those get wired up; do not read them back
+ * expecting them to mean anything on hardware yet. */
 typedef struct {
     uint32_t magic;              /* CONFIG_MAGIC for validation */
     uint16_t version;            /* CONFIG_VERSION */
@@ -85,7 +86,10 @@ typedef struct {
     uint8_t  fft_avg_count;
     bool     fft_max_hold;
     /* Signal Generator */
-    uint8_t  siggen_waveform;
+    uint8_t  siggen_waveform;    /* low nibble: siggen_waveform_t; high nibble:
+                                  * duty as a signed offset from 50 % in 10 %
+                                  * steps; Sine at 50 % packs to 0, the
+                                  * default (signal_gen.c pack_wave_duty) */
     float    siggen_frequency;
     float    siggen_amplitude;
     float    siggen_offset;

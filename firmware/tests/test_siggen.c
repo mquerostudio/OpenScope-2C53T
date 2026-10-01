@@ -25,6 +25,15 @@
  *   M8  signal_gen.c   refresh() restarts an output stopped elsewhere
  *   M12 signal_gen.c   siggen_set_duty_cycle() without refresh
  * (M9/M10 are in test_siggen_persist.c, M11/M13 in test_siggen_nooutput.c.)
+ * Added after the review (M14-M18 survived the first version of this file):
+ *   M14 signal_gen.c   siggen_persist_set() lets a NaN amplitude through
+ *   M15 signal_gen.c   siggen_persist_set() lets a NaN offset through
+ *   M16 signal_gen.c   siggen_is_clipped() without the lower bound
+ *   M17 signal_gen.c   siggen_init() does not stop a running DAC
+ *   M18 siggen_plan.c  split_ticks() floors the period instead of rounding
+ *   M19 signal_gen.c   siggen_summary_epoch() ignores ON/OFF
+ *   M20 siggen_form.c  siggen_ui_output_note() ignores the output state
+ *   M21 signal_gen.c   siggen_summary_epoch() ignores the frequency
  */
 
 #include <stdio.h>
@@ -37,6 +46,7 @@
 #include "siggen_ui.h"
 #include "fake_dac_output.h"
 #include "config.h"
+#include "font_px.h"
 
 static int tests_failed = 0;
 static int checks = 0;
@@ -139,6 +149,21 @@ static void test_plan_sweep_invariants(void)
          * adds at most 1/65536 relative. The search over N only improves on
          * this, so every plan must meet it. */
         uint32_t ticks = (uint32_t)(p.tmr_div + 1u) * (uint32_t)(p.tmr_pr + 1u);
+        /* The DIV x PR split rounds to the NEAREST product: for the chosen N,
+         * |(DIV+1)(PR+1) - nearest tick count| <= (DIV+1)/2. A floor split
+         * still passes the looser bound below (its error stays under
+         * 1/65536), so this is the check that pins the rounding. */
+        {
+            uint64_t den = (uint64_t)req_mhz * p.samples;
+            uint64_t want = ((uint64_t)TMR_CLK * 1000u + den / 2u) / den;
+            uint64_t d1 = (uint64_t)p.tmr_div + 1u;
+            uint64_t diff = (ticks > want) ? ticks - want : want - ticks;
+            if (diff > d1 / 2u) {
+                bad++;
+                if (bad < 5) printf("  split not nearest at %u dHz: DIV+1 %u, product %u, want %u\n",
+                                    (unsigned)dhz, (unsigned)d1, (unsigned)ticks, (unsigned)want);
+            }
+        }
         if (rel > 0.5 / ticks + 1.0 / 65536.0) {
             bad++;
             printf("  bound broken at %u dHz: %.1f ppm, ticks %u\n", (unsigned)dhz, rel * 1e6,
@@ -399,6 +424,37 @@ static void test_amplitude_offset_codes_and_clip(void)
     CHECK(!siggen_is_clipped(), "3.3 Vpp centred is full scale, not clipping");
     siggen_step_offset(+1);
     CHECK(siggen_is_clipped(), "3.3 Vpp + 0.05 V offset must clip");
+
+    /* The bottom edge, mirror of the top one. */
+    siggen_set_offset(-1.0f);
+    CHECK(siggen_is_clipped(), "3.3 Vpp at -1.0 V offset goes below 0 V and must clip");
+    minmax(fake_dac.snapshot, fake_dac.samples, &mn, &mx);
+    CHECK(mn == 0, "clipped samples saturate at 0, got %u", mn);
+    siggen_set_amplitude(1.0f);
+    siggen_set_offset(-1.15f);                    /* bottom exactly at 0 V */
+    CHECK(!siggen_is_clipped(), "bottom at 0 V is not clipping");
+    siggen_set_offset(-1.2f);
+    CHECK(siggen_is_clipped(), "bottom past 0 V must be flagged");
+}
+
+static void test_init_stops_a_running_output(void)
+{
+    printf("[model] re-init stops a running output\n");
+    init_like_main();
+    siggen_enable(true);
+    CHECK(dac_output_is_running(), "precondition: DAC running");
+    /* No fake_dac_reset() here: it would clear the running flag and the
+     * counters, and hide exactly the stop this checks. */
+    uint32_t st = fake_dac.stops, starts = fake_dac.starts;
+    siggen_config_t c;
+    memset(&c, 0, sizeof c);
+    c.frequency_hz = 1000.0f; c.amplitude_vpp = 3.3f; c.duty_cycle_pct = 50;
+    c.output_enabled = true;
+    siggen_init(&c);
+    CHECK(fake_dac.stops == st + 1, "init left the DAC running (stops %u -> %u)",
+          (unsigned)st, (unsigned)fake_dac.stops);
+    CHECK(!dac_output_is_running(), "driver still running after init");
+    CHECK(fake_dac.starts == starts && !siggen_get_config()->output_enabled, "init restarted it");
 }
 
 static void test_rectified_use_full_swing(void)
@@ -426,6 +482,127 @@ static void test_summary(void)
     siggen_set_waveform(SIGGEN_SQUARE);
     CHECK(siggen_format_summary(b, sizeof b) > 0 && strcmp(b, "Square 1.000kHz ~3.30Vpp ON") == 0,
           "\"%s\"", b);
+}
+
+/* The info bar repaints only when main.c's info_bar_epoch() moves, so the
+ * epoch must move whenever the summary text does -- including a stop made
+ * elsewhere -- or the bar shows a stale ON/OFF or frequency. */
+static void test_summary_epoch(void)
+{
+    printf("[model] summary epoch moves with every summary change\n");
+    init_like_main();
+    uint32_t e = siggen_summary_epoch();
+    CHECK(siggen_summary_epoch() == e, "epoch not stable without a change");
+    siggen_set_offset(0.5f);                       /* not in the summary */
+    CHECK(siggen_summary_epoch() == e, "offset is not printed, epoch moved");
+
+    siggen_enable(true);
+    uint32_t e_on = siggen_summary_epoch();
+    CHECK(e_on != e, "OFF -> ON did not move the epoch");
+    fake_dac_external_stop();
+    CHECK(siggen_summary_epoch() == e, "a stop made elsewhere must read as OFF again");
+    siggen_enable(true);
+    siggen_enable(false);
+    CHECK(siggen_summary_epoch() == e, "ON -> OFF must return to the OFF epoch");
+
+    siggen_set_waveform(SIGGEN_SQUARE);
+    CHECK(siggen_summary_epoch() != e, "waveform change did not move the epoch");
+    siggen_set_waveform(SIGGEN_SINE);
+    siggen_step_freq_digit(-1, +1);                /* 1000.0 -> 1000.1 Hz */
+    CHECK(siggen_summary_epoch() != e, "frequency change did not move the epoch");
+    siggen_step_freq_digit(-1, -1);
+    siggen_step_amplitude(-1);                     /* 3.30 -> 3.20 V */
+    CHECK(siggen_summary_epoch() != e, "amplitude change did not move the epoch");
+
+    /* Sweep: any two states whose summaries differ have different epochs. */
+    enum { MAXS = 512 };
+    static char text[MAXS][SIGGEN_SUMMARY_MAX];
+    static uint32_t ep[MAXS];
+    int n = 0, clash = 0;
+    static const uint32_t dhz[] = { 1u, 7u, 99u, 1000u, 4321u, 10000u, 99999u, 100000u, 250000u };
+    for (int w = 0; w < SIGGEN_WAVEFORM_COUNT; w++) {
+        for (unsigned k = 0; k < sizeof dhz / sizeof dhz[0]; k++) {
+            for (int a = 0; a < 3; a++) {
+                for (int on = 0; on < 2 && n < MAXS; on++) {
+                    init_like_main();
+                    siggen_set_waveform((siggen_waveform_t)w);
+                    siggen_set_freq_dhz(dhz[k]);
+                    siggen_step_amplitude(-a * 7);
+                    siggen_enable(on != 0);
+                    siggen_format_summary(text[n], SIGGEN_SUMMARY_MAX);
+                    ep[n] = siggen_summary_epoch();
+                    for (int j = 0; j < n; j++)
+                        if (ep[j] == ep[n] && strcmp(text[j], text[n]) != 0) clash++;
+                    n++;
+                }
+            }
+        }
+    }
+    CHECK(clash == 0, "%d pairs of different summaries share an epoch", clash);
+}
+
+/* The OUTPUT note: where the signal goes when ON, the idle DC level when OFF. */
+static void test_output_note(void)
+{
+    printf("[form] output note says OFF is not 0 V\n");
+    init_like_main();
+    CHECK(strstr(siggen_ui_output_note(), "idles") != NULL, "OFF note: %s", siggen_ui_output_note());
+    siggen_ui_toggle_output();
+    CHECK(strstr(siggen_ui_output_note(), "DAC2/PA5") != NULL, "ON note: %s", siggen_ui_output_note());
+    fake_dac_external_stop();
+    CHECK(strstr(siggen_ui_output_note(), "idles") != NULL, "note after a foreign stop: %s",
+          siggen_ui_output_note());
+}
+
+/* Every string this leaf puts on screen fits where it is drawn, and every
+ * summary fits SIGGEN_SUMMARY_MAX. */
+static void test_text_fits(void)
+{
+    printf("[ui] strings fit the screen and the summary buffer\n");
+    unsigned max_px = 0;
+    int too_long = 0;
+    static const uint32_t dhz[] = { 1u, 9999u, 10000u, 99999u, 100000u, 249999u, 250000u };
+    for (int w = 0; w < SIGGEN_WAVEFORM_COUNT; w++) {
+        for (unsigned k = 0; k < sizeof dhz / sizeof dhz[0]; k++) {
+            for (int on = 0; on < 2; on++) {
+                init_like_main();
+                siggen_set_waveform((siggen_waveform_t)w);
+                siggen_set_freq_dhz(dhz[k]);
+                siggen_enable(on != 0);
+                char big[64];
+                int n = siggen_format_summary(big, (int)sizeof big);
+                if (n <= 0 || n >= SIGGEN_SUMMARY_MAX) too_long++;
+                unsigned px = font_px(big, &font_small);
+                if (px > max_px) max_px = px;
+            }
+        }
+    }
+    CHECK(too_long == 0, "%d summaries do not fit SIGGEN_SUMMARY_MAX", too_long);
+    /* Drawn at x = 4 in the info bar: 316 px available. */
+    CHECK(max_px <= 316u, "widest summary %u px", max_px);
+    printf("  widest summary %u px in font_small\n", max_px);
+
+    /* Output note at x = 170: 150 px. */
+    init_like_main();
+    unsigned off_px = font_px(siggen_ui_output_note(), &font_small);
+    siggen_enable(true);
+    unsigned on_px = font_px(siggen_ui_output_note(), &font_small);
+    CHECK(off_px <= 150u && on_px <= 150u, "output note %u / %u px", off_px, on_px);
+
+    /* Hints at x = 4: 316 px, in both key maps and on every row. */
+    unsigned hint_max = 0;
+    siggen_ui_use_form_keys(false);
+    hint_max = font_px(siggen_ui_hint(), &font_small);
+    siggen_ui_use_form_keys(true);
+    siggen_set_waveform(SIGGEN_SQUARE);            /* exposes the Duty row */
+    for (int r = 0; r < SIGGEN_ROW_COUNT; r++) {
+        unsigned px = font_px(siggen_ui_hint(), &font_small);
+        if (px > hint_max) hint_max = px;
+        siggen_ui_row_step(+1);
+    }
+    siggen_ui_use_form_keys(false);
+    CHECK(hint_max <= 316u, "widest hint %u px", hint_max);
+    printf("  widest hint %u px, output note %u/%u px (OFF/ON)\n", hint_max, off_px, on_px);
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -518,6 +695,21 @@ static void test_garbage_falls_back(void)
     CHECK(siggen_get_freq_dhz() == 10000u, "30 kHz must fall back to 1 kHz");
     CHECK(siggen_get_config()->amplitude_vpp == 3.3f, "3.4 V must fall back");
     CHECK(siggen_get_config()->offset_v == 0.0f, "-1.7 V must fall back");
+
+    /* NaN in the volts fields (an erased or torn float reads as NaN). Start
+     * from non-default values so "kept the old value" cannot pass either. */
+    siggen_set_amplitude(1.0f);
+    siggen_set_offset(0.5f);
+    siggen_persist_set(0x00, 1000.0f, NAN, NAN);
+    c = siggen_get_config();
+    CHECK(c->amplitude_vpp == 3.3f, "NaN amplitude must fall back to 3.3 V, got %g",
+          (double)c->amplitude_vpp);
+    CHECK(c->offset_v == 0.0f, "NaN offset must fall back to 0 V, got %g", (double)c->offset_v);
+    siggen_set_amplitude(1.0f);
+    siggen_set_offset(0.5f);
+    siggen_persist_set(0x00, 1000.0f, -NAN, INFINITY);
+    c = siggen_get_config();
+    CHECK(c->amplitude_vpp == 3.3f && c->offset_v == 0.0f, "-NaN / +inf must fall back too");
 }
 
 static void test_persist_never_switches_output(void)
@@ -626,8 +818,12 @@ int main(void)
     test_every_setter_refreshes_the_dac();
     test_output_off_and_external_stop();
     test_amplitude_offset_codes_and_clip();
+    test_init_stops_a_running_output();
     test_rectified_use_full_swing();
     test_summary();
+    test_summary_epoch();
+    test_output_note();
+    test_text_fits();
     test_default_image_matches_config_defaults();
     test_roundtrip_nondefault();
     test_garbage_falls_back();

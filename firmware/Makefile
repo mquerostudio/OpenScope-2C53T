@@ -695,17 +695,18 @@ test-trig-edge: $(BUILD_DIR)/test_trig_edge
 SIGGEN_TEST_SRCS = src/dsp/signal_gen.c src/dsp/siggen_plan.c src/ui/siggen_form.c \
                    tests/fake_dac_output.c
 SIGGEN_TEST_HDRS = src/dsp/signal_gen.h src/dsp/siggen_plan.h src/ui/siggen_ui.h \
-                   src/drivers/dac_output.h tests/fake_dac_output.h
-SIGGEN_TEST_INC  = -Isrc/dsp -Isrc/ui -Isrc/drivers -Isrc/util -Itests
+                   src/drivers/dac_output.h tests/fake_dac_output.h tests/font_px.h
+SIGGEN_TEST_INC  = -Isrc/dsp -Isrc/ui -Isrc/drivers -Isrc/util -Isrc/fonts -Itests
 $(BUILD_DIR)/test_siggen: tests/test_siggen.c $(SIGGEN_TEST_SRCS) $(SIGGEN_TEST_HDRS) \
-                          src/util/config.c src/drivers/flash_regions.c | $(BUILD_DIR)
+                          src/util/config.c src/drivers/flash_regions.c src/fonts/font_small.c \
+                          | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -O1 -Wall -Wextra -Werror $(SIGGEN_TEST_INC) $< $(SIGGEN_TEST_SRCS) \
-		src/util/config.c src/drivers/flash_regions.c -lm -o $@
+		src/util/config.c src/drivers/flash_regions.c src/fonts/font_small.c -lm -o $@
 
 $(BUILD_DIR)/test_siggen_nooutput: tests/test_siggen_nooutput.c $(SIGGEN_TEST_SRCS) \
-                                   $(SIGGEN_TEST_HDRS) | $(BUILD_DIR)
+                                   $(SIGGEN_TEST_HDRS) src/fonts/font_small.c | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -O1 -Wall -Wextra -Werror -DSIGGEN_OUTPUT_ENABLE=0 $(SIGGEN_TEST_INC) \
-		$< $(SIGGEN_TEST_SRCS) -lm -o $@
+		$< $(SIGGEN_TEST_SRCS) src/fonts/font_small.c -lm -o $@
 
 $(BUILD_DIR)/test_siggen_persist: tests/test_siggen_persist.c $(SIGGEN_TEST_SRCS) $(SIGGEN_TEST_HDRS) \
                                   src/util/config.c src/util/settings_store.c \
