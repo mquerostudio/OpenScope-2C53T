@@ -37,6 +37,7 @@
 #include "task.h"
 #include "queue.h"
 #include "semphr.h"
+#include "watchdog.h"
 #include <string.h>
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -6618,6 +6619,28 @@ void fpga_enter_siggen_mode(void)
 #define FPGA_METER_SELECTOR_ECHO_WAIT_MS  300u
 #define FPGA_METER_SELECTOR_TRIES           5u
 
+/*
+ * HEALTH CHECK-INS INSIDE THE TRANSITION.
+ *
+ * A transition runs inside one iteration of its caller's loop: the input task
+ * (LEFT/RIGHT, MENU into the meter), the AUTO scan, the shell. On a wake
+ * timeout it blocks for FPGA_METER_SOC_WAKE_TIMEOUT_MS + settle + up to
+ * FPGA_METER_SELECTOR_TRIES x FPGA_METER_SELECTOR_ECHO_WAIT_MS, about 4.7 s,
+ * while the health monitor (watchdog.c) starves the IWDG for any registered
+ * task silent longer than HEALTH_DEADLINE_MS (2 s). The input task is
+ * registered ("key"), so a wake timeout on a key press reset the unit. Both
+ * poll loops below therefore check in for whichever task runs them
+ * (health_checkin_current(): a no-op for an unregistered task such as the
+ * scan or the shell). Before the scheduler starts (main() enters the meter
+ * at boot) there is no current task to speak of, so nothing is touched.
+ */
+static void fpga_meter_transition_checkin(void)
+{
+    if (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) {
+        health_checkin_current();
+    }
+}
+
 static void fpga_meter_wait_for_soc(uint16_t frame_before)
 {
     uint32_t waited = 0;
@@ -6636,6 +6659,7 @@ static void fpga_meter_wait_for_soc(uint16_t frame_before)
             (void)fpga_send_cmd_unobeyed(0x05, FPGA_CMD_METER_START);
             since_keepalive = 0;
         }
+        fpga_meter_transition_checkin();
         fpga_scope_delay_ms(FPGA_METER_SOC_WAKE_POLL_MS);
         waited += FPGA_METER_SOC_WAKE_POLL_MS;
         since_keepalive += FPGA_METER_SOC_WAKE_POLL_MS;
@@ -6660,6 +6684,7 @@ static void fpga_send_selector_confirmed(uint16_t word, uint32_t settle_ms)
                 fpga.meter_selector_confirmed = 1;
                 break;
             }
+            fpga_meter_transition_checkin();
             fpga_scope_delay_ms(FPGA_METER_SOC_WAKE_POLL_MS);
             waited += FPGA_METER_SOC_WAKE_POLL_MS;
         }
