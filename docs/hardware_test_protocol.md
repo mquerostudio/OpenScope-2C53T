@@ -53,8 +53,8 @@ First power-on with custom firmware. Nothing connected, just verify the basics.
 - [ ] Status bar updates mode name (SCOPE / METER / SIGGEN / SETTINGS)
 
 ### 1.3 Theme switching
-- [ ] Settings > Display Mode > OK cycles themes
-- [ ] Verify at least 2 themes render correctly (Dark Blue, Classic Green)
+- [ ] Menu > Display > Theme: LEFT/RIGHT step Instrument -> Outdoor -> Light -> Classic Green -> Night Red
+- [ ] Verify at least 3 themes render correctly (Instrument, Outdoor, Light)
 - [ ] Return to scope mode — theme persists
 
 ### 1.4 Settings navigation

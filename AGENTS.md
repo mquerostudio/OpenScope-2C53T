@@ -133,7 +133,7 @@ make renode-test                 # 5-second smoke test
 - **LCD interface:** Memory-mapped at 0x6001FFFE (command) / 0x60020000 (data), address line A17 selects RS/DCX
 - **EXMC config:** SNCTL0=0x5011, SNTCFG0=0x02020424, SNWTCFG0=0x00000202 (works at 240MHz)
 - **Font system:** Variable-width bitmap fonts at 4 sizes (12/16/24/48px), generated from TTF via `scripts/generate_font.py`
-- **Theme system:** 4 color themes (Dark Blue, Classic Green, High Contrast, Night Red), switchable in Settings > Display Mode
+- **Theme system:** 5 colour themes, switchable in Menu > Display > Theme (LEFT/RIGHT on the row): Instrument (A, default), Outdoor (B), Light (C), Classic Green, Night Red. Every UI colour is a theme ROLE (`src/ui/theme.h`); stored ids 0-3 keep loading (old Dark Blue -> Instrument, High Contrast -> Light). The LCD shadow, `screen dumpbin` (SCREENPAL line) and SAVE BMPs use the active theme's 16-colour palette. `make test-theme` checks roles, palette fit and contrast.
 - **Emulator display:** SDL3 native viewer reads `/tmp/openscope_fb.bin` at 30fps; interactive GPIO via `/tmp/openscope_buttons.txt`
 
 ## Key Conventions
@@ -191,7 +191,7 @@ make renode-test                 # 5-second smoke test
 - **Full oscilloscope UI running on real FNIRSI 2C53T hardware** (AT32F403A @ 240MHz, battery powered)
 - LCD driver functional with multi-size font system (4 sizes from SF Pro + Menlo)
 - 4 themed UI modes: oscilloscope (with FFT/waterfall), multimeter (large digits), signal generator, navigable settings
-- Theme switching (4 themes) wired through all screens
+- Theme switching (5 themes, UX phase 2) wired through all screens
 - FreeRTOS scheduler running with display + input tasks
 - Power management: PC9 hold, PB8 backlight, POWER button 3-2-1 countdown shutdown, low-battery auto-off at 3.3V
 - **USB HID bootloader** — closed-case firmware updates via `make flash`, LCD status screen, POWER button exit, auto-reboot after flash

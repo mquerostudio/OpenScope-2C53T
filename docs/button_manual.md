@@ -205,11 +205,14 @@ Sine -> Square -> Triangle -> Sawtooth -> Full-Rect Sine -> Half-Rect Sine -> Pu
 | **OK** | Enter sub-menu or toggle selected option |
 | **MENU** | Back to top-level (from sub-menu) or cycle to Oscilloscope mode |
 
-### Display Mode (OK to cycle)
+### Theme (Menu > Display > Theme, LEFT/RIGHT to change)
 
 ```
-Dark Blue -> Classic Green -> High Contrast -> Night Red -> Dark Blue
+Instrument -> Outdoor -> Light -> Classic Green -> Night Red -> (wraps)
 ```
+
+Instrument is the default. A setting saved before 2026-10-05 as Dark Blue
+loads as Instrument, High Contrast as Light.
 
 ### Startup on Boot (OK/LEFT/RIGHT to cycle)
 

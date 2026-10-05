@@ -78,7 +78,7 @@ Legend: ✅ works · ⚠️ partial / caveated · 🔬 code exists but is not re
 | Amplitude / duty control | ✅ | ⚠️ | 6 fixed amplitudes, duty in 10 % steps; **no UI for either**, and the info bar text is hardcoded |
 | Actually drives the DAC | ✅ | ✅ | Real DAC1/PA4 + TMR6 + DMA driver — **but inert on the `guest-coldtrace` build**, which needs PA4 for the scope trigger reference |
 | **Display & UI** | | | |
-| Colour themes | 1 | 4 | Dark Blue, Classic Green, High Contrast, Night Red |
+| Colour themes | 1 | 5 | Instrument (default), Outdoor, Light, Classic Green, Night Red |
 | Languages | 4+ | 1 | English only |
 | Backlight dimming | ✅ | ❌ | We set the pin HIGH once |
 | Redraw efficiency | ✅ | ⚠️ | Meter is throttled; scope/siggen still repaint unconditionally, and the waterfall is *very* slow |
