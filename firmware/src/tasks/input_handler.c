@@ -505,7 +505,7 @@ static uint8_t scope_time_key(button_id_t b, scope_state_t *ss)
 #define KEY_NO_REDRAW  0xFFu   /* handled; nothing to repaint: a popup, which
                                 * the display task ticks (mode_popup.h)      */
 
-/* The generator: siggen_form.c's map. LEFT/RIGHT field, UP/DOWN value (held:
+/* The generator: siggen_form.c's map. UP/DOWN field, LEFT/RIGHT value (held:
  * x2/x5/x10 on Freq, Ampl, Offset), SELECT frequency digit, OK output,
  * PRM frequency preset, MENU menu; every other key says why it does nothing. */
 static uint8_t siggen_key(button_id_t b)
@@ -816,7 +816,7 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
     /* -- LEFT / RIGHT --------------------------------------------- */
 
     case BTN_LEFT:
-        /* Meter (function / fuse type) and generator (field): meter_key() /
+        /* Meter (function / fuse type) and generator (value): meter_key() /
          * siggen_key(). */
 #ifdef FEATURE_FFT
         if (current_mode == MODE_OSCILLOSCOPE && scope_in_spectrum_view()) {

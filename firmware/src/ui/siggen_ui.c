@@ -82,7 +82,7 @@ static void draw_label(const theme_t *th, siggen_row_t r, const char *text)
 }
 
 /* "01000.0 Hz" with dim leading zeros and, with the focus on Freq, the
- * digit UP/DOWN change underlined. Digit positions are fixed so the cursor never jumps. */
+ * digit LEFT/RIGHT change underlined. Digit positions are fixed so the cursor never jumps. */
 static void draw_freq_value(const theme_t *th)
 {
     uint32_t dhz = siggen_get_freq_dhz();

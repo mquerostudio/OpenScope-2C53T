@@ -2,9 +2,9 @@
  * OpenScope 2C53T - Signal generator screen: drawing + form model.
  *
  * The key map (UX phase 1 binding, 2026-10-05):
- *   LEFT/RIGHT  previous / next field (Wave, Freq, Ampl, Offset, Duty; Duty
- *               only for square and pulse)
- *   UP/DOWN     change the field; held, Freq, Ampl and Offset accelerate
+ *   UP/DOWN     previous / next field (Wave, Freq, Ampl, Offset, Duty; Duty
+ *               only for square and pulse) -- the menu's grammar, design 1.3
+ *   LEFT/RIGHT  change the field; held, Freq, Ampl and Offset accelerate
  *               x2/x5/x10 (button_scan.h); Wave and Duty move one rung
  *   SELECT      next frequency digit (finer, wraps), on the Freq row
  *   OK          output on/off, for real (DAC2/PA5)
@@ -40,7 +40,7 @@ void draw_siggen_screen(uint32_t frame);
 
 /* Form actions. Each returns nothing and is safe in any state. */
 void siggen_ui_row_step(int delta);      /* UP = -1, DOWN = +1 */
-void siggen_ui_adjust(int delta);        /* LEFT = -1, RIGHT = +1 */
+void siggen_ui_adjust(int delta);        /* LEFT = -1, RIGHT = +1 (x k held) */
 void siggen_ui_digit_step(int delta);    /* +1 = one digit to the right (finer), wraps */
 void siggen_ui_toggle_output(void);      /* OK */
 void siggen_ui_freq_preset_next(void);   /* PRM: 1, 10, 100, 1k, 10k, 25k Hz, wrap */
@@ -54,8 +54,8 @@ typedef enum {
     SIGGEN_DO_NONE = 0,  /* not the generator's key (POWER): input_handler.c's
                           * general switch keeps it                         */
     SIGGEN_DO_MENU,      /* open the menu                                   */
-    SIGGEN_DO_ROW,       /* siggen_ui_row_step(delta): LEFT -1, RIGHT +1    */
-    SIGGEN_DO_ADJUST,    /* siggen_ui_adjust(delta): UP +k, DOWN -k         */
+    SIGGEN_DO_ROW,       /* siggen_ui_row_step(delta): UP -1, DOWN +1       */
+    SIGGEN_DO_ADJUST,    /* siggen_ui_adjust(delta): RIGHT +k, LEFT -k      */
     SIGGEN_DO_DIGIT,     /* siggen_ui_digit_step(+1), on the Freq row       */
     SIGGEN_DO_OUTPUT,    /* siggen_ui_toggle_output()                       */
     SIGGEN_DO_PRESET,    /* siggen_ui_freq_preset_next()                    */

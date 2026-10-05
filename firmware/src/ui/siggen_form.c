@@ -88,12 +88,12 @@ void siggen_ui_freq_preset_next(void)
 
 /* ── Key map (UX phase 1 binding, 2026-10-05) ────────────────────────────
  *
- * LEFT/RIGHT pick the field, UP/DOWN change it. This is the map the binding
- * brief asked for; it is the reverse of the menu's grammar (design doc 1.3,
- * docs/ux-phase-1/siggen.md section 5: UP/DN row, L/R value). Both live in
- * the two cases marked FIELD and VALUE below, so swapping them is a two-line
- * change plus the hint table, and tests/test_siggen.c checks the hint against
- * whichever map is compiled in. */
+ * UP/DOWN pick the field, LEFT/RIGHT change it: the single menu grammar
+ * (design doc 1.3, docs/ux-phase-1/siggen.md section 5), so the stacked rows
+ * move with the vertical keys here as in the menu. The two cases marked
+ * FIELD and VALUE below hold the whole choice; tests/test_siggen.c checks the
+ * hint against whichever map is compiled in, and its broken_swapped control
+ * proves the check catches the reverse map (L/R field, UP/DN value). */
 
 static siggen_key_plan_t plan(uint8_t what, int delta, const char *why)
 {
@@ -115,13 +115,13 @@ siggen_key_plan_t siggen_key_plan(button_id_t b, siggen_row_t row, uint8_t accel
     switch (b) {
     case BTN_MENU:
         return plan(SIGGEN_DO_MENU, 0, NULL);
-    case BTN_LEFT:                                     /* FIELD */
+    case BTN_UP:                                       /* FIELD */
         return plan(SIGGEN_DO_ROW, -1, NULL);
-    case BTN_RIGHT:
+    case BTN_DOWN:
         return plan(SIGGEN_DO_ROW, +1, NULL);
-    case BTN_UP:                                       /* VALUE */
-    case BTN_DOWN: {
-        const int dir = (b == BTN_UP) ? 1 : -1;
+    case BTN_LEFT:                                     /* VALUE */
+    case BTN_RIGHT: {
+        const int dir = (b == BTN_RIGHT) ? 1 : -1;
         return plan(SIGGEN_DO_ADJUST, siggen_row_accelerates(row) ? dir * k : dir, NULL);
     }
     case BTN_SELECT:
@@ -196,11 +196,11 @@ siggen_key_result_t siggen_ui_key(button_id_t b, uint8_t accel, const char **pop
 const char *siggen_ui_hint(void)
 {
     switch (siggen_ui_row()) {
-    case SIGGEN_ROW_WAVE:   return "L/R:Field  UP/DN:Wave  PRM:Preset  " HINT_OK;
-    case SIGGEN_ROW_FREQ:   return "L/R:Field  UP/DN:Digit  SEL:Next digit  " HINT_OK;
-    case SIGGEN_ROW_AMPL:   return "L/R:Field  UP/DN:Ampl 0.1V  PRM:Preset  " HINT_OK;
-    case SIGGEN_ROW_OFFSET: return "L/R:Field  UP/DN:Offs 0.05V  PRM:Preset  " HINT_OK;
-    case SIGGEN_ROW_DUTY:   return "L/R:Field  UP/DN:Duty 10%  PRM:Preset  " HINT_OK;
+    case SIGGEN_ROW_WAVE:   return "UP/DN:Field  L/R:Wave  PRM:Preset  " HINT_OK;
+    case SIGGEN_ROW_FREQ:   return "UP/DN:Field  L/R:Digit  SEL:Next digit  " HINT_OK;
+    case SIGGEN_ROW_AMPL:   return "UP/DN:Field  L/R:Ampl 0.1V  PRM:Preset  " HINT_OK;
+    case SIGGEN_ROW_OFFSET: return "UP/DN:Field  L/R:Offs 0.05V  PRM:Preset  " HINT_OK;
+    case SIGGEN_ROW_DUTY:   return "UP/DN:Field  L/R:Duty 10%  PRM:Preset  " HINT_OK;
     default:                return HINT_OK;
     }
 }

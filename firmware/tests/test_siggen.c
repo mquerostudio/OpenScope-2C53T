@@ -808,8 +808,8 @@ static int acts(siggen_key_plan_t p)
  *   1. Every "KEY:" token of a row's hint names a key that acts on that row.
  *   2. L/R, UP/DN and OK are named on every row; SEL is named exactly where
  *      it acts.
- *   3. UP/DOWN accelerate only on Freq, Ampl and Offset; the other keys never
- *      scale with the hold.
+ *   3. LEFT/RIGHT (the value keys) accelerate only on Freq, Ampl and Offset;
+ *      the other keys never scale with the hold.
  *   4. A refusal always carries a popup that fits the popup box.
  */
 static int check_map(plan_fn_t fn, const char *(*hint)(siggen_row_t), int loud)
@@ -852,9 +852,9 @@ static int check_map(plan_fn_t fn, const char *(*hint)(siggen_row_t), int loud)
             for (unsigned i = 0; i < N_KEYS; i++) {
                 siggen_key_plan_t p = fn(ALL_KEYS[i], row, accels[a]);
                 siggen_key_plan_t p1 = fn(ALL_KEYS[i], row, 1);
-                const int vert = (ALL_KEYS[i] == BTN_UP || ALL_KEYS[i] == BTN_DOWN);
-                if (vert) {
-                    const int dir = (ALL_KEYS[i] == BTN_UP) ? 1 : -1;
+                const int value = (ALL_KEYS[i] == BTN_LEFT || ALL_KEYS[i] == BTN_RIGHT);
+                if (value) {
+                    const int dir = (ALL_KEYS[i] == BTN_RIGHT) ? 1 : -1;
                     const int want = siggen_row_accelerates(row) ? dir * k : dir;
                     if (p.what != SIGGEN_DO_ADJUST || p.delta != want)
                         BAD("row %d accel %d key %d: what %u delta %d, want ADJUST %d", r,
@@ -893,7 +893,8 @@ static siggen_key_plan_t broken_no_accel(button_id_t b, siggen_row_t row, uint8_
 }
 static siggen_key_plan_t broken_swapped(button_id_t b, siggen_row_t row, uint8_t accel)
 {
-    /* The menu-grammar map (UP/DN row, L/R value) against this hint. */
+    /* The reverse map (L/R field, UP/DN value; the binding's first version)
+     * against this hint. */
     button_id_t m = b == BTN_UP ? BTN_LEFT : b == BTN_DOWN ? BTN_RIGHT :
                     b == BTN_LEFT ? BTN_DOWN : b == BTN_RIGHT ? BTN_UP : b;
     return siggen_key_plan(m, row, accel);
@@ -907,17 +908,17 @@ static siggen_key_plan_t broken_silent_refusal(button_id_t b, siggen_row_t row, 
 static const char *broken_hint_sel(siggen_row_t row)
 {
     (void)row;
-    return "L/R:Field  UP/DN:Wave  SEL:Next digit  OK:Output";   /* SEL on every row */
+    return "UP/DN:Field  L/R:Wave  SEL:Next digit  OK:Output";   /* SEL on every row */
 }
 static const char *broken_hint_unknown(siggen_row_t row)
 {
     (void)row;
-    return "L/R:Field  UP/DN:Wave  HOLD:Fast  OK:Output";
+    return "UP/DN:Field  L/R:Wave  HOLD:Fast  OK:Output";
 }
 
 static void test_key_map(void)
 {
-    printf("[keys] L/R field, UP/DN value (accelerated where it should), hint agrees\n");
+    printf("[keys] UP/DN field, L/R value (accelerated where it should), hint agrees\n");
     init_like_main();
     CHECK(check_map(siggen_key_plan, real_hint, 1) == 0, "the shipped map and hint disagree");
 
@@ -944,62 +945,62 @@ static void test_ui_key_effects(void)
     init_like_main();
     while (siggen_ui_row() != SIGGEN_ROW_FREQ) siggen_ui_row_step(+1);
 
-    /* RIGHT: next field, nothing else moves. */
+    /* DOWN: next field, nothing else moves. */
     uint32_t f0 = siggen_get_freq_dhz();
     uint32_t e0 = siggen_ui_view_epoch();
-    CHECK(siggen_ui_key(BTN_RIGHT, 10, &pop) == SIGGEN_KEY_DRAW && pop == NULL, "RIGHT draws");
-    CHECK(siggen_ui_row() == SIGGEN_ROW_AMPL, "RIGHT from Freq -> Ampl, at %d", siggen_ui_row());
-    CHECK(siggen_get_freq_dhz() == f0, "RIGHT changed the frequency");
+    CHECK(siggen_ui_key(BTN_DOWN, 10, &pop) == SIGGEN_KEY_DRAW && pop == NULL, "DOWN draws");
+    CHECK(siggen_ui_row() == SIGGEN_ROW_AMPL, "DOWN from Freq -> Ampl, at %d", siggen_ui_row());
+    CHECK(siggen_get_freq_dhz() == f0, "DOWN changed the frequency");
     CHECK(siggen_ui_view_epoch() != e0, "a field move must move the view epoch");
-    CHECK(siggen_ui_key(BTN_LEFT, 1, &pop) == SIGGEN_KEY_DRAW && siggen_ui_row() == SIGGEN_ROW_FREQ,
-          "LEFT back to Freq");
+    CHECK(siggen_ui_key(BTN_UP, 1, &pop) == SIGGEN_KEY_DRAW && siggen_ui_row() == SIGGEN_ROW_FREQ,
+          "UP back to Freq");
 
-    /* UP on the kHz digit: x1 then held x5. */
-    siggen_ui_key(BTN_UP, 1, &pop);
-    CHECK(siggen_get_freq_dhz() == 20000u, "UP x1: 2 kHz, got %u dHz", (unsigned)siggen_get_freq_dhz());
-    siggen_ui_key(BTN_UP, 5, &pop);
-    CHECK(siggen_get_freq_dhz() == 70000u, "UP x5: 7 kHz, got %u dHz", (unsigned)siggen_get_freq_dhz());
-    siggen_ui_key(BTN_UP, 10, &pop);
-    CHECK(siggen_get_freq_dhz() == 170000u, "UP x10 carries: 17 kHz, got %u", (unsigned)siggen_get_freq_dhz());
-    siggen_ui_key(BTN_UP, 10, &pop);
+    /* RIGHT on the kHz digit: x1 then held x5. */
+    siggen_ui_key(BTN_RIGHT, 1, &pop);
+    CHECK(siggen_get_freq_dhz() == 20000u, "RIGHT x1: 2 kHz, got %u dHz", (unsigned)siggen_get_freq_dhz());
+    siggen_ui_key(BTN_RIGHT, 5, &pop);
+    CHECK(siggen_get_freq_dhz() == 70000u, "RIGHT x5: 7 kHz, got %u dHz", (unsigned)siggen_get_freq_dhz());
+    siggen_ui_key(BTN_RIGHT, 10, &pop);
+    CHECK(siggen_get_freq_dhz() == 170000u, "RIGHT x10 carries: 17 kHz, got %u", (unsigned)siggen_get_freq_dhz());
+    siggen_ui_key(BTN_RIGHT, 10, &pop);
     CHECK(siggen_get_freq_dhz() == 250000u, "saturates at 25 kHz, got %u", (unsigned)siggen_get_freq_dhz());
-    siggen_ui_key(BTN_DOWN, 1, &pop);
-    CHECK(siggen_get_freq_dhz() == 240000u, "DOWN x1: 24 kHz, got %u", (unsigned)siggen_get_freq_dhz());
+    siggen_ui_key(BTN_LEFT, 1, &pop);
+    CHECK(siggen_get_freq_dhz() == 240000u, "LEFT x1: 24 kHz, got %u", (unsigned)siggen_get_freq_dhz());
 
     /* Ampl: -0.1 V x1, -0.5 V held x5. */
-    siggen_ui_key(BTN_RIGHT, 1, &pop);
     siggen_ui_key(BTN_DOWN, 1, &pop);
-    CHECK(fabsf(siggen_get_config()->amplitude_vpp - 3.2f) < 1e-4f, "Ampl DOWN x1: %.3f",
+    siggen_ui_key(BTN_LEFT, 1, &pop);
+    CHECK(fabsf(siggen_get_config()->amplitude_vpp - 3.2f) < 1e-4f, "Ampl LEFT x1: %.3f",
           (double)siggen_get_config()->amplitude_vpp);
-    siggen_ui_key(BTN_DOWN, 5, &pop);
-    CHECK(fabsf(siggen_get_config()->amplitude_vpp - 2.7f) < 1e-4f, "Ampl DOWN x5: %.3f",
+    siggen_ui_key(BTN_LEFT, 5, &pop);
+    CHECK(fabsf(siggen_get_config()->amplitude_vpp - 2.7f) < 1e-4f, "Ampl LEFT x5: %.3f",
           (double)siggen_get_config()->amplitude_vpp);
 
     /* Offset: +0.05 V x1, +0.5 V held x10. */
-    siggen_ui_key(BTN_RIGHT, 1, &pop);
+    siggen_ui_key(BTN_DOWN, 1, &pop);
     CHECK(siggen_ui_row() == SIGGEN_ROW_OFFSET, "Offset row");
-    siggen_ui_key(BTN_UP, 1, &pop);
-    siggen_ui_key(BTN_UP, 10, &pop);
+    siggen_ui_key(BTN_RIGHT, 1, &pop);
+    siggen_ui_key(BTN_RIGHT, 10, &pop);
     CHECK(fabsf(siggen_get_config()->offset_v - 0.55f) < 1e-4f, "Offset +0.05 +0.5: %.3f",
           (double)siggen_get_config()->offset_v);
 
-    /* Sine: no Duty row, RIGHT wraps to Wave; a held UP there moves one rung. */
-    siggen_ui_key(BTN_RIGHT, 1, &pop);
-    CHECK(siggen_ui_row() == SIGGEN_ROW_WAVE, "sine: RIGHT from Offset wraps to Wave");
-    siggen_ui_key(BTN_UP, 10, &pop);
-    CHECK(siggen_get_config()->waveform == SIGGEN_SQUARE, "held UP on Wave: one rung, got %d",
+    /* Sine: no Duty row, DOWN wraps to Wave; a held RIGHT there moves one rung. */
+    siggen_ui_key(BTN_DOWN, 1, &pop);
+    CHECK(siggen_ui_row() == SIGGEN_ROW_WAVE, "sine: DOWN from Offset wraps to Wave");
+    siggen_ui_key(BTN_RIGHT, 10, &pop);
+    CHECK(siggen_get_config()->waveform == SIGGEN_SQUARE, "held RIGHT on Wave: one rung, got %d",
           (int)siggen_get_config()->waveform);
-    siggen_ui_key(BTN_LEFT, 1, &pop);
-    CHECK(siggen_ui_row() == SIGGEN_ROW_DUTY, "square: LEFT from Wave wraps to Duty");
-    siggen_ui_key(BTN_UP, 10, &pop);
-    CHECK(siggen_get_config()->duty_cycle_pct == 60, "held UP on Duty: one rung, got %u",
+    siggen_ui_key(BTN_UP, 1, &pop);
+    CHECK(siggen_ui_row() == SIGGEN_ROW_DUTY, "square: UP from Wave wraps to Duty");
+    siggen_ui_key(BTN_RIGHT, 10, &pop);
+    CHECK(siggen_get_config()->duty_cycle_pct == 60, "held RIGHT on Duty: one rung, got %u",
           (unsigned)siggen_get_config()->duty_cycle_pct);
 
     /* OK really starts and stops the DAC, with the parameters now set. */
     unsigned starts = fake_dac.starts;
     CHECK(siggen_ui_key(BTN_OK, 1, &pop) == SIGGEN_KEY_DRAW, "OK draws");
     CHECK(siggen_get_config()->output_enabled && fake_dac.starts == starts + 1, "OK must start the DAC");
-    siggen_ui_key(BTN_UP, 1, &pop);                  /* Duty 70 % while ON */
+    siggen_ui_key(BTN_RIGHT, 1, &pop);                  /* Duty 70 % while ON */
     CHECK(fake_dac.starts == starts + 2, "a change while ON must restart the DAC");
     siggen_ui_key(BTN_OK, 1, &pop);
     CHECK(!siggen_get_config()->output_enabled, "OK must stop the DAC");
