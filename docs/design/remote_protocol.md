@@ -1,7 +1,8 @@
 # OpenScope Remote Protocol — design spec
 
-**Status:** §6 first task implemented, plus `BUTTON` (M4), `GET_METER` (M3 one-shot) and
-`GET_WAVEFORM` (M5 one-shot; no stream, no live view yet); see §9 for what changed from this
+**Status:** §6 first task implemented, plus `BUTTON` (M4), `GET_METER` (M3 one-shot),
+`GET_WAVEFORM` (M5 one-shot; no stream, no live view yet) and `GET_FOCUS` (§3.8, the selected menu
+row and whether a key would fire a dangerous effect there); see §9 for what changed from this
 design and why. Written 2026-08-13 in answer to
 [issue #10](https://github.com/DavidClawson/OpenScope-2C53T/issues/10) (PC remote view/control).
 
@@ -227,6 +228,7 @@ Existing codes are kept as-is. New codes for remote view/control start at `0x20`
 | `0x27` | `SET_TRIGGER` | `u8 mode`, `u8 edge`, `u8 source`, `i16 level` | mirrors `trigger_state_t` |
 | `0x28` | `SET_METER_MODE` | `u8 submode`, `u8 layout` | submode 0..9, layout 0..3 |
 | `0x29` | `RUN_STOP` | `u8 running` | mirrors `scope_state.running` |
+| `0x2A` | `GET_FOCUS` | — | read-only: the selected menu row, its kind and danger mark, §3.8 *(added 2026-10-05)* |
 
 #### Device → host
 
@@ -240,6 +242,7 @@ Existing codes are kept as-is. New codes for remote view/control start at `0x20`
 | `0x91` | `WAVEFORM_FRAME` | see §3.5 |
 | `0x92` | `SCOPE_STATE` | packed `scope_state_t` |
 | `0x93` | `EVENT` | `u8 event_id`, `u8 detail` — mode change, button press, capture armed |
+| `0x94` | `FOCUS` | answer to `GET_FOCUS`, §3.8 |
 
 Add error codes to the existing `ESP_ERR_*` list for `UNSUPPORTED_IN_MODE` and
 `NO_CAPTURE_DATA`. **`NO_CAPTURE_DATA` is the correct reply when `fpga_data_ready()` is false.**
@@ -325,6 +328,72 @@ protocol version byte to the `STATUS` payload. Host refuses to run against an un
 Unknown command codes must return `NAK/UNKNOWN_CMD`, never silence — silence is
 indistinguishable from a dropped packet, and this project has been burned by exactly that class
 of ambiguity before.
+
+### 3.8 GET_FOCUS — what the next key would act on (added 2026-10-05)
+
+The single device menu (UX phase 1) is STATUS mode 3, and most of what it does is harmless:
+UP/DOWN select, LEFT/RIGHT change a value, OK opens a submenu, steps a value or opens a tool.
+A few rows are not: today **Startup on boot** (erases and rewrites the MCU flash sector that
+sets the boot mode), **Firmware update** (reboots into the updater; "Reboot" in guest builds)
+and **Reset settings** (erases the saved settings), all three CONFIRM rows (OK arms them, a
+second OK runs them, any other key cancels; `ui/menu.h`). STATUS says only "the menu is open",
+so a host that must not fire those rows (the MCP server below `--level unsafe`) could only
+refuse OK — and LEFT/RIGHT, because older images' Settings menu rewrote the boot sector on
+them — anywhere in the menu, which made the menu, and so changing mode, unusable to an agent.
+
+`GET_FOCUS` reports the selected row and its **danger mark**, `MENU_F_DANGER`, which lives on
+the row's own definition in `menu_tree.c` (`CONFD(...)` for a confirm row, `ENUMD(...)` for a
+value row whose change would write flash; none exists today). The mark says the row's effect
+writes MCU flash, reboots, powers off or erases saved data; *which keys* fire that effect
+follows from the row kind and the menu grammar: OK on a CONFIRM or ACTION row, LEFT/RIGHT/OK
+on a value (ENUM) row, nothing on a submenu or info row. The kind is not the danger: a
+harmless two-step row can be a CONFIRM row without the mark.
+`tools/openscope_host/tests/test_gate_premises.py` fails when a row whose action or value
+change reaches a flash write, reboot or erase lacks the mark, and when the grammar stops
+matching what the host assumes. The request is read-only and takes no
+payload (`BAD_LENGTH` otherwise; `UNSUPPORTED` when the build binds no provider). The reply
+`FOCUS` (0x94), explicit little-endian v1 (`esp_comm.h`, `ESP_FOCUS_*`):
+
+```
+u8   focus_version     1
+u8   current_mode      as STATUS byte 1 (3 = the menu is up)
+u8   flags             bit0 MENU_OPEN    the menu shows a page (mode 3 and the navigator open)
+                       bit1 ARMED        the selected CONFIRM row waits for its second OK
+                       bit2 ROW_DISABLED the selected row is greyed; the reason is sent
+                       bit3 SETTLED      the input task has handled every key queued so far
+                       bit4 ROW_DANGER   the selected row carries MENU_F_DANGER (see above)
+u8   screen            0 the row list, 2 About, 4 component tester, 5 resistor calc, 6 Bode
+u8   depth             menu level of the selection, 0 = top
+u8   row               index of the selected row on its page
+u8   row_kind          0 submenu, 1 value (enum), 2 action, 3 CONFIRM, 4 info; 0xFF = no row
+u8   row_id            the firmware's own id: diagnostic, NOT stable across builds
+u8   return_mode       the mode the menu closes into
+u8   len + page title          ("System")
+u8   len + row label           ("Startup on boot")
+u8   len + consequence         what the second OK of a CONFIRM row does, else empty
+u8   len + disabled reason     why the row is greyed, else empty
+```
+
+Strings are ASCII, at most 48 bytes each. **Fields may be appended after the last string
+without a version bump; a host ignores bytes it does not know.** (STATUS v1 cannot grow that
+way: its host parser checks the exact length, so an appended STATUS field would break every
+host already in use. That is why the focus is a new request, not STATUS bytes — and where the
+return mode the §9 table asked for now lives.)
+
+**SETTLED is what makes the answer usable.** A `BUTTON` is ACKed once the press is *queued*;
+the input task (priority 4) normally handles it inside that queue send, but one key can hold
+it for about a second — Menu > Trigger > Level parks acquisition for its register write,
+closing the menu commits settings to the W25Q — and keys sent meanwhile wait in the queue. A
+focus read in that window describes a row the queued keys are about to leave: "DOWN DOWN OK"
+would be judged on the row before the DOWNs. The firmware sets SETTLED only while the input
+task is parked at its queue receive (`input_task_idle()`, `main.c`), read with the scheduler
+suspended together with the navigator, so a SETTLED snapshot includes every press already
+ACKed. A host that decides on the focus must wait for SETTLED (the MCP server polls every
+50 ms for up to 2 s, then refuses).
+
+Hosts that predate the request never send it. Firmware that predates it answers
+`NAK(UNKNOWN_CMD)`; the host must then assume nothing about the menu (the MCP server keeps its
+older gate there: OK/LEFT/RIGHT refused anywhere in mode 3).
 
 ---
 
@@ -488,7 +557,8 @@ Where the implementation departs from, or sharpens, the design above:
 | `timebase_idx` | `scope_state` index | the reg 0x01 code in force (`fpga_acq_rate_idx_get()`); rate withheld when the display disagrees | the samples were taken at the hardware's code (the 2026-08-19 divergence) |
 | `GET_WAVEFORM` gates | — | `UNSUPPORTED_IN_MODE` outside scope mode; `NOT_READY` if no tear-free copy in 8 tries; `BAD_ARG` for mask 0 or bits above CH2; all channels validated before the first byte | the buffers are not live outside scope mode; never CH1 followed by a NAK |
 | Version | `"0.2.0-dev"` | the build string | the constant was stale |
-| STATUS mode 3 | `3=settings` | since UX phase 1 (2026-10-02): the device menu, or one of its tool screens, is open OVER another mode, and the mode it will return to is not reported. Entered by MENU from any mode and, in the scope, by CH1/CH2 pressed twice, SELECT and PRM (each opens a submenu); left by MENU at the menu's top level (or by the shell's `mode scope` / `mode meter`, which close it). `CAPTURE_READY` can stay set while `GET_WAVEFORM` answers `UNSUPPORTED_IN_MODE`: acquisition is not gated on the mode — warm-handoff builds keep polling SPI3 while the menu is up, only the drawing stops | the code and its name are unchanged so older hosts keep working; the MCP server gates OK/LEFT/RIGHT on it. If an agent needs the return mode, it goes in a later STATUS minor version as an appended field, not into byte 1 |
+| STATUS mode 3 | `3=settings` | since UX phase 1 (2026-10-02): the device menu, or one of its tool screens, is open OVER another mode; STATUS does not say which mode it will return to (`GET_FOCUS` does). Entered by MENU from any mode and, in the scope, by CH1/CH2 pressed twice, SELECT and PRM (each opens a submenu); left by MENU at the menu's top level (or by the shell's `mode scope` / `mode meter`, which close it). `CAPTURE_READY` can stay set while `GET_WAVEFORM` answers `UNSUPPORTED_IN_MODE`: acquisition is not gated on the mode — warm-handoff builds keep polling SPI3 while the menu is up, only the drawing stops | the code and its name are unchanged so older hosts keep working. The return mode, and which row is selected, are reported by `GET_FOCUS` (§3.8), not by an appended STATUS field: the host's STATUS parser checks the exact length, so appending would break every host in use |
+| Menu focus | — | `GET_FOCUS` (0x2A) → `FOCUS` (0x94), §3.8: mode, open/armed/greyed/SETTLED/ROW_DANGER flags, screen, depth, selected row index, kind and id, return mode, page title, row label, a confirm row's consequence, a greyed row's reason. Provider `remote_focus()` (`usb_debug.c`) reads the navigator with the scheduler suspended; SETTLED = `input_task_idle()` (`main.c`). +8 B bss (the provider pointer, the idle flag) | the MCP server's press gate (`mcp_server.py`) refuses, below `--level unsafe`, only the keys that would fire a ROW_DANGER row (OK on a confirm/action row, LEFT/RIGHT/OK on a value row), judged on a SETTLED focus; firmware without the request keeps the older gate (OK/LEFT/RIGHT refused anywhere in mode 3). The danger mark is a per-row flag (`MENU_F_DANGER`, menu.h) set where the row is defined, so new rows declare themselves. `tools/openscope_host/tests/test_gate_premises.py` holds the firmware to what the gate assumes: the navigator's grammar (menu.c compiled: LEFT/RIGHT never run or arm, a confirm row runs only on OK, OK), every row whose action or value change reaches a flash write/reboot/erase marked (menu_tree.c), tool screens never reaching one, the menu owning every key but POWER in mode 3 |
 
 Transport health (issue #39): the Artery CDC class ignores `SET_CONTROL_LINE_STATE`, so a
 wrapped setup handler records DTR. After the host drops DTR (1 → 0: it closed the port) output

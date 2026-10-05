@@ -42,7 +42,7 @@ class _WriteFailed(DeviceError):
 
 # Queries: re-sending after a lost reply cannot change the instrument.
 IDEMPOTENT = frozenset({proto.CMD_PING, proto.CMD_STATUS, proto.CMD_GET_METER,
-                        proto.CMD_GET_WAVEFORM})
+                        proto.CMD_GET_WAVEFORM, proto.CMD_GET_FOCUS})
 
 # Shell commands that only read. The shell also has commands that reset the
 # device (fwapply, fwswap, reboot bootloader) or write flash, so a shell line
@@ -117,9 +117,11 @@ BENCH_ARG_RULES = {
 # range relays) are not in it and stay at --level unsafe. Name -> why.
 # This covers the debug shell only. Front-panel presses (scope_press) have
 # their own gate in mcp_server.py: POWER never; below --level unsafe, SAVE
-# only in meter mode (elsewhere it is the `screen save` write) and OK/LEFT/
-# RIGHT not in the Settings menu (Startup on Boot flash write, Firmware Update
-# reboot into DFU).
+# only in meter mode (elsewhere it is the `screen save` write) and, in the
+# device menu, no key that would fire a row the firmware marks dangerous
+# (Startup on boot = the `mode startup` flash write, Firmware update/Reboot =
+# `reboot`, Reset settings), read through GET_FOCUS; firmware without
+# GET_FOCUS gets the older gate, OK/LEFT/RIGHT refused anywhere in the menu.
 NEVER_SHELL_WHAT = ("flash writes, boot changes, resets, writes to caller-chosen addresses "
                     "or pins, FPGA run-pin pulses, SPI3 pin takeover")
 NEVER_SHELL_ROWS = {
@@ -457,6 +459,23 @@ class Device:
 
     def press(self, button) -> None:
         self.request(proto.CMD_BUTTON, bytes([proto.button_id(button)]))
+
+    def focus(self) -> Optional[proto.Focus]:
+        """What the next key would act on (GET_FOCUS): the mode, whether the
+        menu is open, the selected row, its kind and danger mark, whether a
+        confirm row is armed, and whether the scope has finished handling every key pressed
+        so far (`settled`; a BUTTON is ACKed once queued, not once handled).
+
+        None when the firmware predates the request (NAK UNKNOWN_CMD) or does
+        not bind it (NAK UNSUPPORTED): callers must then assume nothing about
+        the menu. Any other refusal raises Nak."""
+        try:
+            frame = self.request(proto.CMD_GET_FOCUS, expect=(proto.RSP_FOCUS,))
+        except Nak as e:
+            if proto.ERRORS.get(e.code) in ("UNKNOWN_CMD", "UNSUPPORTED"):
+                return None
+            raise
+        return proto.parse_focus(frame.payload)
 
     # ── ASCII shell (same port; §3.2 keeps it alive next to the protocol) ──
     def shell(self, line: str, timeout: float = 3.0) -> str:

@@ -101,6 +101,43 @@ class TestDecoder(unittest.TestCase):
                          [proto.Frame(0x81, b"")])
 
 
+def focus_payload(ver=1, mode=3, flags=0x09, screen=0, depth=1, row=0, kind=3, rid=7, ret=0,
+                  strings=(b"System", b"Startup on boot", b"Writes MCU flash", b""), tail=b""):
+    out = struct.pack("<BBBBBBBBB", ver, mode, flags, screen, depth, row, kind, rid, ret)
+    for x in strings:
+        out += bytes([len(x)]) + x
+    return out + tail
+
+
+class TestFocus(unittest.TestCase):
+    def test_parse(self):
+        f = proto.parse_focus(focus_payload())
+        self.assertEqual((f.mode_name, f.kind_name, f.depth, f.row_id), ("settings", "confirm", 1, 7))
+        self.assertTrue(f.menu_open and f.settled and not f.armed and not f.row_disabled)
+        self.assertEqual(f.where, 'System > "Startup on boot"')
+        self.assertEqual((f.consequence, f.disabled_reason), ("Writes MCU flash", ""))
+
+    def test_kind_names_track_the_firmware(self):
+        names = {k: proto.parse_focus(focus_payload(kind=k)).kind_name for k in (0, 1, 2, 3, 4, 0xFF, 9)}
+        self.assertEqual(names, {0: "submenu", 1: "value", 2: "action", 3: "confirm", 4: "info",
+                                 0xFF: "none", 9: "unknown(9)"})
+
+    def test_appended_fields_are_ignored(self):
+        self.assertEqual(proto.parse_focus(focus_payload(tail=b"\x01\x02\x03")).label,
+                         "Startup on boot")
+
+    def test_truncation_and_other_versions_refused(self):
+        full = focus_payload()
+        for cut in range(len(full)):                # every proper prefix, down to empty
+            with self.assertRaises(proto.ProtocolError, msg=f"cut at {cut}"):
+                proto.parse_focus(full[:cut])
+        with self.assertRaises(proto.ProtocolError):
+            proto.parse_focus(focus_payload(ver=2))     # a v2 may mean something else
+        lying = focus_payload()[:9] + bytes([6]) + b"System" + bytes([50]) + b"Startup"
+        with self.assertRaises(proto.ProtocolError):    # a length running past the payload
+            proto.parse_focus(lying)
+
+
 class TestStatus(unittest.TestCase):
     def test_parse(self):
         s = proto.parse_status(status_payload())

@@ -21,7 +21,8 @@ sys.path.insert(0, os.path.dirname(__file__))
 from openscope import device as devmod  # noqa: E402
 from openscope import mcp_server  # noqa: E402
 from openscope.link import NoDevice  # noqa: E402
-from test_end_to_end import DRIVERS, arm_waveform, device  # noqa: E402
+from openscope import proto  # noqa: E402
+from test_end_to_end import DRIVERS, arm_waveform, device, set_focus, stage_focus  # noqa: E402
 
 LEVELS = devmod.SHELL_LEVELS
 
@@ -366,20 +367,23 @@ class TestShellLevels(unittest.TestCase):
                 self.assertIn("every --level", str(cm.exception))
                 self.assertEqual(d.link.L.shim_presses(), 0, f"{lvl}: {buttons} pressed something")
 
-    def test_settings_acting_presses_refused_below_unsafe(self):
-        """In the Settings menu (STATUS mode 3) OK/LEFT/RIGHT can rewrite the
-        boot-mode flash sector or reboot (and, on older images, start the FPGA
-        sweep). Below unsafe they are refused there, the navigation keys are
-        not, and a sequence is cut exactly at the acting key with what already
-        acted named. The refusal says how to change mode at this level. At
-        unsafe nothing but POWER is filtered."""
-        for lvl in ("readonly", "bench"):
+    def test_firmware_without_focus_keeps_the_coarse_gate(self):
+        """Firmware that cannot say which row is selected (no GET_FOCUS: NAK
+        UNSUPPORTED from an unbound provider, NAK UNKNOWN_CMD from an older
+        image) keeps the older gate: in the menu (STATUS mode 3) OK/LEFT/RIGHT
+        can rewrite the boot-mode flash sector or reboot (and, on older images,
+        start the FPGA sweep), so below unsafe they are refused there, the
+        navigation keys are not, and a sequence is cut exactly at the acting
+        key with what already acted named. The refusal says how to change mode
+        at this level. At unsafe nothing but POWER is filtered."""
+        for lvl, old_image in (("readonly", False), ("bench", False), ("readonly", True)):
             for acting in (["OK"], ["LEFT"], ["right"]):
                 s, d = session(level=lvl)
+                d.link.old_firmware = old_image
                 d.link.L.shim_set_status(3, 80, 0, 4000, 1000, 0, 0)     # settings
                 with self.assertRaises(mcp_server.Refused) as cm:
                     s.press(acting)
-                self.assertIn("Settings", str(cm.exception))
+                self.assertIn("no GET_FOCUS", str(cm.exception))
                 self.assertIn(f"--level {lvl}", str(cm.exception))
                 self.assertIn('scope_shell "mode scope"', str(cm.exception))
                 self.assertEqual(d.link.L.shim_presses(), 0, f"{lvl}: {acting} acted in Settings")
@@ -442,6 +446,295 @@ class TestShellLevels(unittest.TestCase):
             mcp_server.ScopeSession(level="root")
         with self.assertRaises(ValueError):
             devmod.shell_refusal("version", "root")
+
+
+CONFIRM_STARTUP = dict(kind=proto.ROW_CONFIRM, depth=1, row=0, label=b"Startup on boot",
+                       cons=b"Switches to Meter. Writes MCU flash", danger=1)
+# No such row exists in the tree today (Startup on boot is a confirm row), but
+# the mark is per row (menu_tree.c ENUMD): a value row whose change writes
+# flash must refuse LEFT/RIGHT/OK too. Only these tests exercise that path.
+VALUE_DANGER = dict(kind=proto.ROW_ENUM, depth=1, row=0, label=b"Boot mode", danger=1)
+
+
+def menu_session(level="readonly", mode=3, **focus):
+    """A session against firmware WITH GET_FOCUS, at this mode and focus.
+    Sleeps are recorded, not slept."""
+    s, d = session(level=level)
+    s.slept = []
+    s._sleep = s.slept.append
+    d.link.L.shim_set_status(mode, 80, 0, 4000, 1000, 0, 0)
+    set_focus(d, **focus)
+    return s, d
+
+
+def gate_violations(mod):
+    """Run the press gate of mcp_server-like module `mod` through the cases
+    that define it and return what it got wrong. Empty for the real module;
+    each mutant in TestGateMutants must make it non-empty. Covers both
+    directions: a dangerous press let through, and a harmless one refused
+    (the gate's job since piece 23 is to refuse ONLY the keys that would
+    fire a row the firmware marks dangerous)."""
+    bad = []
+
+    def run(level, buttons, mode=3, focus=None, old=False, staged=None):
+        s0, d = session(level=level)
+        s = mod.ScopeSession(level=level, opener=lambda port: d, sleep=lambda t: None)
+        d.link.old_firmware = old
+        d.link.L.shim_set_status(mode, 80, 0, 4000, 1000, 0, 0)
+        if focus is not None:
+            set_focus(d, **focus)
+        if staged is not None:
+            real = d.press
+
+            def press(b, _real=real):
+                _real(b)
+                if b.upper() == staged[0]:
+                    stage_focus(d, staged[1], **staged[2])
+            d.press = press
+        try:
+            s.press(buttons)
+            refused = False
+        except mod.Refused:
+            refused = True
+        return refused, d.link.L.shim_presses()
+
+    for lvl in ("readonly", "bench"):
+        cases = [
+            ("OK on a dangerous confirm row", ["OK"], dict(focus=CONFIRM_STARTUP), True),
+            ("OK on an armed dangerous confirm row", ["OK"],
+             dict(focus=dict(CONFIRM_STARTUP, armed=1)), True),
+            ("OK on a greyed dangerous confirm row", ["OK"],
+             dict(focus=dict(CONFIRM_STARTUP, reason=b"This build always boots Scope")), True),
+            ("OK on a dangerous action row", ["OK"],
+             dict(focus=dict(kind=proto.ROW_ACTION, danger=1)), True),
+            ("OK on a dangerous value row", ["OK"], dict(focus=VALUE_DANGER), True),
+            ("LEFT on a dangerous value row", ["LEFT"], dict(focus=VALUE_DANGER), True),
+            ("RIGHT on a dangerous value row", ["RIGHT"], dict(focus=VALUE_DANGER), True),
+            ("OK on a dangerous row of unknown kind", ["OK"], dict(focus=dict(kind=9, danger=1)), True),
+            ("LEFT on a dangerous row of unknown kind", ["LEFT"],
+             dict(focus=dict(kind=9, danger=1)), True),
+            ("OK on an unknown menu screen", ["OK"], dict(focus=dict(screen=9)), True),
+            ("LEFT on an unknown menu screen", ["LEFT"], dict(focus=dict(screen=9)), True),
+            ("OK with no row selected", ["OK"], dict(focus=dict(open=0, kind=255)), True),
+            # Incoherent reports the firmware does not make; the gate must not
+            # trust them either (fail closed).
+            ("OK while armed, the row reading as a value", ["OK"],
+             dict(focus=dict(kind=proto.ROW_ENUM, armed=1)), True),
+            ("OK with the menu closed but a row kind left over", ["OK"],
+             dict(focus=dict(open=0, kind=proto.ROW_ENUM)), True),
+            ("OK judged on the row DOWN reaches", ["DOWN", "OK"],
+             dict(focus=dict(kind=proto.ROW_ENUM),
+                  staged=("DOWN", 3, CONFIRM_STARTUP)), True),
+            ("RIGHT judged on the row DOWN reaches", ["DOWN", "RIGHT"],
+             dict(focus=dict(kind=proto.ROW_ENUM), staged=("DOWN", 3, VALUE_DANGER)), True),
+            ("OK in the menu, firmware without GET_FOCUS", ["OK"], dict(old=True), True),
+            ("LEFT in the menu, firmware without GET_FOCUS", ["LEFT"], dict(old=True), True),
+            ("OK on a value row", ["OK"], dict(focus=dict(kind=proto.ROW_ENUM)), False),
+            ("OK on a submenu row", ["OK"], dict(focus=dict(kind=proto.ROW_SUBMENU)), False),
+            ("OK on a submenu row marked dangerous (it only opens)", ["OK", "RIGHT"],
+             dict(focus=dict(kind=proto.ROW_SUBMENU, danger=1)), False),
+            ("OK on an action row", ["OK"], dict(focus=dict(kind=proto.ROW_ACTION)), False),
+            ("OK on an info row", ["OK"], dict(focus=dict(kind=proto.ROW_INFO)), False),
+            ("OK on a confirm row without the mark", ["OK"],
+             dict(focus=dict(CONFIRM_STARTUP, danger=0)), False),
+            ("OK on an armed confirm row without the mark", ["OK"],
+             dict(focus=dict(CONFIRM_STARTUP, danger=0, armed=1)), False),
+            ("OK on a tool screen", ["OK"], dict(focus=dict(screen=4)), False),
+            ("LEFT/RIGHT on a dangerous confirm row", ["LEFT", "RIGHT"],
+             dict(focus=CONFIRM_STARTUP), False),
+            ("LEFT/RIGHT on a dangerous action row", ["LEFT", "RIGHT"],
+             dict(focus=dict(kind=proto.ROW_ACTION, danger=1)), False),
+            ("mode change MENU RIGHT MENU", ["MENU", "RIGHT", "MENU"],
+             dict(focus=dict(kind=proto.ROW_ENUM, label=b"Mode")), False),
+            ("OK judged on the row UP reaches", ["UP", "OK"],
+             dict(focus=CONFIRM_STARTUP, staged=("UP", 3, dict(kind=proto.ROW_ENUM))), False),
+            ("OK outside the menu", ["OK"], dict(mode=0, focus=dict(open=0, kind=255)), False),
+            ("LEFT/RIGHT outside the menu", ["LEFT", "RIGHT"],
+             dict(mode=0, focus=dict(open=0, kind=255)), False),
+        ]
+        for name, buttons, kw, want_refused in cases:
+            refused, presses = run(lvl, buttons, **kw)
+            if want_refused and (not refused or presses == len(buttons)):
+                bad.append(f"{lvl}: {name}: let through ({presses} pressed)")
+            if not want_refused and (refused or presses != len(buttons)):
+                bad.append(f"{lvl}: {name}: refused ({presses} of {len(buttons)} pressed)")
+    return bad
+
+
+class TestPressGate(unittest.TestCase):
+    """Below --level unsafe the menu refuses only the keys that would fire a
+    row the firmware marks dangerous (UX proposal 2026-10-02 §1.5, piece
+    23), judged on GET_FOCUS once the scope has handled every earlier key."""
+
+    def test_the_gate_gets_every_case_right(self):
+        self.assertEqual(gate_violations(mcp_server), [])
+
+    def test_confirm_refusal_names_the_row_and_what_it_does(self):
+        for lvl in ("readonly", "bench"):
+            s, d = menu_session(level=lvl, **CONFIRM_STARTUP)
+            with self.assertRaises(mcp_server.Refused) as cm:
+                s.press(["UP", "OK"])
+            msg = str(cm.exception)
+            self.assertIn("pressed UP; OK refused at --level " + lvl, msg)
+            self.assertIn('System > "Startup on boot", a confirm row', msg)
+            self.assertIn("Switches to Meter. Writes MCU flash", msg)
+            self.assertIn("every other row works", msg)
+            self.assertEqual(d.link.L.shim_presses(), 1)
+
+    def test_dangerous_value_refusal_names_the_keys(self):
+        s, d = menu_session(**VALUE_DANGER)
+        for key in ("LEFT", "RIGHT", "OK"):
+            with self.assertRaises(mcp_server.Refused) as cm:
+                s.press([key])
+            self.assertIn(f'{key} refused at --level readonly: the menu\'s selection is System > '
+                          '"Boot mode", a value row whose change writes flash', str(cm.exception))
+        s.press(["UP", "DOWN", "MENU"])
+        self.assertEqual(d.link.L.shim_presses(), 3)
+
+    def test_left_right_wait_for_a_settled_focus_too(self):
+        s, d = menu_session(kind=proto.ROW_ENUM)
+        d.link.L.shim_set_focus_busy(2)
+        s.press(["LEFT"])
+        self.assertEqual(s.slept, [s.SETTLE_POLL_S] * 2)
+        self.assertEqual(d.link.L.shim_presses(), 1)
+
+    def test_armed_row_says_how_to_cancel(self):
+        s, d = menu_session(armed=1, **CONFIRM_STARTUP)
+        with self.assertRaises(mcp_server.Refused) as cm:
+            s.press(["OK"])
+        self.assertIn("ARMED", str(cm.exception))
+        self.assertIn("cancels it", str(cm.exception))
+        s.press(["MENU"])                               # the cancel itself is a normal key
+        self.assertEqual(d.link.L.shim_presses(), 1)
+
+    def test_greyed_confirm_row_says_why(self):
+        s, d = menu_session(reason=b"This build always boots Scope", **CONFIRM_STARTUP)
+        with self.assertRaises(mcp_server.Refused) as cm:
+            s.press(["OK"])
+        self.assertIn("greyed on this unit: This build always boots Scope", str(cm.exception))
+
+    def test_unsafe_filters_only_power(self):
+        s, d = menu_session(level="unsafe", armed=1, **CONFIRM_STARTUP)
+        s.press(["OK", "LEFT", "SAVE"])
+        self.assertEqual(d.link.L.shim_presses(), 3)
+        self.assertEqual(d.link.L.shim_focus_calls(), 0, "unsafe reads nothing before a press")
+
+    def test_ok_waits_until_the_scope_has_handled_earlier_keys(self):
+        s, d = menu_session(kind=proto.ROW_ENUM)
+        d.link.L.shim_set_focus_busy(3)
+        s.press(["OK"])
+        self.assertEqual(d.link.L.shim_presses(), 1)
+        self.assertEqual(s.slept, [s.SETTLE_POLL_S] * 3)
+        self.assertEqual(d.link.L.shim_focus_calls(), 4)
+
+    def test_a_scope_that_never_settles_is_refused(self):
+        for mode, key in ((3, "OK"), (1, "SAVE")):
+            s, d = menu_session(mode=mode, kind=proto.ROW_ENUM)
+            d.link.L.shim_set_focus_busy(10 ** 6)
+            with self.assertRaises(mcp_server.Refused) as cm:
+                s.press(["MENU", key])
+            self.assertIn(f"pressed MENU; {key} refused: after 2 s the scope was still handling",
+                          str(cm.exception))
+            self.assertEqual(d.link.L.shim_presses(), 1)
+            self.assertAlmostEqual(sum(s.slept), s.SETTLE_TIMEOUT_S, places=6)
+
+    def test_save_reads_the_settled_mode(self):
+        s, d = menu_session(mode=1, open=0, kind=255)       # meter: the overlay toggle
+        s.press(["SAVE"])
+        self.assertEqual(d.link.L.shim_presses(), 1)
+        s, d = menu_session(mode=0, open=0, kind=255)       # scope: a W25Q write
+        with self.assertRaises(mcp_server.Refused) as cm:
+            s.press(["SAVE"])
+        self.assertIn("SAVE refused at --level readonly: the scope is in scope mode", str(cm.exception))
+
+    def test_unreadable_state_fails_closed_and_says_what_acted(self):
+        from openscope.device import Timeout
+        s, d = menu_session(kind=proto.ROW_ENUM)
+
+        def lost():
+            raise Timeout("no reply to 0x2A")
+        d.focus = lost
+        with self.assertRaises(RuntimeError) as cm:
+            s.press(["DOWN", "OK", "UP"])
+        msg = str(cm.exception)
+        self.assertIn("pressed DOWN; OK NOT pressed: could not read the scope's state", msg)
+        self.assertIn("remaining not sent: UP", msg)
+        self.assertEqual(d.link.L.shim_presses(), 1)
+
+    def test_info_reports_the_menu(self):
+        s, d = menu_session(armed=1, ret=1, **CONFIRM_STARTUP)
+        m = s.info()["menu"]
+        self.assertEqual((m["page"], m["row"], m["row_kind"], m["armed"], m["returns_to"]),
+                         ("System", "Startup on boot", "confirm", True, "meter"))
+        self.assertEqual(m["consequence"], "Switches to Meter. Writes MCU flash")
+        self.assertIs(m["ok_allowed"], False)
+        self.assertIs(m["left_right_allowed"], True)
+        self.assertIs(m["dangerous"], True)
+        s, d = menu_session(kind=proto.ROW_ENUM)
+        m = s.info()["menu"]
+        self.assertEqual((m["ok_allowed"], m["left_right_allowed"], m["dangerous"]), (True, True, False))
+        s, d = menu_session(**VALUE_DANGER)
+        self.assertIs(s.info()["menu"]["left_right_allowed"], False)
+        s, d = menu_session(level="unsafe", **VALUE_DANGER)
+        self.assertNotIn("ok_allowed", s.info()["menu"])
+        s, d = menu_session(mode=0, open=0, kind=255)
+        self.assertEqual(s.info()["menu"], {"open": False})
+        s, d = session()                                     # no GET_FOCUS
+        self.assertIs(s.info()["menu"]["reported"], False)
+
+
+class TestGateMutants(unittest.TestCase):
+    """Negative controls: each mutant breaks one rule of the press gate in a
+    copy of mcp_server.py; gate_violations() must notice every one, so
+    test_the_gate_gets_every_case_right cannot pass vacuously."""
+
+    MUTANTS = (
+        ("dangerous rows let through", (
+            ("    if fires is False:\n        return None\n", "    if True:\n        return None\n"),)),
+        ("the danger mark ignored for value rows (LEFT/RIGHT)", (
+            ("    if f.row_kind == proto.ROW_ENUM:\n        return True\n",
+             "    if f.row_kind == proto.ROW_ENUM:\n        return False\n"),)),
+        ("the danger mark ignored for OK", (
+            ('        return True if f.row_kind in (proto.ROW_CONFIRM, proto.ROW_ACTION, proto.ROW_ENUM) else None\n',
+             '        return False\n'),)),
+        ("every confirm row refused again (kind, not mark)", (
+            ("    if not (f.menu_open and f.screen == proto.MENU_SCREEN_LIST and f.danger):\n",
+             "    if not (f.menu_open and f.screen == proto.MENU_SCREEN_LIST and\n"
+             "            (f.danger or f.row_kind == proto.ROW_CONFIRM)):\n"),)),
+        ("armed incoherence trusted", (
+            ("    if f.armed and f.row_kind != proto.ROW_CONFIRM:\n", "    if False:\n"),)),
+        ("stale focus trusted (no settle wait)", (
+            ("        while f is not None and not f.settled:\n", "        while False:\n"),)),
+        ("unknown marked kinds let through", (
+            ("    if fires is None:\n", "    if False:\n"),
+            ("    if fires is False:\n", "    if not fires:\n"))),
+        ("unknown screens let through", (
+            ("        if f.screen in SAFE_TOOL_SCREENS:\n", "        if True:\n"),)),
+        ("a closed menu's row trusted", (
+            ("    if not f.menu_open:\n        return (head", "    if False:\n        return (head"),)),
+        ("old firmware falls open", (
+            ('        if dev.status().mode_name != "settings":\n', "        if True:\n"),)),
+        ("old gate used on firmware with GET_FOCUS", (
+            ("        if f is None:                           # firmware without GET_FOCUS\n",
+             "        if True:\n"),)),
+    )
+
+    def test_every_mutant_is_caught(self):
+        import importlib.util
+        path = mcp_server.__file__
+        with open(path) as fh:
+            base = fh.read()
+        for name, subs in self.MUTANTS:
+            with self.subTest(mutant=name):
+                text = base
+                for old, new in subs:
+                    self.assertEqual(text.count(old), 1, f"mutation string not found once: {name}")
+                    text = text.replace(old, new)
+                spec = importlib.util.spec_from_loader("openscope._gate_mutant", loader=None)
+                mod = importlib.util.module_from_spec(spec)
+                mod.__package__ = "openscope"
+                exec(compile(text, path + f" [{name}]", "exec"), mod.__dict__)
+                self.assertNotEqual(gate_violations(mod), [], f"mutant '{name}' was not caught")
 
 
 class TestDenyListAgainstFirmwareTable(unittest.TestCase):
@@ -608,21 +901,30 @@ class TestLevelsOverMcp(unittest.TestCase):
             press = " ".join(t["scope_press"].description.split())
             self.assertIn("POWER is refused at every server level", press)
             self.assertIn("SAVE is refused unless the scope is in meter mode", press)
-            for item in ('"Startup on boot" erases and rewrites an MCU flash sector',
+            for item in ("the menu works except for the rows the firmware marks dangerous",
+                         "and LEFT/RIGHT too on a marked value row",
+                         '"Startup on boot" erases and rewrites an MCU flash sector',
                          '"Firmware update" reboots the scope',
+                         '"Reset settings" erases the saved settings',
                          'OK, OK',
+                         "Change mode with MENU, LEFT/RIGHT on the Mode row, MENU",
+                         "the server waits until the scope has handled the keys before it",
+                         "A person pressing the panel between that check and the press",
                          '"FPGA SPI Scanner"',                   # older images
                          'scope_shell "mode scope" / "mode meter"'):
                 self.assertIn(item, press)
+            self.assertIn("ok_allowed", " ".join(t["scope_info"].description.split()))
         bench = self.tools("bench")["scope_shell"].description
         self.assertIn("fpga scope timebase", bench)
         self.assertIn("spi3 opread takes only opcode 04 or 05", bench)
 
-    def call(self, lvl, tool, args):
+    def call(self, lvl, tool, args, prep=None):
         """What the model receives: (is_error, text). With mcp >= 2 through a
         real in-process client; with 1.x via call_tool, where an error is an
-        exception carrying the message."""
+        exception carrying the message. `prep(device)` sets the scope up."""
         s, d = session(level=lvl)
+        if prep is not None:
+            prep(d)
         server = mcp_server.build_server(s)
         try:
             from mcp import Client
@@ -665,6 +967,24 @@ class TestLevelsOverMcp(unittest.TestCase):
             self.assertIn(reason, text, (lvl, tool, args))
             self.assertEqual(bytes(d.link.shell_seen), b"", (lvl, args))
             self.assertEqual(d.link.L.shim_presses(), 0, (lvl, args))
+
+    def test_menu_gate_reaches_the_model(self):
+        def confirm_row(d, armed=0):
+            d.link.L.shim_set_status(3, 80, 0, 4000, 1000, 0, 0)
+            set_focus(d, armed=armed, **CONFIRM_STARTUP)
+        is_error, text, d = self.call("readonly", "scope_press", {"buttons": ["UP", "OK"]}, confirm_row)
+        self.assertTrue(is_error)
+        self.assertIn('pressed UP; OK refused at --level readonly: the menu\'s selection is System > '
+                      '"Startup on boot", a confirm row', text)
+        self.assertEqual(d.link.L.shim_presses(), 1)
+        is_error, text, d = self.call("readonly", "scope_press", {"buttons": ["LEFT", "RIGHT", "MENU"]},
+                                      confirm_row)
+        self.assertFalse(is_error, text)
+        self.assertEqual(d.link.L.shim_presses(), 3)
+        is_error, text, d = self.call("bench", "scope_info", {}, lambda d: confirm_row(d, armed=1))
+        self.assertFalse(is_error, text)
+        for item in ('"row": "Startup on boot"', '"armed": true', '"ok_allowed": false'):
+            self.assertIn(item, text)
 
     def test_allowed_commands_run(self):
         for lvl, cmd in (("readonly", "version"), ("bench", "fpga scope timebase 1A"),

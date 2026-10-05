@@ -93,6 +93,45 @@ static esp_wave_result_t wave_provider(uint8_t mask, esp_wave_snapshot_t *out)
     return ESP_WAVE_OK;
 }
 
+/* Focus provider: a CONFIRM row, armed, under System. `focus_leave_kind`
+ * fills nothing but the mode — a menu that is closed — so the encoder's own
+ * "no row" default is what reaches the wire. */
+static esp_focus_snapshot_t fake_focus;
+static bool focus_leave_kind;
+static int focus_calls;
+static void focus_provider(esp_focus_snapshot_t *out)
+{
+    focus_calls++;
+    if (focus_leave_kind) {
+        out->current_mode = fake_focus.current_mode;
+        out->settled = fake_focus.settled;
+        return;
+    }
+    *out = fake_focus;
+}
+
+static void focus_defaults(void)
+{
+    memset(&fake_focus, 0, sizeof(fake_focus));
+    fake_focus.current_mode = 3;                 /* MODE_SETTINGS */
+    fake_focus.screen = 0;
+    fake_focus.depth = 1;
+    fake_focus.row = 1;
+    fake_focus.row_kind = ESP_FOCUS_KIND_CONFIRM;
+    fake_focus.row_id = 0x2B;
+    fake_focus.return_mode = 1;                  /* back to the meter */
+    fake_focus.menu_open = true;
+    fake_focus.armed = true;
+    fake_focus.settled = true;
+    fake_focus.danger = true;                    /* MENU_F_DANGER on the row */
+    fake_focus.page_title = "System";
+    fake_focus.row_label = "Firmware update";
+    fake_focus.consequence = "Reboots into the update bootloader";
+    fake_focus.disabled_reason = 0;
+    focus_leave_kind = false;
+    focus_calls = 0;
+}
+
 static void wave_defaults(void)
 {
     for (int i = 0; i < (int)sizeof(wave_ch1); i++) {
@@ -136,7 +175,9 @@ static void reset(void)
     esp_comm_set_button_injector(0);
     esp_comm_set_meter_provider(0);
     esp_comm_set_waveform_provider(0);
+    esp_comm_set_focus_provider(0);
     wave_defaults();
+    focus_defaults();
     meter_ready = false;
     meter_wrong_mode = false;
     tx_len = 0; block_calls = 0; tx_bytes_len = 0;
@@ -692,6 +733,117 @@ static void test_waveform_byte_writer_agrees(void)
     CHECK(tx_bytes_len == a && memcmp(tx_bytes, copy, a) == 0, "byte writer emits the identical two-part frames");
 }
 
+/* ─── GET_FOCUS ─── */
+
+/* Read one length-prefixed string at p[*i]; returns its length, -1 if it
+ * runs past `end`. */
+static int focus_str(const uint8_t *p, uint16_t *i, uint16_t end, char *out, size_t cap)
+{
+    if (*i >= end) return -1;
+    uint8_t n = p[*i];
+    if ((uint16_t)(*i + 1 + n) > end || n >= cap) return -1;
+    memcpy(out, p + *i + 1, n);
+    out[n] = 0;
+    *i = (uint16_t)(*i + 1 + n);
+    return n;
+}
+
+static void test_focus_layout(void)
+{
+    uint8_t buf[16], p[512]; uint16_t pl = 0, i; size_t off = 0;
+    char s[4][80];
+    reset();
+    esp_comm_set_focus_provider(focus_provider);
+    route(buf, frame(buf, ESP_CMD_GET_FOCUS, 0, 0), 0);
+    CHECK(take(&off, p, &pl) == ESP_RSP_FOCUS, "GET_FOCUS answered with FOCUS");
+    CHECK(focus_calls == 1, "the provider is asked once per request");
+    CHECK(pl >= ESP_FOCUS_FIXED_LEN, "FOCUS holds its fixed part");
+    CHECK(p[0] == ESP_FOCUS_VERSION, "byte 0 = FOCUS version");
+    CHECK(p[1] == 3, "byte 1 = current mode");
+    CHECK(p[2] == (ESP_FOCUS_FLAG_MENU_OPEN | ESP_FOCUS_FLAG_ARMED | ESP_FOCUS_FLAG_SETTLED |
+                   ESP_FOCUS_FLAG_ROW_DANGER),
+          "flags: open, armed, settled, dangerous row; not greyed");
+    CHECK(p[3] == 0 && p[4] == 1 && p[5] == 1, "screen, depth, row");
+    CHECK(p[6] == ESP_FOCUS_KIND_CONFIRM, "row kind = CONFIRM");
+    CHECK(p[7] == 0x2B && p[8] == 1, "row id, return mode");
+    i = ESP_FOCUS_FIXED_LEN;
+    for (int k = 0; k < 4; k++)
+        CHECK(focus_str(p, &i, pl, s[k], sizeof(s[k])) >= 0, "four length-prefixed strings fit the payload");
+    CHECK(i == pl, "nothing after the four strings in v1");
+    CHECK(strcmp(s[0], "System") == 0 && strcmp(s[1], "Firmware update") == 0,
+          "page title and row label");
+    CHECK(strcmp(s[2], "Reboots into the update bootloader") == 0, "consequence of the confirm row");
+    CHECK(s[3][0] == 0, "no greyed reason for a usable row");
+}
+
+static void test_focus_flags_follow_the_facts(void)
+{
+    uint8_t buf[16], p[512]; uint16_t pl = 0; size_t off = 0;
+    reset();
+    esp_comm_set_focus_provider(focus_provider);
+    fake_focus.armed = false;
+    fake_focus.settled = false;
+    fake_focus.danger = false;
+    fake_focus.disabled_reason = "This build always boots Scope";
+    route(buf, frame(buf, ESP_CMD_GET_FOCUS, 0, 0), 0);
+    CHECK(take(&off, p, &pl) == ESP_RSP_FOCUS, "FOCUS answered");
+    CHECK(p[2] == (ESP_FOCUS_FLAG_MENU_OPEN | ESP_FOCUS_FLAG_ROW_DISABLED),
+          "not armed, NOT settled (input task still busy), greyed, not dangerous");
+    CHECK(memcmp(p + pl - 29, "This build always boots Scope", 29) == 0 && p[pl - 30] == 29,
+          "the greyed reason is the last string");
+}
+
+static void test_focus_closed_menu_names_no_row(void)
+{
+    uint8_t buf[16], p[512]; uint16_t pl = 0; size_t off = 0;
+    reset();
+    esp_comm_set_focus_provider(focus_provider);
+    focus_leave_kind = true;                       /* provider: mode only */
+    fake_focus.current_mode = 0;
+    route(buf, frame(buf, ESP_CMD_GET_FOCUS, 0, 0), 0);
+    CHECK(take(&off, p, &pl) == ESP_RSP_FOCUS, "FOCUS answered with the menu closed");
+    CHECK(p[1] == 0, "mode = scope");
+    CHECK(p[6] == ESP_FOCUS_KIND_NONE, "no row kind unless the provider names one (not 0 = submenu)");
+    CHECK((p[2] & (ESP_FOCUS_FLAG_MENU_OPEN | ESP_FOCUS_FLAG_ARMED | ESP_FOCUS_FLAG_ROW_DANGER)) == 0,
+          "not open, not armed, no dangerous row");
+    CHECK(pl == ESP_FOCUS_FIXED_LEN + 4, "four empty strings");
+}
+
+static void test_focus_strings_are_capped(void)
+{
+    static char longest[200];
+    uint8_t buf[16], p[1024]; uint16_t pl = 0, i; size_t off = 0;
+    char s[4][80];
+    memset(longest, 'x', sizeof(longest) - 1);
+    longest[sizeof(longest) - 1] = 0;
+    reset();
+    esp_comm_set_focus_provider(focus_provider);
+    fake_focus.page_title = longest;
+    fake_focus.row_label = longest;
+    fake_focus.consequence = longest;
+    fake_focus.disabled_reason = longest;
+    route(buf, frame(buf, ESP_CMD_GET_FOCUS, 0, 0), 0);
+    CHECK(take(&off, p, &pl) == ESP_RSP_FOCUS, "FOCUS answered with over-long strings");
+    CHECK(pl == ESP_FOCUS_FIXED_LEN + 4 * (1 + ESP_FOCUS_STR_MAX), "each string cut at ESP_FOCUS_STR_MAX");
+    i = ESP_FOCUS_FIXED_LEN;
+    for (int k = 0; k < 4; k++)
+        CHECK(focus_str(p, &i, pl, s[k], sizeof(s[k])) == ESP_FOCUS_STR_MAX, "cut string is self-consistent");
+}
+
+static void test_focus_refusals(void)
+{
+    uint8_t buf[16], p[8], arg = 0; size_t off = 0;
+    reset();                                        /* no provider bound */
+    route(buf, frame(buf, ESP_CMD_GET_FOCUS, 0, 0), 0);
+    CHECK(take(&off, p, 0) == ESP_RSP_NAK && p[0] == ESP_ERR_UNSUPPORTED,
+          "GET_FOCUS without a provider -> NAK(UNSUPPORTED), not an empty FOCUS");
+    esp_comm_set_focus_provider(focus_provider);
+    route(buf, frame(buf, ESP_CMD_GET_FOCUS, &arg, 1), 0);
+    CHECK(take(&off, p, 0) == ESP_RSP_NAK && p[0] == ESP_ERR_BAD_LENGTH,
+          "GET_FOCUS with a payload -> NAK(BAD_LENGTH)");
+    CHECK(focus_calls == 0, "a refused request never reaches the provider");
+}
+
 int main(void)
 {
     printf("test_remote_proto\n");
@@ -721,6 +873,11 @@ int main(void)
     test_waveform_all_or_nothing();
     test_waveform_flags_are_derived();
     test_waveform_byte_writer_agrees();
+    test_focus_layout();
+    test_focus_flags_follow_the_facts();
+    test_focus_closed_menu_names_no_row();
+    test_focus_strings_are_capped();
+    test_focus_refusals();
     printf("%d/%d checks passed\n", checks - failures, checks);
     return failures ? 1 : 0;
 }

@@ -55,6 +55,75 @@ void shim_set_wave_channel(int ch, const uint8_t *samples, int n, int vdiv_idx, 
     c->vdiv_idx = (uint8_t)vdiv_idx; c->vdiv_tier = (uint8_t)vdiv_tier; c->uv_per_div = uv_per_div;
 }
 
+/* Focus provider (GET_FOCUS). Unbound until shim_set_focus(): an unbound
+ * provider is what firmware without the request looks like (NAK UNSUPPORTED).
+ * The mode is STATUS's, so the two can never disagree. A STAGED focus models
+ * keys the device has queued but not yet handled: the next `stale_reads`
+ * reads still report the current focus, NOT settled, then the staged one
+ * becomes current (settled). shim_set_focus_busy(n) makes the next n reads
+ * unsettled without changing anything. */
+typedef struct {
+    esp_focus_snapshot_t f;
+    char title[64], label[64], cons[96], reason[96];
+} shim_focus_t;
+static shim_focus_t fcur, fstaged;
+static int focus_bound = 0, focus_calls = 0, focus_busy = 0, focus_stale = 0, focus_has_staged = 0;
+static const char *keep(char *dst, size_t n, const char *src)
+{
+    if (!src) return 0;
+    strncpy(dst, src, n - 1); dst[n - 1] = 0;
+    return dst;
+}
+static void fill(shim_focus_t *t, int open, int screen, int depth, int row, int kind, int id, int ret,
+                 int armed, const char *title, const char *label, const char *cons, const char *reason,
+                 int danger)
+{
+    memset(t, 0, sizeof *t);
+    t->f.danger = danger != 0;
+    t->f.menu_open = open != 0; t->f.screen = (uint8_t)screen; t->f.depth = (uint8_t)depth;
+    t->f.row = (uint8_t)row; t->f.row_kind = (uint8_t)kind; t->f.row_id = (uint8_t)id;
+    t->f.return_mode = (uint8_t)ret; t->f.armed = armed != 0;
+    t->f.page_title = keep(t->title, sizeof t->title, title);
+    t->f.row_label = keep(t->label, sizeof t->label, label);
+    t->f.consequence = keep(t->cons, sizeof t->cons, cons);
+    t->f.disabled_reason = keep(t->reason, sizeof t->reason, reason);
+}
+static void focus(esp_focus_snapshot_t *o)
+{
+    focus_calls++;
+    int settled = 1;
+    if (focus_has_staged) {
+        if (focus_stale > 0) { focus_stale--; settled = 0; }
+        else { fcur = fstaged; focus_has_staged = 0;
+               /* the strings must point into fcur, not into the staging copy */
+               fcur.f.page_title = fstaged.f.page_title ? fcur.title : 0;
+               fcur.f.row_label = fstaged.f.row_label ? fcur.label : 0;
+               fcur.f.consequence = fstaged.f.consequence ? fcur.cons : 0;
+               fcur.f.disabled_reason = fstaged.f.disabled_reason ? fcur.reason : 0; }
+    }
+    if (focus_busy > 0) { focus_busy--; settled = 0; }
+    *o = fcur.f;
+    o->current_mode = st.current_mode;
+    o->settled = settled != 0;
+}
+void shim_set_focus(int open, int screen, int depth, int row, int kind, int id, int ret, int armed,
+                    const char *title, const char *label, const char *cons, const char *reason,
+                    int danger)
+{
+    fill(&fcur, open, screen, depth, row, kind, id, ret, armed, title, label, cons, reason, danger);
+    focus_has_staged = 0;
+    if (!focus_bound) { esp_comm_set_focus_provider(focus); focus_bound = 1; }
+}
+void shim_stage_focus(int stale_reads, int open, int screen, int depth, int row, int kind, int id,
+                      int ret, int armed, const char *title, const char *label, const char *cons,
+                      const char *reason, int danger)
+{
+    fill(&fstaged, open, screen, depth, row, kind, id, ret, armed, title, label, cons, reason, danger);
+    focus_stale = stale_reads; focus_has_staged = 1;
+}
+void shim_set_focus_busy(int n) { focus_busy = n; }
+int  shim_focus_calls(void) { return focus_calls; }
+
 void shim_init(void)
 {
     esp_comm_init();
@@ -63,6 +132,9 @@ void shim_init(void)
     esp_comm_set_button_injector(inject);
     esp_comm_set_meter_provider(meter);
     esp_comm_set_waveform_provider(wave);
+    esp_comm_set_focus_provider(0);
+    focus_bound = focus_calls = focus_busy = focus_stale = focus_has_staged = 0;
+    memset(&fcur, 0, sizeof fcur); memset(&fstaged, 0, sizeof fstaged);
     memset(&wv, 0, sizeof wv); wave_state = 1; wave_step = 0;
     meter_ok = 0; meter_wrong = 0; memset(&mt, 0, sizeof mt);
     tx_n = sh_n = 0; presses = 0; last_button = -1; inject_ok = 1;

@@ -67,6 +67,7 @@ static esp_status_fn status_provider = 0;
 static esp_button_fn button_injector = 0;
 static esp_meter_fn meter_provider = 0;
 static esp_wave_fn wave_provider = 0;
+static esp_focus_fn focus_provider = 0;
 
 /* Reported only when no status provider is bound (host tests, bare ESP32
  * bring-up). The firmware binds the real build string. */
@@ -126,6 +127,11 @@ void esp_comm_set_meter_provider(esp_meter_fn fn)
 void esp_comm_set_waveform_provider(esp_wave_fn fn)
 {
     wave_provider = fn;
+}
+
+void esp_comm_set_focus_provider(esp_focus_fn fn)
+{
+    focus_provider = fn;
 }
 
 void esp_comm_get_rx_stats(esp_rx_stats_t *out)
@@ -461,6 +467,63 @@ static void handle_get_meter(const esp_packet_t *pkt)
     esp_comm_send_response(ESP_RSP_METER_FRAME, out, n);
 }
 
+/* One length-prefixed string of a FOCUS payload, cut at `cap` bytes. */
+static uint16_t put_text(uint8_t *p, const char *str, size_t cap)
+{
+    size_t n = str ? strlen(str) : 0;
+    if (n > cap) n = cap;
+    p[0] = (uint8_t)n;
+    if (n) memcpy(p + 1, str, n);
+    return (uint16_t)(n + 1);
+}
+
+/* FOCUS v1 — layout in esp_comm.h (ESP_FOCUS_FIXED_LEN). What the next OK
+ * would act on, so a host can refuse a CONFIRM row without refusing the whole
+ * menu. Read-only: the provider copies state, it never acts. Not inlined: its
+ * ~200 B payload buffer would otherwise widen esp_comm_process()'s frame for
+ * every command on the shell task's stack (152 -> 288 B measured, -Os). */
+static __attribute__((noinline)) void handle_get_focus(const esp_packet_t *pkt)
+{
+    esp_focus_snapshot_t f;
+    uint8_t out[ESP_FOCUS_FIXED_LEN + 4 * (1 + ESP_FOCUS_STR_MAX)];
+    uint16_t n = ESP_FOCUS_FIXED_LEN;
+    uint8_t flags = 0;
+
+    if (pkt->payload_len != 0) {
+        esp_comm_send_nak(ESP_ERR_BAD_LENGTH);
+        return;
+    }
+    if (!focus_provider) {
+        esp_comm_send_nak(ESP_ERR_UNSUPPORTED);
+        return;
+    }
+    memset(&f, 0, sizeof(f));
+    f.row_kind = ESP_FOCUS_KIND_NONE;       /* "no row" unless the provider names one */
+    focus_provider(&f);
+
+    /* Derived from the facts, never copied from a provider's own flags byte. */
+    if (f.menu_open)       flags |= ESP_FOCUS_FLAG_MENU_OPEN;
+    if (f.armed)           flags |= ESP_FOCUS_FLAG_ARMED;
+    if (f.disabled_reason) flags |= ESP_FOCUS_FLAG_ROW_DISABLED;
+    if (f.settled)         flags |= ESP_FOCUS_FLAG_SETTLED;
+    if (f.danger)          flags |= ESP_FOCUS_FLAG_ROW_DANGER;
+
+    out[0] = ESP_FOCUS_VERSION;
+    out[1] = f.current_mode;
+    out[2] = flags;
+    out[3] = f.screen;
+    out[4] = f.depth;
+    out[5] = f.row;
+    out[6] = f.row_kind;
+    out[7] = f.row_id;
+    out[8] = f.return_mode;
+    n = (uint16_t)(n + put_text(&out[n], f.page_title, ESP_FOCUS_STR_MAX));
+    n = (uint16_t)(n + put_text(&out[n], f.row_label, ESP_FOCUS_STR_MAX));
+    n = (uint16_t)(n + put_text(&out[n], f.consequence, ESP_FOCUS_STR_MAX));
+    n = (uint16_t)(n + put_text(&out[n], f.disabled_reason, ESP_FOCUS_STR_MAX));
+    esp_comm_send_response(ESP_RSP_FOCUS, out, n);
+}
+
 /* A measured number goes on the wire only with the confidence that makes it
  * one: MEASURED or PROVISIONAL, and non-zero. A value the tier disowns (NONE)
  * is zeroed rather than sent bare — derive the guard, do not trust the
@@ -762,6 +825,7 @@ void esp_comm_process(const esp_packet_t *pkt)
     case ESP_CMD_BUTTON:            handle_button(pkt); break;
     case ESP_CMD_GET_METER:         handle_get_meter(pkt); break;
     case ESP_CMD_GET_WAVEFORM:      handle_get_waveform(pkt); break;
+    case ESP_CMD_GET_FOCUS:         handle_get_focus(pkt); break;
 #if ESP_COMM_TRANSFER_STUBS
     /* ESP32 co-processor staging. The flash writes are still TODO, so these
      * are compiled only where that is understood (the legacy flow tests). */

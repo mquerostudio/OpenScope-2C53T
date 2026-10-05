@@ -840,6 +840,21 @@ static void vDisplayTask(void *pvParameters)
  * the buttons use a bidirectional 4x3 matrix requiring active scanning.
  * See: reverse_engineering/analysis_v120/button_map_confirmed.md
  */
+/* 1 exactly while vInputTask waits at its queue, i.e. every key queued
+ * before has been handled to the end. A remote BUTTON is ACKed once QUEUED,
+ * and a key can hold this task for up to ~1 s (a trigger-level write parks
+ * acquisition, closing the menu commits settings to the W25Q), so the remote
+ * protocol's GET_FOCUS reports this before a host trusts the menu state it
+ * reads (usb_debug.c remote_focus). Every reader runs at a lower priority
+ * than this task, so it never sees the task mid-step: either parked here
+ * (1) or blocked somewhere inside a key or the idle service (0). */
+static volatile uint8_t s_input_waiting;
+
+bool input_task_idle(void)
+{
+    return s_input_waiting != 0u;
+}
+
 static void vInputTask(void *pvParameters)
 {
     (void)pvParameters;
@@ -847,9 +862,13 @@ static void vInputTask(void *pvParameters)
 
     for (;;) {
         button_id_t pressed;
+        BaseType_t got;
 
         /* Block until TMR3 ISR confirms a debounced button press */
-        if (xQueueReceive(xInputQueue, &pressed, pdMS_TO_TICKS(100)) == pdTRUE) {
+        s_input_waiting = 1u;
+        got = xQueueReceive(xInputQueue, &pressed, pdMS_TO_TICKS(100));
+        s_input_waiting = 0u;
+        if (got == pdTRUE) {
             input_handle_button(pressed, xDisplayQueue);
             system_note_activity();
         }

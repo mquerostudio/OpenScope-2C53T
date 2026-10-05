@@ -42,6 +42,7 @@
 #define ESP_CMD_MODULE_DELETE   0x0D    /* Delete a module by slot */
 #define ESP_CMD_GET_METER       0x21    /* remote_protocol.md §3.4: one meter reading */
 #define ESP_CMD_GET_WAVEFORM    0x22    /* §3.4: u8 channel_mask -> one WAVEFORM_FRAME per channel */
+#define ESP_CMD_GET_FOCUS       0x2A    /* -> FOCUS: what the next OK would act on (read-only) */
 
 /* Responses: GD32 → ESP32 */
 #define ESP_RSP_ACK             0x81    /* Command accepted */
@@ -52,6 +53,7 @@
 #define ESP_RSP_MODULE_LIST     0x86    /* Module list response */
 #define ESP_RSP_METER_FRAME     0x90    /* §3.5 METER_FRAME */
 #define ESP_RSP_WAVEFORM_FRAME  0x91    /* §3.5 WAVEFORM_FRAME */
+#define ESP_RSP_FOCUS           0x94    /* FOCUS, the answer to GET_FOCUS */
 
 /* NAK error codes */
 #define ESP_ERR_UNKNOWN_CMD     0x01
@@ -263,6 +265,84 @@ typedef enum {
     ESP_WAVE_BUSY,              /* no tear-free copy within the retry budget */
 } esp_wave_result_t;
 typedef esp_wave_result_t (*esp_wave_fn)(uint8_t channel_mask, esp_wave_snapshot_t *out);
+/* FOCUS payload v1 — the answer to GET_FOCUS: what the next OK would act on
+ * (remote_protocol.md, "GET_FOCUS"). Read-only. Explicit little-endian
+ * layout, like STATUS v1:
+ *   [0]  u8  focus_version   ESP_FOCUS_VERSION
+ *   [1]  u8  current_mode    as STATUS byte 1 (3 = the menu is up)
+ *   [2]  u8  flags           ESP_FOCUS_FLAG_* below, derived HERE from the
+ *                            provider's facts
+ *   [3]  u8  screen          what the menu shows: 0 its row list, 2 About,
+ *                            4 component tester, 5 resistor calc, 6 Bode
+ *                            (ui_menu_screen_t); 0 when the menu is closed
+ *   [4]  u8  depth           menu level of the selection, 0 = top
+ *   [5]  u8  row             index of the selected row on its page
+ *   [6]  u8  row_kind        menu_row_kind_t of that row: 0 submenu, 1 value
+ *                            (enum), 2 action, 3 CONFIRM (OK arms, a second
+ *                            OK runs it), 4 info; ESP_FOCUS_KIND_NONE when no
+ *                            row is selected (menu closed, empty page)
+ *   [7]  u8  row_id          the firmware's own id for the row: diagnostic
+ *                            only, NOT stable across builds
+ *   [8]  u8  return_mode     device_mode_t the menu closes into
+ *   [9]  u8  title_len, then the page title     ("System")
+ *   [..] u8  label_len, then the row label      ("Startup on boot")
+ *   [..] u8  consequence_len, then what the second OK of a CONFIRM row does
+ *            (empty for every other kind)
+ *   [..] u8  reason_len, then why the row is greyed (empty if it is usable)
+ * Each string is ASCII, no NUL, cut at ESP_FOCUS_STR_MAX. Fields may be
+ * APPENDED after the last string without a version bump: a host ignores
+ * bytes it does not know (unlike STATUS v1, whose host parser is exact).
+ */
+#define ESP_FOCUS_VERSION       1
+#define ESP_FOCUS_FIXED_LEN     9
+#define ESP_FOCUS_STR_MAX       48      /* bytes kept of each string */
+#define ESP_FOCUS_FLAG_MENU_OPEN    0x01  /* the menu is up and shows a page    */
+#define ESP_FOCUS_FLAG_ARMED        0x02  /* the selected CONFIRM row waits for
+                                           * its second OK                      */
+#define ESP_FOCUS_FLAG_ROW_DISABLED 0x04  /* the selected row is greyed: OK only
+                                           * shows the reason                   */
+#define ESP_FOCUS_FLAG_SETTLED      0x08  /* the input task has finished every key
+                                           * queued so far, so this snapshot
+                                           * includes every press already ACKed
+                                           * (an ACK means queued, not handled)  */
+#define ESP_FOCUS_FLAG_ROW_DANGER   0x10  /* the selected row's effect writes MCU
+                                           * flash, reboots or erases saved data
+                                           * (MENU_F_DANGER, set per row in
+                                           * menu_tree.c). What fires it follows
+                                           * from row_kind: OK on CONFIRM/ACTION,
+                                           * LEFT/RIGHT/OK on a value row        */
+/* Row kinds: numerically identical to menu_row_kind_t (ui/menu.h);
+ * usb_debug.c asserts it. */
+#define ESP_FOCUS_KIND_SUBMENU  0
+#define ESP_FOCUS_KIND_ENUM     1
+#define ESP_FOCUS_KIND_ACTION   2
+#define ESP_FOCUS_KIND_CONFIRM  3
+#define ESP_FOCUS_KIND_INFO     4
+#define ESP_FOCUS_KIND_NONE     0xFF
+
+/* Filled by the firmware; esp_comm derives the flags byte. The strings must
+ * outlive the call (the firmware hands over its static menu strings). The
+ * encoder presets row_kind to ESP_FOCUS_KIND_NONE and everything else to 0,
+ * so a provider fills in only what is true. */
+typedef struct {
+    uint8_t     current_mode;
+    uint8_t     screen;
+    uint8_t     depth;
+    uint8_t     row;
+    uint8_t     row_kind;
+    uint8_t     row_id;
+    uint8_t     return_mode;
+    bool        menu_open;
+    bool        armed;
+    bool        settled;
+    bool        danger;             /* the row carries MENU_F_DANGER */
+    const char *page_title;
+    const char *row_label;
+    const char *consequence;        /* CONFIRM rows: what the second OK does */
+    const char *disabled_reason;    /* non-NULL = the row is greyed */
+} esp_focus_snapshot_t;
+typedef void (*esp_focus_fn)(esp_focus_snapshot_t *out);
+
 /* Inject a button press (id 1..15 = button_id_t). Return false if it could
  * not be queued, so the host gets NAK instead of a false ACK. */
 typedef bool (*esp_button_fn)(uint8_t button_id);
@@ -367,6 +447,7 @@ void esp_comm_set_status_provider(esp_status_fn fn);
 void esp_comm_set_button_injector(esp_button_fn fn);
 void esp_comm_set_meter_provider(esp_meter_fn fn);
 void esp_comm_set_waveform_provider(esp_wave_fn fn);
+void esp_comm_set_focus_provider(esp_focus_fn fn);
 
 /* True while a frame is being received (sync seen, checksum not yet). */
 bool esp_comm_rx_in_frame(void);
