@@ -121,6 +121,17 @@ scope_cursor_reading_t scope_cursor_delta_v_probe(const scope_cursor_vmap_t *, p
 `..._probe(map, PROBE_1X, dy)`); the vmap struct is untouched, so the
 `{ 0.0f, 0u, 0u }` initializer at `scope_ui.c:1383` needs no edit.
 
+> **Superseded 2026-10-05 (merge with upstream `9170a50`).** Upstream
+> (043926b) applies the probe factor inside `scope_cal_volts_per_count()`
+> through a registered source, so P1-P6 below need no switch: the state line,
+> popups, badges and `scope_cursor_delta_v()` already read at the probe tip.
+> main.c registers `scope_probe_state_factor()`; the explicit-probe helpers in
+> `scope_probe.c` now start from the BNC gain (`scope_cal_mv_per_count()`) so
+> they cannot compound on the source. `test_scope_probe`'s end-to-end test pins
+> "x10 scales exactly once". The shell's `fpga scope measure` / `fpga scope cal`
+> print `probeN=x..`; the cal table stays at the BNC (`scope_cal_range_label_bnc`).
+> The table is kept for the record.
+
 ### Call sites to switch (binding agent)
 
 | # | File:line (base `79fc800`) | Today | Switch to |

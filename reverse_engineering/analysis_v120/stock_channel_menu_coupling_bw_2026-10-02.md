@@ -116,4 +116,12 @@ claim: coupling is the PD12/PD13 relay, driven directly by the menu (§2).
 - GND → software (relay held at DC, zero line drawn, measurements suppressed).
 - 20M Limit → tier NONE. The legacy `0x1E` USART word (`fpga.c`,
   `FPGA_CMD_COUPLING`) has a project-guessed `cmd_hi` packing and is only an
-  experiment (EXP-69, `docs/experiments/2026-10-02-69-coupling-bwlimit-unit3.md`).
+  experiment.
+
+> **Update 2026-10-05 (merge with upstream `9170a50`).** Upstream EXP-70
+> (`docs/experiments/2026-10-03-70-coupling-and-save-were-inert-or-wrong.md`)
+> drives PD12/PD13 through one writer and validated it on unit #1, both
+> channels. It drops GND (no ground path, so no software GND either) and shows
+> the 20M limit as "n/a". The firmware follows upstream; the planned EXP-69 run
+> of this leaf was withdrawn (that number is upstream's mask experiment).
+> See `docs/ux-phase-1/frontend.md`.
