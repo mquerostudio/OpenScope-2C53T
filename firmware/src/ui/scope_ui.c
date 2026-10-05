@@ -442,8 +442,11 @@ static void stopview_sync(const scope_state_t *ss, uint16_t live_toff)
 
 const char *scope_ui_stopview_key(uint8_t arrow, uint8_t k)
 {
+    /* The view is set up by the first STOP render of a real record; with
+     * none (demo trace) there is nothing to zoom, and the hint's promise
+     * gets the same answer the decode summary gives. */
     if (!g_ssv.active)
-        return "STOP: view not ready";
+        return fpga_data_ready() ? "STOP: view not ready" : "Zoom/pan: needs a capture";
     switch (arrow) {
     case 0: return ssv_zoom(&g_ssv, +1) ? NULL : "Zoom: x4 is the closest";
     case 1: return ssv_zoom(&g_ssv, -1) ? NULL : "Zoom: whole record shown";
