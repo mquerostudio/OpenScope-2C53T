@@ -363,10 +363,15 @@ static uint32_t info_bar_epoch(void)
         /* State line: which channel is boxed, who owns the arrows, STOP. */
         h = redraw_epoch_mix(h, (uint32_t)active_channel | ((uint32_t)s->focus << 8)
                                 | ((uint32_t)s->running << 16));
+        /* Probe too: the state line's V/div is at the probe tip (scope_cal's
+         * registered probe source), and `fpga scope probe` changes it from
+         * the shell with nothing else moving. */
         h = redraw_epoch_mix(h, (uint32_t)s->ch1.enabled | ((uint32_t)s->ch1.vdiv_idx << 1)
-                                | ((uint32_t)s->ch1.coupling << 8));
+                                | ((uint32_t)s->ch1.coupling << 8)
+                                | ((uint32_t)s->ch1.probe << 12));
         h = redraw_epoch_mix(h, (uint32_t)s->ch2.enabled | ((uint32_t)s->ch2.vdiv_idx << 1)
-                                | ((uint32_t)s->ch2.coupling << 8));
+                                | ((uint32_t)s->ch2.coupling << 8)
+                                | ((uint32_t)s->ch2.probe << 12));
 #ifdef FEATURE_FFT
         const fft_config_t *cfg = fft_get_config();
         if (cfg)
@@ -711,9 +716,10 @@ static void vDisplayTask(void *pvParameters)
                 break;
 #ifdef FEATURE_FFT
             case DCMD_DRAW_FFT:
+                /* Through scope_render(), so whichever scope view is
+                 * current is drawn with its popup. (No sender today.) */
                 if (current_mode == MODE_OSCILLOSCOPE) {
-                    ui_scope_full_draws++;
-                    draw_fft_screen();
+                    scope_render(frame, REDRAW_FULL);
                     redraw_gate_mark(&scope_gate,
                                      scope_ui_epoch(scope_state_get()),
                                      frame, REDRAW_FULL);

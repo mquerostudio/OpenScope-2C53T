@@ -874,10 +874,6 @@ static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
         break;
     }
 
-    /* The one row between the two badge rows holds nothing. */
-    lcd_fill_rect(0, (uint16_t)(BADGE_ROW2_Y + BADGE_H), LCD_WIDTH,
-                  (uint16_t)(BADGE_ROW_Y - BADGE_ROW2_Y - BADGE_H), th->background);
-
     /* The counter needs the whole band; a mask readout needs its slot, so a
      * mask keeps the normal badge layout. */
     if (scope_rd_counter_mode(hide) && scope_mask_state() == MASK_PF_EMPTY) {
@@ -894,6 +890,11 @@ static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
         paint_freq_counter(&cell[0], n, th);
         return;
     }
+
+    /* The one row between the two badge rows holds nothing (the counter
+     * paints its digits through it, so only here). */
+    lcd_fill_rect(0, (uint16_t)(BADGE_ROW2_Y + BADGE_H), LCD_WIDTH,
+                  (uint16_t)(BADGE_ROW_Y - BADGE_ROW2_Y - BADGE_H), th->background);
 
     uint8_t used = 0u;
     for (uint8_t b = 0; b < SCOPE_BADGE_COUNT; b++) {
