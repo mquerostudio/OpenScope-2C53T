@@ -27,6 +27,7 @@
 #include "battery.h"
 #include "fpga.h"
 #include "coupling_row.h"
+#include "scope_mask.h"
 #include "meter_autoselect.h"
 #include "system_ctl.h"
 #include "auto_shutdown.h"
@@ -88,7 +89,9 @@ enum {
 
     R_VIEW, R_SCALE, R_PERSIST, R_MATH, R_THEME,
 
-    R_T_COMP, R_T_RES, R_T_BODE,
+    R_T_COMP, R_T_RES, R_T_BODE, R_T_MASK,
+
+    R_MK_STATUS, R_MK_TEACH, R_MK_CLEAR, R_MK_TOLV, R_MK_TOLH, R_MK_STOP,
 
     R_SYS_SOUND, R_SYS_BRIGHT, R_SYS_AUTOOFF,
     R_SYS_STARTUP, R_SYS_FWUPD, R_SYS_RESET, R_SYS_ABOUT, R_SYS_BATT,
@@ -145,7 +148,24 @@ static const menu_row_t disp_rows[] = {
     ENUMR("Math",        R_MATH),
     ENUMR("Theme",       R_THEME),
 };
+/* Waveform pass/fail (docs/specs/scope/mask-pass-fail.md). Teaching moved
+ * here from the AUTO key (which is autoset now); MOVE's Mask stage in the
+ * scope still adjusts the tolerances while a mask exists. Every row reports
+ * what the acquisition task ACKNOWLEDGED (scope_mask_summary), and a request
+ * without an ack reads NOT SET in the footer. */
+static const menu_row_t mask_rows[] = {
+    INFO("Status",            R_MK_STATUS),
+    ACT("Teach from trace",   R_MK_TEACH),
+    ACT("Clear",              R_MK_CLEAR),
+    ENUMC("Tolerance V",      R_MK_TOLV),
+    ENUMC("Tolerance H",      R_MK_TOLH),
+    ENUMR("Stop on fail",     R_MK_STOP),
+};
+static const menu_page_t mask_page = { "Mask", mask_rows,
+                                       (uint8_t)(sizeof(mask_rows) / sizeof(mask_rows[0])) };
+
 static const menu_row_t tools_rows[] = {
+    SUB("Mask pass/fail",   R_T_MASK, &mask_page),
     ACT("Component tester", R_T_COMP),
     ACT("Resistor calc",    R_T_RES),
     ACT("Bode plot",        R_T_BODE),
@@ -260,6 +280,9 @@ static uint8_t ops_count(uint8_t id)
     case R_SYS_SOUND:                        return 2u;
     case R_SYS_BRIGHT:                       return SOUND_LIGHT_BRIGHTNESS_LEVELS;
     case R_SYS_AUTOOFF:                      return AUTO_SHUTDOWN_OPTION_COUNT;
+    case R_MK_TOLV:                          return MENU_MASK_TOL_V_VALUES;
+    case R_MK_TOLH:                          return MENU_MASK_TOL_H_VALUES;
+    case R_MK_STOP:                          return 2u;
     default:                                 return 0u;
     }
 }
@@ -267,6 +290,13 @@ static uint8_t ops_count(uint8_t id)
 static uint8_t ops_get(uint8_t id)
 {
     const scope_state_t *ss = scope_state_get();
+    if (id == R_MK_TOLV || id == R_MK_TOLH || id == R_MK_STOP) {
+        scope_mask_summary_t m;
+        scope_mask_summary(&m);
+        return (id == R_MK_TOLV) ? menu_mask_tol_v_index(m.tol_v)
+             : (id == R_MK_TOLH) ? menu_mask_tol_h_index(m.tol_h)
+                                 : (m.stop_on_fail ? 1u : 0u);
+    }
     switch (id) {
     case R_MODE:                         return g_return_mode;
     case R_CH1_EN: case R_CH2_EN:        return chan_of(id)->enabled ? 1u : 0u;
@@ -311,6 +341,18 @@ static const char *option_label(uint8_t id, uint8_t v, char *buf, size_t n)
     case R_PERSIST:                      return off_on[v ? 1 : 0];
     case R_SYS_BRIGHT:                   return menu_bright_label(v);
     case R_SYS_AUTOOFF:                  return menu_autooff_label(v);
+    case R_MK_STOP:                      return off_on[v ? 1 : 0];
+    case R_MK_TOLV: case R_MK_TOLH: {
+        /* The value IN FORCE (acknowledged), not the rung: the navigator asks
+         * for the current value's label, and an odd shell-set tol_v must not
+         * be shown as the rung below it. */
+        scope_mask_summary_t m;
+        scope_mask_summary(&m);
+        if (id == R_MK_TOLV)
+            return menu_mask_tol_v_label(v == menu_mask_tol_v_index(m.tol_v) ? m.tol_v
+                                         : menu_mask_tol_v_counts(v), buf, n);
+        return menu_mask_tol_h_label(v, buf, n);
+    }
     case R_SCALE:                        return (v < 2u) ? scale_labels[v] : "?";
     case R_CH1_PROBE: case R_CH2_PROBE:  return (v < PROBE_COUNT) ? probe_labels[v] : "?";
     case R_CH1_COUP: case R_CH2_COUP:
@@ -353,6 +395,17 @@ static const char *option_label(uint8_t id, uint8_t v, char *buf, size_t n)
 
 static const char *ops_disabled(uint8_t id)
 {
+    if (id >= R_MK_STATUS && id <= R_MK_STOP) {
+#if !BUILD_WARM_HANDOFF
+        /* scope_mask_service() runs only in the warm-handoff acquisition
+         * loop (fpga.c): here no request would ever be acknowledged. */
+        if (id != R_MK_STATUS) return menu_note(MENU_NOTE_MASK_NO_ACQ);
+#endif
+        const mask_pf_state_t st = scope_mask_state();
+        if (id == R_MK_TEACH && st == MASK_PF_TEACHING) return menu_note(MENU_NOTE_MASK_TEACHING);
+        if (id == R_MK_CLEAR && st == MASK_PF_EMPTY)    return menu_note(MENU_NOTE_MASK_EMPTY);
+        return NULL;
+    }
     switch (id) {
     /* 20 MHz limit: no hardware path is known (upstream EXP-70: its only
      * consumer was an unobeyed USART bit; stock's own row writes nothing
@@ -449,6 +502,12 @@ const char *ui_menu_row_value(const menu_row_t *r, char *buf, size_t n)
             return BUILD_WARM_HANDOFF ? "Scope (fixed)" : startup_mode_name(startup_mode);
         return NULL;
     case MENU_ROW_INFO:
+        if (r->id == R_MK_STATUS) {
+            scope_mask_summary_t m;
+            scope_mask_summary(&m);
+            return menu_mask_status_value(m.state, m.teach_got, m.teach_target, m.hold,
+                                          m.failed, buf, n);
+        }
         if (r->id == R_SYS_BATT)
             /* On USB the ADC reads the charger rail, not the cell
              * (menu_values.h): no volts are claimed then. */
@@ -509,6 +568,12 @@ const char *ui_menu_row_note(const menu_row_t *r)
         return menu_note(MENU_NOTE_RESET);
     case R_SYS_BATT:
         return menu_battery_note(battery_is_charging() != 0u);
+    case R_MK_STATUS: return menu_note(MENU_NOTE_MASK_STATUS);
+    case R_MK_TEACH:  return menu_note(MENU_NOTE_MASK_TEACH);
+    case R_MK_CLEAR:  return menu_note(MENU_NOTE_MASK_CLEAR);
+    case R_MK_TOLV: case R_MK_TOLH:
+                      return menu_note(MENU_NOTE_MASK_TOL);
+    case R_MK_STOP:   return menu_note(MENU_NOTE_MASK_STOP);
     default:
         return NULL;
     }
@@ -591,6 +656,26 @@ static void set_persistence(bool on)
     }
 }
 
+/* ── Mask requests (scope_mask.h) ──────────────────────────────────────
+ * Every change is a request the acquisition task applies within one loop
+ * (~30 ms). Wait for the ack, bounded at ~100 ms; no ack = NOT SET. The
+ * scope key map (input_handler.c, MOVE's Mask stage) has its own copy of
+ * this loop: the two files share no helper module on purpose. */
+static bool mask_req(scope_mask_req_t k, uint8_t a, uint8_t b, uint16_t n)
+{
+    const uint32_t seq = scope_mask_post(k, a, b, n);
+    for (int i = 0; i < 20; i++) {
+        if (scope_mask_acked(seq)) return true;
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    return false;
+}
+
+static void mask_set_tol(uint8_t tol_v, uint8_t tol_h)
+{
+    g_refusal = menu_mask_set_footer(mask_req(SCOPE_MASK_REQ_TOL, tol_v, tol_h, 0), true);
+}
+
 /* Returns the display command the change needs. */
 static uint8_t apply_value(uint8_t id, uint8_t v)
 {
@@ -647,6 +732,20 @@ static uint8_t apply_value(uint8_t id, uint8_t v)
     case R_SYS_SOUND:   sound_light_set_buzzer(v != 0u);                          break;
     case R_SYS_BRIGHT:  (void)sound_light_set_brightness(menu_bright_percent(v)); break;
     case R_SYS_AUTOOFF: (void)auto_shutdown_set_minutes(menu_autooff_minutes(v)); break;
+    /* Mask: one request each, the other tolerance re-sent as acknowledged.
+     * The row then reads what the mask reports (ops_get), so a refused
+     * request leaves the old value on screen and NOT SET in the footer. */
+    case R_MK_TOLV: case R_MK_TOLH: {
+        scope_mask_summary_t m;
+        scope_mask_summary(&m);
+        if (id == R_MK_TOLV) mask_set_tol(menu_mask_tol_v_counts(v), m.tol_h);
+        else                 mask_set_tol(m.tol_v, v);
+        break;
+    }
+    case R_MK_STOP:
+        g_refusal = menu_mask_set_footer(mask_req(SCOPE_MASK_REQ_STOPFAIL, v ? 1u : 0u, 0, 0),
+                                         false);
+        break;
     default:
         break;
     }
@@ -668,6 +767,23 @@ static uint8_t run_action(uint8_t id)
     case R_T_RES:     return open_screen(UI_MENU_SCREEN_RESISTOR);
     case R_T_BODE:    return open_screen(UI_MENU_SCREEN_BODE);
     case R_SYS_ABOUT: return open_screen(UI_MENU_SCREEN_ABOUT);
+
+    case R_MK_TEACH: {
+        /* From the trace on the glass: the next good records (the default
+         * count, scope_mask.c), on the enabled channels. Refusals a user can
+         * cause (a CH2 trigger, no channel, no heap) say what to change. */
+        const bool ok = mask_req(SCOPE_MASK_REQ_TEACH, 0, 0, 0);
+        g_refusal = menu_mask_teach_footer(ok, ok ? scope_mask_teach_refusal() : NULL);
+        return DCMD_DRAW_SETTINGS;
+    }
+    case R_MK_CLEAR: {
+        const mask_pf_state_t was = scope_mask_state();
+        const bool ok = mask_req(SCOPE_MASK_REQ_CLEAR, 0, 0, 0);
+        g_refusal = menu_mask_clear_footer(ok, was);
+        /* MOVE's Mask stage leaves with the mask: input_handler.c drops a
+         * Mask focus with no mask on the next scope key. */
+        return DCMD_DRAW_SETTINGS;
+    }
 
     case R_SYS_STARTUP:
         startup_mode_adjust(1);      /* erases + programs MCU flash 0x080FF800 */

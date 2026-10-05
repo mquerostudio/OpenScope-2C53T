@@ -1,12 +1,12 @@
 /*
  * OpenScope 2C53T - The values and texts behind the menu rows that the UX
  * binding (binder A, 2026-10-05) made live: Menu > System (Sound, Brightness,
- * Auto power-off, Reset settings, Battery).
+ * Auto power-off, Reset settings, Battery) and Menu > Tools > Mask.
  *
  * PURE C: no HAL, no RTOS, no LCD. menu_tree.c (firmware only) is the glue
  * that calls the device; everything here that DECIDES something -- which
  * option index a stored value is, what the battery row may claim, what the
- * footer says after a reset -- is a function of its
+ * footer says after a reset or a mask request -- is a function of its
  * arguments, so tests/test_menu.c checks the code the device runs. Every
  * string returned is a literal (flash) or the caller's buffer: no RAM.
  *
@@ -18,6 +18,8 @@
  *   - The battery row never prints a cell voltage it did not measure. On USB
  *     the ADC sees the charger rail (battery.c: "charging" means > 4.3 V), so
  *     the row says "on USB: not measured" and the note says how to read it.
+ *   - A mask row shows what the mask ACKNOWLEDGED (scope_mask_summary), never
+ *     the value asked for; a request with no ack says "NOT SET".
  */
 
 #ifndef MENU_VALUES_H
@@ -29,6 +31,7 @@
 
 #include "menu.h"                 /* MENU_F_CLAMP                       */
 #include "settings_store.h"       /* settings_reset_result_t            */
+#include "mask_pf.h"              /* mask_pf_state_t, MASK_PF_HMAX      */
 
 /* ── System rows ─────────────────────────────────────────────────────── */
 
@@ -75,6 +78,43 @@ const char *menu_battery_value(uint16_t mv, bool on_usb, uint8_t percent,
 /* Battery row note: "Unplug USB to read the cell" on USB, else NULL. */
 const char *menu_battery_note(bool on_usb);
 
+/* ── Tools > Mask ────────────────────────────────────────────────────── */
+
+/* Vertical tolerance: 0..64 counts in steps of 2 (the MOVE Mask stage's
+ * step, 1/16 division), 33 rungs. Horizontal: 0..MASK_PF_HMAX samples, 17
+ * rungs. Both rows clamp. An acknowledged tol_v that is not a rung (an odd
+ * value set from the shell) indexes as the rung below it; the row's label
+ * prints the acknowledged number itself, never the rung. */
+#define MENU_MASK_TOL_V_STEP    2u
+#define MENU_MASK_TOL_V_MAX     64u
+#define MENU_MASK_TOL_V_VALUES  (MENU_MASK_TOL_V_MAX / MENU_MASK_TOL_V_STEP + 1u)
+#define MENU_MASK_TOL_H_VALUES  (MASK_PF_HMAX + 1u)
+
+uint8_t menu_mask_tol_v_index(uint8_t tol_v);
+uint8_t menu_mask_tol_v_counts(uint8_t index);
+uint8_t menu_mask_tol_h_index(uint8_t tol_h);
+
+/* Tolerance value texts: "8 cnt", "2 smp". Write buf (>= 8 B). */
+const char *menu_mask_tol_v_label(uint8_t tol_v, char *buf, size_t n);
+const char *menu_mask_tol_h_label(uint8_t tol_h, char *buf, size_t n);
+
+/* Status row value: "none", "teach 3/8", "ready  0 fail", "HELD  3 fail".
+ * Writes buf (>= 20 B). */
+const char *menu_mask_status_value(mask_pf_state_t st, uint16_t got, uint16_t target,
+                                   bool hold, uint32_t failed, char *buf, size_t n);
+
+/* Footer after "Teach from trace": `acked` false -> NOT SET; a refusal from
+ * scope_mask_teach_refusal() -> what to do about it; else "Teaching: close
+ * the menu to watch it". A literal, never NULL. */
+const char *menu_mask_teach_footer(bool acked, const char *refusal);
+/* Footer after "Clear": NOT SET, "Teach cancelled" or "Mask cleared". */
+const char *menu_mask_clear_footer(bool acked, mask_pf_state_t was);
+/* Footer after a tolerance / stop-on-fail row: NULL on an ack (the row shows
+ * the acknowledged value), else "Mask tolerance NOT SET" / "Stop on fail NOT
+ * SET". */
+const char *menu_mask_set_footer(bool acked, bool tolerance);
+
+
 /* ── Mode row ────────────────────────────────────────────────────────── */
 
 /* Why Mode value `mode` (0 scope, 1 meter, 2 signal gen; ui.h device_mode_t)
@@ -91,6 +131,14 @@ typedef enum {
     MENU_NOTE_AUTOOFF,       /* Auto power-off row                         */
     MENU_NOTE_RESET,         /* Reset settings row                         */
     MENU_NOTE_MODE,          /* Mode row                                   */
+    MENU_NOTE_MASK_STATUS,   /* Mask > Status                              */
+    MENU_NOTE_MASK_TEACH,    /* Mask > Teach from trace                    */
+    MENU_NOTE_MASK_CLEAR,    /* Mask > Clear                               */
+    MENU_NOTE_MASK_TOL,      /* Mask > Tol V / Tol H                       */
+    MENU_NOTE_MASK_STOP,     /* Mask > Stop on fail                        */
+    MENU_NOTE_MASK_NO_ACQ,   /* greyed: no acquisition loop in this build  */
+    MENU_NOTE_MASK_EMPTY,    /* Clear greyed: no mask                      */
+    MENU_NOTE_MASK_TEACHING, /* Teach greyed: a teach is running           */
     MENU_NOTE_COUNT
 } menu_note_t;
 

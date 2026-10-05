@@ -22,6 +22,11 @@ enum {
     T_RESET_UNKNOWN,
     T_BATT_NONE, T_BATT_USB, T_BATT_USB_NOTE,
     T_NOTE_SOUND, T_NOTE_BRIGHT, T_NOTE_AUTOOFF, T_NOTE_RESET, T_NOTE_MODE,
+    T_MASK_NONE, T_MASK_NOT_SET, T_MASK_TEACHING, T_MASK_CANCELLED, T_MASK_CLEARED,
+    T_MASK_TOL_NOT_SET, T_MASK_STOP_NOT_SET,
+    T_MASK_R_CH2, T_MASK_R_HEAP, T_MASK_R_CHAN, T_MASK_R_OTHER,
+    T_NOTE_MASK_STATUS, T_NOTE_MASK_TEACH, T_NOTE_MASK_CLEAR, T_NOTE_MASK_TOL,
+    T_NOTE_MASK_STOP, T_NOTE_MASK_NO_ACQ, T_NOTE_MASK_EMPTY, T_NOTE_MASK_TEACHING,
     T_COUNT
 };
 
@@ -49,6 +54,30 @@ static const char *const k_text[T_COUNT] = {
     [T_NOTE_AUTOOFF]       = "Held while on USB or charging",
     [T_NOTE_RESET]         = "Defaults for every setting, saved",
     [T_NOTE_MODE]          = "Applies when the menu closes",
+
+    /* Tools > Mask (docs/specs/scope/mask-pass-fail.md). */
+    [T_MASK_NONE]          = "none",
+    [T_MASK_NOT_SET]       = "Mask NOT SET: no reply from capture",
+    [T_MASK_TEACHING]      = "Teaching: close the menu to watch it",
+    [T_MASK_CANCELLED]     = "Teach cancelled",
+    [T_MASK_CLEARED]       = "Mask cleared",
+    [T_MASK_TOL_NOT_SET]   = "Mask tolerance NOT SET",
+    [T_MASK_STOP_NOT_SET]  = "Stop on fail NOT SET",
+    /* scope_mask.c start_teach() refusals, said as what to do. */
+    [T_MASK_R_CH2]         = "Refused: masks need Trigger > Source CH1",
+    [T_MASK_R_HEAP]        = "Refused: no memory for the mask",
+    [T_MASK_R_CHAN]        = "Refused: no channel enabled",
+    [T_MASK_R_OTHER]       = "Teach refused",
+    [T_NOTE_MASK_STATUS]   = "Pass/fail vs a taught trace; updates on a key",
+    [T_NOTE_MASK_TEACH]    = "Learns the next 8 good records",
+    [T_NOTE_MASK_CLEAR]    = "Drops the mask (or stops a teach)",
+    [T_NOTE_MASK_TOL]      = "Applied by capture; shows its reply",
+    [T_NOTE_MASK_STOP]     = "Holds the failing record; OK resumes",
+    /* fpga.c: scope_mask_service() runs only in the warm-handoff acquisition
+     * loop; elsewhere no request is ever acknowledged. */
+    [T_NOTE_MASK_NO_ACQ]   = "Needs live capture: not in this build",
+    [T_NOTE_MASK_EMPTY]    = "No mask to clear",
+    [T_NOTE_MASK_TEACHING] = "Teaching now: Clear cancels it",
 };
 
 unsigned menu_values_all_texts(const char *const **out)
@@ -65,6 +94,14 @@ const char *menu_note(menu_note_t which)
     case MENU_NOTE_AUTOOFF:  return k_text[T_NOTE_AUTOOFF];
     case MENU_NOTE_RESET:    return k_text[T_NOTE_RESET];
     case MENU_NOTE_MODE:     return k_text[T_NOTE_MODE];
+    case MENU_NOTE_MASK_STATUS:   return k_text[T_NOTE_MASK_STATUS];
+    case MENU_NOTE_MASK_TEACH:    return k_text[T_NOTE_MASK_TEACH];
+    case MENU_NOTE_MASK_CLEAR:    return k_text[T_NOTE_MASK_CLEAR];
+    case MENU_NOTE_MASK_TOL:      return k_text[T_NOTE_MASK_TOL];
+    case MENU_NOTE_MASK_STOP:     return k_text[T_NOTE_MASK_STOP];
+    case MENU_NOTE_MASK_NO_ACQ:   return k_text[T_NOTE_MASK_NO_ACQ];
+    case MENU_NOTE_MASK_EMPTY:    return k_text[T_NOTE_MASK_EMPTY];
+    case MENU_NOTE_MASK_TEACHING: return k_text[T_NOTE_MASK_TEACHING];
     default:                 return "";
     }
 }
@@ -146,4 +183,80 @@ const char *menu_battery_value(uint16_t mv, bool on_usb, uint8_t percent,
 const char *menu_battery_note(bool on_usb)
 {
     return on_usb ? k_text[T_BATT_USB_NOTE] : NULL;
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+ * Tools > Mask
+ * ═══════════════════════════════════════════════════════════════════ */
+
+uint8_t menu_mask_tol_v_index(uint8_t tol_v)
+{
+    if (tol_v >= MENU_MASK_TOL_V_MAX) return (uint8_t)(MENU_MASK_TOL_V_VALUES - 1u);
+    return (uint8_t)(tol_v / MENU_MASK_TOL_V_STEP);
+}
+
+uint8_t menu_mask_tol_v_counts(uint8_t index)
+{
+    if (index >= MENU_MASK_TOL_V_VALUES) index = (uint8_t)(MENU_MASK_TOL_V_VALUES - 1u);
+    return (uint8_t)(index * MENU_MASK_TOL_V_STEP);
+}
+
+uint8_t menu_mask_tol_h_index(uint8_t tol_h)
+{
+    return (tol_h > MASK_PF_HMAX) ? (uint8_t)MASK_PF_HMAX : tol_h;
+}
+
+const char *menu_mask_tol_v_label(uint8_t tol_v, char *buf, size_t n)
+{
+    if (buf == NULL || n == 0u) return "";
+    snprintf(buf, n, "%u cnt", (unsigned)tol_v);
+    return buf;
+}
+
+const char *menu_mask_tol_h_label(uint8_t tol_h, char *buf, size_t n)
+{
+    if (buf == NULL || n == 0u) return "";
+    snprintf(buf, n, "%u smp", (unsigned)tol_h);
+    return buf;
+}
+
+const char *menu_mask_status_value(mask_pf_state_t st, uint16_t got, uint16_t target,
+                                   bool hold, uint32_t failed, char *buf, size_t n)
+{
+    if (st == MASK_PF_EMPTY || buf == NULL || n == 0u) return k_text[T_MASK_NONE];
+    if (st == MASK_PF_TEACHING) {
+        snprintf(buf, n, "teach %u/%u", (unsigned)got, (unsigned)target);
+        return buf;
+    }
+    if (failed > 9999u) failed = 9999u;          /* keep the row's width bounded */
+    snprintf(buf, n, "%s  %lu fail", hold ? "HELD" : "ready", (unsigned long)failed);
+    return buf;
+}
+
+static unsigned refusal_kind(const char *refusal)
+{
+    /* The texts of scope_mask.c start_teach(); anything else is "refused". */
+    if (strstr(refusal, "CH2"))     return 0u;
+    if (strstr(refusal, "heap"))    return 1u;
+    if (strstr(refusal, "channel")) return 2u;
+    return 3u;
+}
+
+const char *menu_mask_teach_footer(bool acked, const char *refusal)
+{
+    if (!acked) return k_text[T_MASK_NOT_SET];
+    if (refusal != NULL) return k_text[T_MASK_R_CH2 + refusal_kind(refusal)];
+    return k_text[T_MASK_TEACHING];
+}
+
+const char *menu_mask_clear_footer(bool acked, mask_pf_state_t was)
+{
+    if (!acked) return k_text[T_MASK_NOT_SET];
+    return (was == MASK_PF_TEACHING) ? k_text[T_MASK_CANCELLED] : k_text[T_MASK_CLEARED];
+}
+
+const char *menu_mask_set_footer(bool acked, bool tolerance)
+{
+    if (acked) return NULL;
+    return tolerance ? k_text[T_MASK_TOL_NOT_SET] : k_text[T_MASK_STOP_NOT_SET];
 }

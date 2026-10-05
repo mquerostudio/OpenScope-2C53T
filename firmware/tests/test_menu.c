@@ -849,6 +849,78 @@ static void test_mode_row(void)
     CHECK(dev_mode == 2u, "RIGHT twice from Scope reaches Signal gen (got %u)", dev_mode);
 }
 
+
+/* Tools > Mask: the pure half of the rows (menu_values.c). */
+static const char *teach_footer_ignoring_ack(bool acked, const char *refusal)
+{
+    (void)acked;                       /* the decorative order: claim, then ask */
+    return refusal ? "Teach refused" : "Teaching: close the menu to watch it";
+}
+
+static int unacked_claims(const char *(*fn)(bool, const char *))
+{
+    /* A request the acquisition task never acknowledged must say NOT SET. */
+    int bad = 0;
+    const char *refs[] = { NULL, "trigger source is CH2; masks need a CH1 trigger" };
+    for (unsigned i = 0; i < 2; i++) {
+        const char *t = fn(false, refs[i]);
+        if (t == NULL || strstr(t, "NOT SET") == NULL) bad++;
+    }
+    return bad;
+}
+
+static void test_mask_rows(void)
+{
+    char buf[32];
+    /* Tolerance V: rungs of 2 counts 0..64, round trip, clamp, odd -> below. */
+    CHECK(MENU_MASK_TOL_V_VALUES == 33u, "33 tol_v rungs");
+    for (uint8_t i = 0; i < MENU_MASK_TOL_V_VALUES; i++)
+        CHECK(menu_mask_tol_v_index(menu_mask_tol_v_counts(i)) == i, "tol_v rung %u round trip", i);
+    CHECK(menu_mask_tol_v_counts(0) == 0u && menu_mask_tol_v_counts(32) == 64u, "tol_v ends");
+    CHECK(menu_mask_tol_v_counts(200) == 64u && menu_mask_tol_v_index(255u) == 32u, "tol_v clamps");
+    CHECK(menu_mask_tol_v_index(9u) == 4u, "odd tol_v indexes as the rung below");
+    CHECK(menu_mask_tol_v_index(8u) == 4u, "default tol_v 8 is rung 4");
+    /* Tolerance H: 0..MASK_PF_HMAX samples. */
+    CHECK(MENU_MASK_TOL_H_VALUES == MASK_PF_HMAX + 1u, "tol_h rungs");
+    CHECK(menu_mask_tol_h_index(2u) == 2u && menu_mask_tol_h_index(200u) == MASK_PF_HMAX,
+          "tol_h index / clamp");
+    CHECK(strcmp(menu_mask_tol_v_label(9u, buf, sizeof buf), "9 cnt") == 0,
+          "the label prints the acknowledged number, not the rung");
+    CHECK(strcmp(menu_mask_tol_h_label(3u, buf, sizeof buf), "3 smp") == 0, "tol_h label");
+    CHECK(row_fits("Tolerance V", menu_mask_tol_v_label(64u, buf, sizeof buf)), "tol_v width");
+    CHECK(row_fits("Tolerance H", menu_mask_tol_h_label(16u, buf, sizeof buf)), "tol_h width");
+
+    /* Status. */
+    CHECK(strcmp(menu_mask_status_value(MASK_PF_EMPTY, 0, 0, false, 0, buf, sizeof buf), "none") == 0,
+          "empty");
+    CHECK(strcmp(menu_mask_status_value(MASK_PF_TEACHING, 3, 8, false, 0, buf, sizeof buf),
+                 "teach 3/8") == 0, "teaching: \"%s\"", buf);
+    CHECK(strcmp(menu_mask_status_value(MASK_PF_READY, 8, 8, false, 0, buf, sizeof buf),
+                 "ready  0 fail") == 0, "ready: \"%s\"", buf);
+    CHECK(strcmp(menu_mask_status_value(MASK_PF_READY, 8, 8, true, 123456u, buf, sizeof buf),
+                 "HELD  9999 fail") == 0, "held, bounded: \"%s\"", buf);
+    CHECK(row_fits("Status", buf), "status width");
+
+    /* Footers: no ack is NOT SET, whatever else; refusals say what to do. */
+    CHECK(unacked_claims(menu_mask_teach_footer) == 0, "an unacknowledged teach claims something");
+    CHECK(unacked_claims(teach_footer_ignoring_ack) == 2,
+          "negative control: a footer that claims before the ack must be caught");
+    CHECK(strstr(menu_mask_teach_footer(true, NULL), "Teaching") != NULL, "teach started");
+    CHECK(strstr(menu_mask_teach_footer(true, "trigger source is CH2; masks need a CH1 trigger"),
+                 "Source CH1") != NULL, "CH2 refusal says what to set");
+    CHECK(strstr(menu_mask_teach_footer(true, "out of heap for the mask (needs ~1.6 KB)"), "memory") != NULL,
+          "heap refusal");
+    CHECK(strstr(menu_mask_teach_footer(true, "no channel enabled"), "channel") != NULL,
+          "channel refusal");
+    CHECK(strstr(menu_mask_clear_footer(false, MASK_PF_READY), "NOT SET") != NULL, "clear no ack");
+    CHECK(strcmp(menu_mask_clear_footer(true, MASK_PF_TEACHING), "Teach cancelled") == 0, "cancel");
+    CHECK(strcmp(menu_mask_clear_footer(true, MASK_PF_READY), "Mask cleared") == 0, "cleared");
+    CHECK(menu_mask_set_footer(true, true) == NULL && menu_mask_set_footer(true, false) == NULL,
+          "an ack leaves the row to speak");
+    CHECK(strstr(menu_mask_set_footer(false, true), "NOT SET") != NULL &&
+          strstr(menu_mask_set_footer(false, false), "NOT SET") != NULL, "no ack: NOT SET");
+}
+
 /* Every literal fits the footer line (font_small); and the check can fail. */
 static void test_value_texts_fit(void)
 {
@@ -884,6 +956,7 @@ int main(void)
     test_reset_footer();
     test_battery_row();
     test_mode_row();
+    test_mask_rows();
     test_value_texts_fit();
 
     if (failures == 0) {
