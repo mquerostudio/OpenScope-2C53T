@@ -16,25 +16,33 @@ of it the agent may reach (device.py owns the tables):
     --level unsafe     the whole shell, for bench work with a human watching
 
 scope_shell never sends NEVER_SHELL (see NEVER_SHELL_WHAT) at any level, and
-scope_press refuses POWER at every level. Below `unsafe`, OK/LEFT/RIGHT are
-refused while STATUS reports mode 3 ("settings": the device menu or one of its
-tool screens is open). Since the single menu (UX phase 1, 2026-10-02) that is
-where Menu > System > Startup on boot (OK, OK rewrites an MCU flash sector;
-greyed in warm-handoff/guest builds) and Firmware update (OK, OK reboots,
-ending the session) live; older images' Settings menu rewrote the boot sector
-on LEFT/RIGHT and ran the FPGA SPI Scanner on OK, and the host cannot tell
-which menu it is talking to. Also below `unsafe`, SAVE is refused unless
-STATUS reports meter mode: everywhere else SAVE writes a SCRNnnnn.BMP into the
-W25Q FAT volume (the effect `screen save` is NEVER_SHELL for). At --level
-unsafe only POWER is filtered. `--allow-raw-shell` is a deprecated alias for
-`--level unsafe`.
+scope_press refuses POWER at every level. Below `unsafe`, scope_press refuses
+in the device menu only the keys that would fire a row the firmware marks
+dangerous (MENU_F_DANGER, set on the row's definition in menu_tree.c and
+reported by GET_FOCUS): today Menu > System > Startup on boot (OK, OK rewrites
+an MCU flash sector; greyed in warm-handoff/guest builds), Firmware update
+("Reboot" in guest builds; OK, OK reboots, ending the session) and Reset
+settings (OK, OK erases the saved settings). Which keys fire a marked row
+follows from its kind: OK on a confirm or action row, LEFT/RIGHT/OK on a value
+row. Every other key works in the menu, so an agent can change mode (MENU,
+LEFT/RIGHT on the Mode row, MENU) and any value, as a person would. The focus
+is read right before each OK/LEFT/RIGHT and only once the scope reports that
+it has finished handling every earlier key. Firmware without GET_FOCUS gets
+the older, coarser gate: OK/LEFT/RIGHT refused while STATUS reports mode 3,
+because older images' Settings menu rewrote the boot sector on LEFT/RIGHT and
+ran the FPGA SPI Scanner on OK. Also below `unsafe`, SAVE is
+refused unless the scope is in meter mode: everywhere else SAVE writes a
+SCRNnnnn.BMP into the W25Q FAT volume (the effect `screen save` is NEVER_SHELL
+for). At --level unsafe only POWER is filtered. `--allow-raw-shell` is a
+deprecated alias for `--level unsafe`.
 """
 from __future__ import annotations
 
 import argparse
 import sys
 import threading
-from typing import List, Optional
+import time
+from typing import Callable, List, Optional
 
 from . import proto
 from .device import Device, DeviceError, Nak
@@ -51,11 +59,98 @@ class Refused(RuntimeError):
     ToolError like every other expected outcome, never as a server fault."""
 
 
+class _Unsettled(Exception):
+    """The scope kept reporting that it was still handling earlier keys."""
+
+
+#: Menu screens other than the row list (ui_menu_screen_t): About and the
+#: three tools, where OK and MENU only go back to the list and no key writes
+#: anything (test_gate_premises.py holds tool_key/open_screen to that). An
+#: unknown screen is refused.
+SAFE_TOOL_SCREENS = (2, 4, 5, 6)
+MENU_MODE = 3
+
+#: The rows the firmware marks MENU_F_DANGER today (menu_tree.c). The gate
+#: reads the mark from GET_FOCUS, not this text; this is only what the
+#: refusals tell the agent.
+DANGER_ROWS_WHAT = ("Startup on boot (writes an MCU flash sector), Firmware update - "
+                    "\"Reboot\" in guest builds - (reboots, ending the session) and Reset "
+                    "settings (erases the saved settings)")
+
+
+def fires_danger(f: "proto.Focus", key: str) -> Optional[bool]:
+    """Would `key` (OK, LEFT or RIGHT) fire the selected row's dangerous
+    effect? From the menu grammar (firmware/src/ui/menu.h; the premises test
+    compiles menu.c to hold it): OK runs or arms a CONFIRM or ACTION row and
+    steps a value row; LEFT/RIGHT change a value row and do nothing on
+    CONFIRM/ACTION/INFO rows (RIGHT opens a submenu). False for a row without
+    the danger mark; None for a marked row of a kind this host does not know."""
+    if not (f.menu_open and f.screen == proto.MENU_SCREEN_LIST and f.danger):
+        return False
+    if f.row_kind in (proto.ROW_SUBMENU, proto.ROW_INFO):
+        return False
+    if key == "OK":
+        return True if f.row_kind in (proto.ROW_CONFIRM, proto.ROW_ACTION, proto.ROW_ENUM) else None
+    if f.row_kind == proto.ROW_ENUM:
+        return True
+    return False if f.row_kind in (proto.ROW_CONFIRM, proto.ROW_ACTION) else None
+
+
+def menu_refusal(f: "proto.Focus", key: str, level: str) -> Optional[str]:
+    """Why `key` (OK, LEFT or RIGHT) must not be pressed now at `level`
+    (below unsafe), or None. `f` must be settled: it then is the state the
+    key will meet. Only a key that would fire a row the firmware marks
+    dangerous (ROW_DANGER) is refused; the kind of row says which keys fire
+    it (fires_danger). Reports the firmware does not make
+    (a row armed that is not a confirm row, a menu reported open with no
+    row, an unknown screen or a marked row of an unknown kind) fail closed."""
+    if f.mode != MENU_MODE:
+        return None                     # no menu: OK is RUN/STOP, arrows are V/div, ...
+    head = f"{key} refused at --level {level}: "
+    if not f.menu_open:
+        return (head + "the scope reports its menu (mode 3) but no menu row is selected, so "
+                f"what {key} would do is unknown. UP or DOWN brings the rows back; then "
+                f"{key} is checked again.")
+    if f.screen != proto.MENU_SCREEN_LIST:
+        if f.screen in SAFE_TOOL_SCREENS:
+            return None                 # About / a tool screen: nothing there writes
+        return (head + f"the menu shows screen {f.screen}, which this host does not know. "
+                "MENU goes back to the row list.")
+    if f.armed and f.row_kind != proto.ROW_CONFIRM:
+        return (head + f"the scope reports {f.where} ({f.kind_name}) as armed, which only a "
+                "confirm row can be; the report is not trusted. MENU cancels.")
+    fires = fires_danger(f, key)
+    if fires is False:
+        return None
+    greyed = f" (greyed on this unit: {f.disabled_reason})" if f.disabled_reason else ""
+    does = f': "{f.consequence}"' if f.consequence else ""
+    tail = (f"Rows marked dangerous by the firmware - today {DANGER_ROWS_WHAT} - are refused "
+            "below --level unsafe; every other row works (UP/DOWN move, LEFT/RIGHT change a "
+            "value, OK opens, steps or runs, MENU goes back). Ask the human to do it on the "
+            "scope, or start the server with --level unsafe.")
+    if fires is None:
+        return (head + f"{f.where} is marked dangerous and is a menu row of kind "
+                f"{f.row_kind}, which this host does not know, so which keys fire it is "
+                "unknown. " + tail)
+    if f.armed:
+        return (head + f"{f.where} is ARMED: a second OK would run it{does}. Any other key "
+                "(MENU, UP, DOWN) cancels it and does nothing else. " + tail)
+    if f.row_kind == proto.ROW_CONFIRM:
+        what = f"a confirm row{greyed}: OK arms it and a second OK runs it{does}"
+    elif f.row_kind == proto.ROW_ENUM:
+        what = (f"a value row whose change writes flash, reboots or erases{greyed}: "
+                f"LEFT, RIGHT and OK change it{does}")
+    else:
+        what = f"an action row{greyed}: OK runs it{does}"
+    return head + f"the menu's selection is {f.where}, {what}. " + tail
+
+
 class ScopeSession:
     """One lazily opened Device shared by all tool calls, serialised by a lock."""
 
     def __init__(self, port: Optional[str] = None, level: str = "readonly",
-                 opener=Device.open, *, allow_raw_shell: bool = False):
+                 opener=Device.open, *, allow_raw_shell: bool = False,
+                 sleep: Callable[[float], None] = time.sleep):
         if allow_raw_shell:                 # deprecated spelling of level="unsafe"
             level = "unsafe"
         if level not in SHELL_LEVELS:
@@ -63,6 +158,7 @@ class ScopeSession:
         self.port = port
         self.level = level
         self._opener = opener
+        self._sleep = sleep
         self._dev: Optional[Device] = None
         self._lock = threading.Lock()
         self._last_frame_id: Optional[int] = None
@@ -96,6 +192,10 @@ class ScopeSession:
     def info(self) -> dict:
         def run(dev: Device) -> dict:
             st = dev.status()
+            try:
+                menu = self._menu_info(dev.focus())
+            except (Nak, proto.ProtocolError) as e:     # the rest of the status still stands
+                menu = {"reported": False, "note": f"GET_FOCUS failed: {e}"}
             return {
                 "port": dev.link.port,
                 "firmware": dev.ping(),
@@ -109,8 +209,37 @@ class ScopeSession:
                 "uptime_s": round(st.uptime_ms / 1000, 1),
                 "usb_tx_stalls": st.usb_tx_stalls,
                 "usb_self_heals": st.usb_heals,
+                "menu": menu,
             }
         return self._call(run)
+
+    def _menu_info(self, f: Optional["proto.Focus"]) -> dict:
+        """The device menu as GET_FOCUS reports it, for scope_info."""
+        if f is None:
+            return {"reported": False,
+                    "note": "this firmware does not report the menu focus (no GET_FOCUS): "
+                            "below --level unsafe OK, LEFT and RIGHT are refused whenever "
+                            "the menu is open"}
+        if f.mode != MENU_MODE:
+            return {"open": False}
+        out = {"open": f.menu_open, "returns_to": f.return_mode_name}
+        if not f.menu_open:
+            return out
+        out.update(screen=f.screen_name, page=f.page, row=f.label, row_kind=f.kind_name,
+                   armed=f.armed)
+        if f.disabled_reason:
+            out["greyed"] = f.disabled_reason
+        if f.consequence:
+            out["consequence"] = f.consequence
+        out["dangerous"] = f.danger
+        if self.level != "unsafe" and f.settled:
+            out["ok_allowed"] = menu_refusal(f, "OK", self.level) is None
+            out["left_right_allowed"] = menu_refusal(f, "LEFT", self.level) is None
+        elif self.level != "unsafe":
+            out["ok_allowed"] = out["left_right_allowed"] = None
+        if not f.settled:
+            out["note"] = "the scope was still handling earlier keys: this may be stale"
+        return out
 
     def meter(self) -> dict:
         def run(dev: Device) -> dict:
@@ -161,31 +290,45 @@ class ScopeSession:
             }
         return self._call(run)
 
-    #: Buttons that ACT on a menu row: OK opens, runs, arms and confirms
-    #: (a confirm row fires on OK, OK), LEFT/RIGHT change a value in place
-    #: (RIGHT also opens a submenu). On older images' Settings menu LEFT/RIGHT
-    #: on "Startup on Boot" rewrote an MCU flash sector. MENU, UP and DOWN only
-    #: move around the menu (MENU at the top closes it) and are always allowed.
-    SETTINGS_ACTING = ("OK", "LEFT", "RIGHT")
     #: The modes where SAVE writes nothing: in meter mode it toggles the debug
     #: overlay. Everywhere else (scope today; nothing in siggen/settings, but
     #: an older or newer image may differ) it erases and rewrites FAT and
     #: root-directory sectors of the stock W25Q volume "2:".
+    #: tests/test_gate_premises.py holds input_handler.c to the meter half.
     SAVE_HARMLESS_MODES = ("meter",)
+    #: How long a gated press waits for the scope to finish the keys pressed
+    #: before it (GET_FOCUS `settled`). A BUTTON is ACKed once queued, and one
+    #: key can hold the input task for up to ~1 s: Trigger > Level parks
+    #: acquisition for its register write, closing the menu commits settings
+    #: to the W25Q. Without the wait, OK could be judged on a row that queued
+    #: arrows were about to leave.
+    SETTLE_TIMEOUT_S = 2.0
+    SETTLE_POLL_S = 0.05
+    #: Buttons gated below --level unsafe (POWER is refused outright). All
+    #: four wait for a settled focus: SAVE for the mode, the others for the row.
+    GATED = ("SAVE", "OK", "LEFT", "RIGHT")
 
     def press(self, buttons: List[str]) -> str:
-        """POWER is refused at every level. Below `unsafe`, a button that would
-        act on a menu row (OK, LEFT, RIGHT) is refused while STATUS reports the
-        Settings menu (mode 3: the device menu or a tool screen is open). There
-        OK, OK on "Startup on boot" rewrites an MCU flash sector and on
-        "Firmware update" reboots the scope; on older images LEFT/RIGHT on
-        "Startup on Boot" rewrote flash and OK started the FPGA SPI Scanner.
-        Also below `unsafe`, SAVE is refused unless STATUS reports meter mode:
-        anywhere else it writes a SCRNnnnn.BMP into the stock W25Q FAT volume
-        (FAT1/FAT2 sector 1 and root sector 0 are erased and rewritten), the same
-        effect `screen save` is never sent over MCP for.
-        STATUS is read right before each such press, so a sequence like MENU OK
-        is caught at the OK. At `unsafe` nothing but POWER is filtered."""
+        """POWER is refused at every level. Below `unsafe`:
+
+        - In the device menu OK, LEFT and RIGHT are refused only where they
+          would fire a row the firmware marks dangerous (GET_FOCUS
+          ROW_DANGER: Startup on boot rewrites an MCU flash sector, Firmware
+          update reboots, Reset settings erases the saved settings): OK on a
+          marked confirm or action row (armed or not), LEFT/RIGHT/OK on a
+          marked value row. The focus is read right before each such key and
+          only once the scope reports `settled` (every earlier key handled),
+          so `DOWN OK` is judged on the row DOWN lands on.
+        - SAVE is refused unless the scope is in meter mode: anywhere else it
+          writes a SCRNnnnn.BMP into the stock W25Q FAT volume (FAT1/FAT2
+          sector 1 and root sector 0 are erased and rewritten), the effect
+          `screen save` is never sent over MCP for.
+        - Firmware without GET_FOCUS gets the older gate: OK, LEFT and RIGHT
+          are refused while STATUS reports mode 3 (older Settings menus
+          rewrote flash on LEFT/RIGHT and ran the FPGA sweep on OK).
+
+        A sequence is cut at the refused key, naming what already acted. At
+        `unsafe` nothing but POWER is filtered."""
         ids = [proto.button_id(b) for b in buttons]      # validate all before pressing any
         if proto.BUTTONS["POWER"] in ids:
             raise Refused("POWER is refused at every --level: it can switch the scope off and "
@@ -193,51 +336,93 @@ class ScopeSession:
 
         def run(dev: Device) -> str:
             done = []
-            for b in buttons:
-                if self.level != "unsafe" and b.upper() == "SAVE":
-                    mode = dev.status().mode_name
-                    if mode not in self.SAVE_HARMLESS_MODES:
-                        already = ("pressed " + " ".join(done) + "; ") if done else ""
-                        raise Refused(
-                            f"{already}SAVE refused at --level {self.level}: the scope is in "
-                            f"{mode} mode, where SAVE writes a SCRNnnnn.BMP file into the "
-                            "stock firmware's W25Q FAT volume (it erases and rewrites FAT and "
-                            "root-directory sectors) - the effect `screen save` is never sent "
-                            "over MCP for. In meter mode SAVE only toggles the debug overlay "
-                            "and is allowed. Use scope_screenshot to see the screen; start "
-                            "the server with --level unsafe to save files.")
-                if self.level != "unsafe" and b.upper() in self.SETTINGS_ACTING:
-                    mode = dev.status().mode_name
-                    if mode == "settings":
-                        already = ("pressed " + " ".join(done) + "; ") if done else ""
-                        raise Refused(
-                            f"{already}{b.upper()} refused at --level {self.level}: the scope is "
-                            "in its Settings menu (STATUS mode 3: the menu or a tool screen is "
-                            "open), where OK confirms rows that rewrite the MCU's boot-mode flash "
-                            "sector (Startup on boot) or reboot the scope (Firmware update, "
-                            "\"Reboot\" in guest builds), and "
-                            "LEFT/RIGHT change values (on older images they rewrote that flash "
-                            "sector too). MENU/UP/DOWN still work; MENU at the top closes the "
-                            "menu. To change mode: at --level bench use scope_shell \"mode "
-                            "scope\" or \"mode meter\"; at readonly ask the human; --level unsafe "
-                            "allows MENU, LEFT/RIGHT on the Mode row, MENU.")
+            for i, b in enumerate(buttons):
+                key = b.upper()
+                already = ("pressed " + " ".join(done) + "; ") if done else ""
+                if self.level != "unsafe" and key in self.GATED:
+                    try:
+                        why = self._gate(dev, key)
+                    except Exception as e:      # the state could not be read: fail closed
+                        rest = " ".join(x.upper() for x in buttons[i + 1:]) or "-"
+                        raise DeviceError(f"{already or 'nothing pressed before; '}{key} NOT "
+                                          f"pressed: could not read the scope's state before it "
+                                          f"({e}); remaining not sent: {rest}") from None
+                    if why:
+                        raise Refused(already + why)
                 try:
                     dev.press(b)
                 except Exception as e:
                     # Say exactly what already acted, so a retry does not press it twice.
                     # Only a NAK proves this button did not act; a lost reply or a
                     # port lost after the write means it may well have.
-                    already = ("pressed " + " ".join(done) + "; ") if done else "nothing pressed before; "
+                    already = already or "nothing pressed before; "
                     if isinstance(e, Nak) and e.cmd == proto.CMD_BUTTON:   # the press's own refusal
-                        this = f"{b.upper()} NOT pressed ({e})"
+                        this = f"{key} NOT pressed ({e})"
                     else:
-                        this = (f"{b.upper()} MAY OR MAY NOT have been pressed ({e}) - "
+                        this = (f"{key} MAY OR MAY NOT have been pressed ({e}) - "
                                 "take a screenshot before retrying")
                     rest = " ".join(x.upper() for x in buttons[len(done) + 1:]) or "-"
                     raise DeviceError(f"{already}{this}; remaining not sent: {rest}") from None
-                done.append(b.upper())
+                done.append(key)
             return "pressed " + " ".join(done)
         return self._call(run)
+
+    def _settled_focus(self, dev: Device) -> Optional["proto.Focus"]:
+        """GET_FOCUS once the scope has handled every earlier key; None when
+        the firmware has no GET_FOCUS. Raises _Unsettled after the timeout."""
+        f = dev.focus()
+        waited = 0.0
+        while f is not None and not f.settled:
+            if waited >= self.SETTLE_TIMEOUT_S:
+                raise _Unsettled()
+            self._sleep(self.SETTLE_POLL_S)
+            waited += self.SETTLE_POLL_S
+            f = dev.focus()
+            if f is None:
+                raise DeviceError("GET_FOCUS stopped answering between two reads")
+        return f
+
+    def _gate(self, dev: Device, key: str) -> Optional[str]:
+        """Why `key` must not be pressed now (below unsafe), or None."""
+        try:
+            f = self._settled_focus(dev)
+        except _Unsettled:
+            return (f"{key} refused: after {self.SETTLE_TIMEOUT_S:.0f} s the scope was still "
+                    "handling the keys pressed before it (one can hold it for about a second: "
+                    "a trigger-level write, a settings commit), so what it would act on is not "
+                    f"known yet. {key} and anything after it were not sent; take a screenshot "
+                    "and try again.")
+        if key == "SAVE":
+            mode = f.mode_name if f is not None else dev.status().mode_name
+            if mode in self.SAVE_HARMLESS_MODES:
+                return None
+            return (f"SAVE refused at --level {self.level}: the scope is in "
+                    f"{mode} mode, where SAVE writes a SCRNnnnn.BMP file into the "
+                    "stock firmware's W25Q FAT volume (it erases and rewrites FAT and "
+                    "root-directory sectors) - the effect `screen save` is never sent "
+                    "over MCP for. In meter mode SAVE only toggles the debug overlay "
+                    "and is allowed. Use scope_screenshot to see the screen; start "
+                    "the server with --level unsafe to save files.")
+        if f is None:                           # firmware without GET_FOCUS
+            return self._old_menu_refusal(dev, key)
+        return menu_refusal(f, key, self.level)
+
+    def _old_menu_refusal(self, dev: Device, key: str) -> Optional[str]:
+        """The gate for firmware without GET_FOCUS: it cannot say which row is
+        selected, nor which menu it has (older images' Settings menu rewrote
+        flash on LEFT/RIGHT), so OK/LEFT/RIGHT are refused anywhere in it."""
+        if dev.status().mode_name != "settings":
+            return None
+        return (f"{key} refused at --level {self.level}: the scope is in its menu (STATUS "
+                "mode 3) and this firmware does not report which row is selected (no "
+                "GET_FOCUS), so a key that acts on a row is refused anywhere in it: OK "
+                "confirms rows that rewrite the MCU's boot-mode flash sector (Startup on "
+                "boot) or reboot the scope (Firmware update, \"Reboot\" in guest builds), "
+                "and on older images LEFT/RIGHT rewrote that sector too. MENU/UP/DOWN still "
+                "work; MENU at the top closes the menu. To change mode: at --level bench use "
+                "scope_shell \"mode scope\" or \"mode meter\"; at readonly ask the human; "
+                "--level unsafe allows MENU, LEFT/RIGHT on the Mode row, MENU. Firmware with "
+                "GET_FOCUS refuses only the rows it marks dangerous.")
 
     def shell(self, command: str) -> str:
         why = shell_refusal(command, self.level)
@@ -312,7 +497,11 @@ def build_server(session: ScopeSession):
         """Status of the OpenScope 2C53T: firmware build, current mode (scope/meter/
         siggen/settings - "settings" means the device menu or one of its tool screens is
         open over another mode), battery, whether real capture data exists yet, USB
-        health."""
+        health, and "menu": while the menu is open, its selected page and row, the row's
+        kind (submenu/value/action/confirm/info), whether the firmware marks it dangerous
+        (flash write, reboot, erase), whether a confirm row is armed, why a greyed row is
+        greyed, the mode it closes into, and ok_allowed / left_right_allowed (whether
+        scope_press would accept those keys there at this server's level)."""
         return expected(lambda: session.info())()
 
     @mcp.tool(annotations=read_only)
@@ -321,9 +510,11 @@ def build_server(session: ScopeSession):
         coldtrace build measures DC volts). update_count increases ~4 times a second;
         call again to see whether the value moved. NOT_READY means no reading yet;
         UNSUPPORTED_IN_MODE means the scope is not in meter mode. MENU no longer cycles
-        modes: the mode is the first row of the device menu. To switch: at --level bench,
-        scope_shell "mode meter"; at readonly, ask the human; at unsafe, scope_press MENU,
-        RIGHT/LEFT until the Mode row reads Meter, MENU."""
+        modes: the mode is the first row of the device menu. To switch: scope_press MENU,
+        then RIGHT/LEFT until the Mode row reads Meter, then MENU (closing the menu applies
+        it). On firmware that does not report the menu focus (scope_info "menu" says
+        so) LEFT/RIGHT are refused in the menu below --level unsafe: there use scope_shell
+        "mode meter" at --level bench, or ask the human."""
         return expected(lambda: session.meter())()
 
     @mcp.tool(annotations=read_only)
@@ -348,23 +539,28 @@ def build_server(session: ScopeSession):
         The device menu is STATUS mode 3 ("settings"): MENU opens it from any mode (in
         the scope it first hands back arrows that TRIGGER or MOVE borrowed), and in the
         scope CH1/CH2 pressed twice, SELECT and PRM open it at a submenu. In it UP/DOWN
-        select, LEFT/RIGHT/OK change a value row in place, OK opens a submenu or a tool,
-        a confirm row fires only on OK, OK (any other key cancels), MENU goes back and
-        at the top closes the menu. Below --level unsafe, OK, LEFT and RIGHT are refused
-        while the scope is in the Settings menu (STATUS mode 3), because there OK, OK on
-        "Startup on boot" erases and rewrites an MCU flash sector and on "Firmware
-        update" reboots the scope (ending the session; guest builds label that row
-        "Reboot"); on older firmware images
-        LEFT/RIGHT on "Startup on Boot" rewrote that sector and OK on "FPGA SPI
-        Scanner" started an hour-long sweep. Also below unsafe, SAVE is refused unless the scope is in meter mode (STATUS mode
-        1, where it only toggles the debug overlay): in scope mode it writes a
-        SCRNnnnn.BMP file into the stock firmware's W25Q FAT volume - use
-        scope_screenshot to see the screen instead. MENU/UP/DOWN still navigate. So below
-        unsafe the mode cannot be changed from the panel: at --level bench use
-        scope_shell "mode scope" / "mode meter", at readonly ask the human. At unsafe
-        nothing but POWER is filtered: change mode with MENU, LEFT/RIGHT on the Mode
-        row, MENU, and do not confirm those rows unless the human asked for it. Take a
-        screenshot afterwards to see the effect."""
+        select, LEFT/RIGHT change a value row in place (RIGHT also opens a submenu), OK
+        opens a submenu, steps a value or runs a tool, a confirm row fires only on OK, OK
+        (any other key cancels), MENU goes back and at the top closes the menu. Change mode
+        with MENU, LEFT/RIGHT on the Mode row, MENU. Below --level unsafe the menu works
+        except for the rows the firmware marks dangerous - today "Startup on boot" erases
+        and rewrites an MCU flash sector, "Firmware update" reboots the scope (ending the
+        session; guest builds label it "Reboot"), "Reset settings" erases the saved
+        settings: OK is refused on them (armed or not), and LEFT/RIGHT too on a marked
+        value row. scope_info's "menu" shows the selected row, whether it is dangerous and
+        whether OK and LEFT/RIGHT are allowed there. Each key is judged on the row the
+        scope has really reached: the server waits until the scope has handled the keys
+        before it. A person pressing the panel between that check and the press can still
+        move the selection. On firmware that does not report the menu focus, OK, LEFT and
+        RIGHT are refused anywhere in the menu below unsafe (older images' Settings menu
+        rewrote that flash sector on LEFT/RIGHT and ran an hour-long "FPGA SPI Scanner" on
+        OK); there change mode with scope_shell "mode scope" / "mode meter" at --level
+        bench, or ask the human. Also below unsafe, SAVE is refused unless the scope is in
+        meter mode (STATUS mode 1, where it only toggles the debug overlay): in scope mode
+        it writes a SCRNnnnn.BMP file into the stock firmware's W25Q FAT volume - use
+        scope_screenshot to see the screen instead. At unsafe nothing but POWER is
+        filtered: do not fire those rows unless the human asked for it.
+        Take a screenshot afterwards to see the effect."""
         return expected(lambda: session.press(buttons))()
 
     @mcp.tool(annotations=read_only)
@@ -395,8 +591,10 @@ def parse_args(argv=None) -> argparse.Namespace:
                          "unsafe (whole shell, human watching). scope_shell never sends "
                          f"{NEVER_SHELL_WHAT} at any level, and scope_press refuses POWER; "
                          "below unsafe it also refuses SAVE outside meter mode (a W25Q "
-                         "file write) and OK/LEFT/RIGHT in the Settings menu (Startup on "
-                         "Boot flash write, Firmware Update reboot to DFU).")
+                         "file write) and, in the device menu, the keys that would fire a "
+                         "row the firmware marks dangerous (Startup on boot flash write, "
+                         "Firmware update reboot, Reset settings); firmware without "
+                         "GET_FOCUS gets OK/LEFT/RIGHT refused anywhere in the menu.")
     ap.add_argument("--allow-raw-shell", action="store_true",
                     help="deprecated alias for --level unsafe")
     a = ap.parse_args(argv)
