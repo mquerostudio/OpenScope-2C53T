@@ -61,6 +61,21 @@ SHADOW_PALETTE_RGB565 = (
 )
 
 
+def parse_screen_palette(line: str) -> tuple[int, ...] | None:
+    """A "SCREENPAL c0 .. c15" line (firmware 2026-10-05+: the active theme's
+    palette, sent before the dump header) as 16 RGB565 ints, else None."""
+    parts = line.strip().split()
+    if len(parts) != 17 or parts[0] != "SCREENPAL":
+        return None
+    try:
+        values = tuple(int(p, 16) for p in parts[1:])
+    except ValueError:
+        return None
+    if any(len(p) != 4 for p in parts[1:]):
+        return None
+    return values
+
+
 class SerialError(RuntimeError):
     """Raised for serial setup and communication failures."""
 
@@ -730,10 +745,13 @@ def parse_screen_dump(text: str) -> tuple[int, int, int, int, str, list[list[int
     header = None
     rows: list[list[int]] = []
     dump_format = "rgb565"
+    palette: tuple[int, ...] = SHADOW_PALETTE_RGB565
 
     for line in text.splitlines():
         if line.startswith("SCREENDUMP "):
             header = line
+        elif line.startswith("SCREENPAL"):
+            palette = parse_screen_palette(line) or palette
 
     if header is None:
         raise ValueError("screen dump response has no SCREENDUMP header")
@@ -791,7 +809,7 @@ def parse_screen_dump(text: str) -> tuple[int, int, int, int, str, list[list[int
             pixels = []
             for item in payload:
                 try:
-                    pixels.append(SHADOW_PALETTE_RGB565[int(item, 16)])
+                    pixels.append(palette[int(item, 16)])
                 except (ValueError, IndexError) as exc:
                     raise ValueError(f"bad indexed4 nibble in ROW {row_index}: {item!r}") from exc
         else:
@@ -836,7 +854,10 @@ def parse_screenbin_header(line: bytes) -> tuple[int, int, int, int, str, int, i
     return x, y, w, h, dump_format, payload_len, crc32
 
 
-def unpack_indexed4_payload(width: int, height: int, payload: bytes) -> list[list[int]]:
+def unpack_indexed4_payload(
+    width: int, height: int, payload: bytes, palette: tuple[int, ...] | None = None
+) -> list[list[int]]:
+    pal = SHADOW_PALETTE_RGB565 if palette is None else palette
     row_len = (width + 1) // 2
     if len(payload) != row_len * height:
         raise ValueError(f"indexed4 payload size {len(payload)} does not match {width}x{height}")
@@ -846,9 +867,9 @@ def unpack_indexed4_payload(width: int, height: int, payload: bytes) -> list[lis
         row_bytes = payload[row_index * row_len : (row_index + 1) * row_len]
         row: list[int] = []
         for byte in row_bytes:
-            row.append(SHADOW_PALETTE_RGB565[byte >> 4])
+            row.append(pal[byte >> 4])
             if len(row) < width:
-                row.append(SHADOW_PALETTE_RGB565[byte & 0x0F])
+                row.append(pal[byte & 0x0F])
         rows.append(row)
     return rows
 
@@ -863,8 +884,12 @@ def run_screen_dumpbin(
         serial.drain()
         serial.write_line(command)
         header = None
+        palette = None
         while header is None:
             line = serial.read_line(timeout)
+            if line.strip().startswith(b"SCREENPAL"):
+                palette = parse_screen_palette(line.decode("ascii", errors="replace"))
+                continue
             if line.strip().startswith(b"SCREENBIN "):
                 header = line
                 break
@@ -883,7 +908,7 @@ def run_screen_dumpbin(
         if b"SCREENBIN END" not in trailer:
             raise ValueError("screen dumpbin trailer missing SCREENBIN END")
 
-    rows = unpack_indexed4_payload(w, h, payload)
+    rows = unpack_indexed4_payload(w, h, payload, palette)
     return x, y, w, h, dump_format, rows
 
 

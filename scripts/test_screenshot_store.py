@@ -10,10 +10,15 @@ WHAT THIS ADDS TO firmware/tests/test_screenshot_store.c
    ref_* helpers) and requires both files to decode to the shadows that were
    saved. A spec misreading shared by the writer and the C-side reader cannot
    pass this.
-2. Palette agreement. The BMP palette is lcd.c's lcd_shadow_palette[]; the
-   host decoders (scripts/screenshot.py, tools/openscope_host/.../screen.py)
-   and the C suite carry copies. All four must be the same 16 colours, or a
-   saved BMP and a `screen dumpbin` of the same frame stop matching.
+2. Palette agreement. The BMP palette is the ACTIVE THEME's palette since
+   2026-10-05 (lcd_shadow_palette565(); before theme_init() lcd.c's fixed
+   lcd_shadow_palette[]). `screen dumpbin` / `screen dump` send it first as a
+   SCREENPAL line and the host decoders use it; their copies of the fixed
+   table (scripts/screenshot.py, tools/openscope_host/.../screen.py,
+   scripts/openscope_live_debug.py) and the C suite's are the fallback and
+   must equal lcd.c's, or a saved BMP and a dump of the same frame from older
+   firmware stop matching. The SCREENPAL ordering (before the header, inside
+   the freeze) has its own negative controls.
 3. Mutations, same method as test_usb_evidence.py: copy the sources, weaken one
    guard, rebuild, and REQUIRE the C suite to go red. A mutant that still
    passes, a substitution string that is no longer found, and a mutant that
@@ -364,6 +369,84 @@ class ScreenshotStoreTests(unittest.TestCase):
         self.assertEqual(palette_from_py(REPO / "scripts" / "screenshot.py"), lcd)
         self.assertEqual(palette_from_py(REPO / "tools" / "openscope_host" / "openscope" / "screen.py"), lcd)
         self.assertEqual(palette_from_c_test(), lcd)
+        live = (REPO / "scripts" / "openscope_live_debug.py").read_text()
+        m = re.search(r"SHADOW_PALETTE_RGB565\s*=\s*\((.*?)\)", live, re.S)
+        self.assertEqual([int(x, 16) for x in re.findall(r"0x[0-9A-Fa-f]+", m.group(1))], lcd)
+
+    # ── the palette follows the theme (UX phase 2, 2026-10-05) ──────────────
+    # The shadow quantises to the ACTIVE theme's palette, so the fixed table
+    # above is only the pre-theme / old-firmware fallback. The dumps must say
+    # which palette drew them, and the hosts must use what they say.
+
+    @staticmethod
+    def dump_sends_palette_first(src: str, func: str, header: str) -> bool:
+        """In `func`, screen_send_palette() runs before the `header` printf
+        (and, for dumpbin, inside the freeze, so the frame cannot change
+        theme between the palette line and the pixels)."""
+        start = src.index("static void %s(" % func)
+        end = src.index("\nstatic ", start + 1)
+        body = src[start:end]
+        if "screen_send_palette();" not in body or header not in body:
+            return False
+        p, h = body.index("screen_send_palette();"), body.index(header)
+        if p > h:
+            return False
+        if "ui_freeze_begin()" in body and body.index("ui_freeze_begin()") > p:
+            return False
+        return True
+
+    def test_dumps_send_the_active_palette_first(self):
+        usb = (FW / "src" / "drivers" / "usb_debug.c").read_text()
+        self.assertTrue(self.dump_sends_palette_first(usb, "cmd_screen_dumpbin", '"SCREENBIN x='))
+        self.assertTrue(self.dump_sends_palette_first(usb, "cmd_screen_dump", '"SCREENDUMP x='))
+        helper = usb[usb.index("static void screen_send_palette(void)"):]
+        helper = helper[:helper.index("\n}\n")]
+        self.assertIn("lcd_shadow_palette565()", helper)
+        self.assertIn('"SCREENPAL"', helper)
+        lcd = (FW / "src" / "drivers" / "lcd.c").read_text()
+        # the shadow's index lookup and the BMP/dump palette are the same table
+        self.assertIn("theme_active_palette ? theme_active_palette : lcd_shadow_palette", lcd)
+        self.assertRegex(lcd, r"lcd_shadow_palette565\(void\)\s*\{\s*return lcd_shadow_active_palette\(\);")
+        self.assertRegex(lcd, r"uint16_t p = pal\[i\];")
+
+    def test_palette_order_check_can_fail(self):
+        usb = (FW / "src" / "drivers" / "usb_debug.c").read_text()
+        start = usb.index("static void cmd_screen_dumpbin(")
+        end = usb.index("\nstatic ", start + 1)
+        body = usb[start:end]
+        call = "    screen_send_palette();\n"
+        self.assertEqual(body.count(call), 1)
+        without = body.replace(call, "", 1)
+        # mutant 1: the palette line sent AFTER the header
+        h = without.index('usb_debug_printf("SCREENBIN x=')
+        after = without.index(";\n", h) + 2
+        late = without[:after] + call + without[after:]
+        # mutant 2: sent before the freeze is taken
+        f = without.index("    const bool frozen = ui_freeze_begin();\n")
+        early = without[:f] + call + without[f:]
+        # mutant 3: not sent at all
+        for name, mutant in (("after header", late), ("before freeze", early), ("dropped", without)):
+            with self.subTest(name):
+                src = usb[:start] + mutant + usb[end:]
+                self.assertFalse(self.dump_sends_palette_first(src, "cmd_screen_dumpbin", '"SCREENBIN x='))
+
+    def test_screenshot_py_decodes_with_the_sent_palette(self):
+        try:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("screenshot_mod", REPO / "scripts" / "screenshot.py")
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        except ImportError as e:            # pyserial / Pillow absent
+            self.skipTest(f"screenshot.py needs {e.name}")
+        pal = [0xF79D] + [0x0001 * i for i in range(1, 16)]
+        buf = b"noise\r\nSCREENPAL" + b"".join(b" %04X" % c for c in pal) + b"\r\n"
+        self.assertEqual(mod.parse_palette(buf), pal)
+        self.assertIsNone(mod.parse_palette(b"SCREENPAL 0000 FFFF\r\n"))
+        img = mod.to_image(2, 1, bytes([0x0F]), mod.parse_palette(buf))
+        self.assertEqual(img.getpixel((0, 0)), mod.rgb(0xF79D))     # theme background, index 0
+        self.assertEqual(img.getpixel((1, 0)), mod.rgb(pal[15]))
+        old = mod.to_image(2, 1, bytes([0x0F]))                      # no SCREENPAL: fixed table
+        self.assertEqual(old.getpixel((0, 0)), mod.rgb(mod.PALETTE_565[0]))
 
     def test_makefile_target_exists(self):
         mk = (FW / "Makefile").read_text()

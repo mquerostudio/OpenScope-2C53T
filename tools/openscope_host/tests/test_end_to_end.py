@@ -696,20 +696,28 @@ class TestRound6(unittest.TestCase):
         self.assertNotIsInstance(cm.exception, Nak)
 
 
-def _dumpbin(data, hdr_crc, trailer_crc):
+def _dumpbin(data, hdr_crc, trailer_crc, palette=None):
     import zlib  # noqa: F401
     t = b"" if trailer_crc is None else (b" crc32=%08X" % trailer_crc)
-    return (b"SCREENBIN x=0 y=0 w=4 h=2 format=indexed4 len=%d crc32=%08X\r\n" % (len(data), hdr_crc)
+    pal = b"" if palette is None else (
+        b"SCREENPAL" + b"".join(b" %04X" % c for c in palette) + b"\r\n")
+    return (pal + b"SCREENBIN x=0 y=0 w=4 h=2 format=indexed4 len=%d crc32=%08X\r\n" % (len(data), hdr_crc)
             + data + b"\r\nSCREENBIN END" + t + b"\r\n")
 
 
 class TestScreenshot(unittest.TestCase):
     DATA = bytes([0x01, 0x23, 0x45, 0xAA])                       # contains 0xAA on purpose
 
-    def capture(self, hdr_ok, trailer):
+    # A theme palette (firmware 2026-10-05+ sends it as SCREENPAL): index 0 is
+    # the theme's background, not the fixed table's black.
+    THEME_PAL = [0xF79D, 0xE6FA, 0xA4F2, 0x6B4C, 0x1235, 0xB0CD, 0xB2A0, 0x6976,
+                 0x18C3, 0x5289, 0x0AB6, 0x1AF7, 0xC0C3, 0x8AC0, 0x1BC6, 0x0000]
+
+    def capture(self, hdr_ok, trailer, palette=None):
         import zlib
         crc = zlib.crc32(self.DATA) & 0xFFFFFFFF
-        reply = _dumpbin(self.DATA, crc if hdr_ok else crc ^ 1, trailer if trailer != "ok" else crc)
+        reply = _dumpbin(self.DATA, crc if hdr_ok else crc ^ 1, trailer if trailer != "ok" else crc,
+                         palette)
         dev = device()
         with mock.patch.object(FakeLink, "_shell_reply", staticmethod(
                 lambda line: reply if line.startswith("screen dumpbin") else b"?\r\n")):
@@ -726,6 +734,28 @@ class TestScreenshot(unittest.TestCase):
     def test_transport_corruption_is_refused(self):
         with self.assertRaises(DeviceError):
             self.capture(hdr_ok=False, trailer=0x12345678)
+
+    def test_palette_line_is_used_for_the_colours(self):
+        from openscope.screen import PALETTE_565, rgb, to_rgb_bytes
+        s = self.capture(hdr_ok=True, trailer="ok", palette=self.THEME_PAL)
+        self.assertEqual(s.palette, self.THEME_PAL)
+        px = to_rgb_bytes(s.w, s.h, s.indexed4, s.palette)
+        self.assertEqual(px[0:3], bytes(rgb(self.THEME_PAL[0])))      # index 0 = paper
+        self.assertNotEqual(px[0:3], bytes(rgb(PALETTE_565[0])))       # not the fixed black
+        # torn frames carry it too
+        self.assertEqual(self.capture(hdr_ok=False, trailer="ok", palette=self.THEME_PAL).palette,
+                         self.THEME_PAL)
+
+    def test_no_palette_line_falls_back_to_the_fixed_table(self):
+        from openscope.screen import PALETTE_565, rgb, to_rgb_bytes
+        s = self.capture(hdr_ok=True, trailer="ok")
+        self.assertIsNone(s.palette)
+        self.assertEqual(to_rgb_bytes(s.w, s.h, s.indexed4, s.palette)[0:3], bytes(rgb(PALETTE_565[0])))
+
+    def test_palette_parser_refuses_a_short_line(self):
+        from openscope.screen import parse_palette
+        self.assertIsNone(parse_palette(b"SCREENPAL 0000 FFFF\r\n"))
+        self.assertEqual(parse_palette(b"x\r\nSCREENPAL" + b" 0001" * 16 + b"\r\n"), [1] * 16)
 
     def test_old_firmware_without_trailer_still_fails_closed(self):
         with self.assertRaises(DeviceError):

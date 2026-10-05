@@ -22,9 +22,11 @@ class FakeSerial:
     header: bytes = b""
     payload: bytes = b""
     trailer: bytes = b"\r\nSCREENBIN END\r\n> "
+    pre_lines: tuple[bytes, ...] = ()   # lines before the header (SCREENPAL)
 
     def __init__(self, port: str, baud: int, read_timeout: float) -> None:
         self.written: list[str] = []
+        self._pre = list(self.pre_lines)
 
     def __enter__(self) -> "FakeSerial":
         return self
@@ -39,6 +41,8 @@ class FakeSerial:
         self.written.append(text)
 
     def read_line(self, timeout: float) -> bytes:
+        if self._pre:
+            return self._pre.pop(0)
         return self.header
 
     def read_exact(self, length: int, timeout: float) -> bytes:
@@ -203,6 +207,36 @@ class ScreenDumpBinTests(unittest.TestCase):
                 openscope_live_debug.SHADOW_PALETTE_RGB565[0x4],
             ],
         ])
+
+    def test_dumpbin_uses_the_screenpal_line(self) -> None:
+        pal = [0xF79D, 0xE6FA, 0xA4F2, 0x6B4C, 0x1235, 0xB0CD, 0xB2A0, 0x6976,
+               0x18C3, 0x5289, 0x0AB6, 0x1AF7, 0xC0C3, 0x8AC0, 0x1BC6, 0x0000]
+        payload = bytes([0x01, 0x30])
+        crc = zlib.crc32(payload) & 0xFFFFFFFF
+        FakeSerial.payload = payload
+        FakeSerial.header = (
+            f"SCREENBIN x=0 y=0 w=4 h=1 format=indexed4 len=2 crc32={crc:08X}\r\n"
+        ).encode("ascii")
+        FakeSerial.pre_lines = (
+            ("SCREENPAL" + "".join(f" {c:04X}" for c in pal) + "\r\n").encode("ascii"),
+        )
+        try:
+            _, _, _, _, _, rows = openscope_live_debug.run_screen_dumpbin(
+                "/dev/fake", 115200, "screen dumpbin 0 0 4 1", 1.0
+            )
+        finally:
+            FakeSerial.pre_lines = ()
+        self.assertEqual(rows, [[pal[0], pal[1], pal[3], pal[0]]])
+        # and the fixed table is NOT what was used
+        self.assertNotEqual(rows[0][0], openscope_live_debug.SHADOW_PALETTE_RGB565[0])
+
+    def test_text_dump_uses_the_screenpal_line(self) -> None:
+        pal = list(range(0x100, 0x110))
+        text = ("SCREENPAL" + "".join(f" {c:04X}" for c in pal) + "\r\n"
+                "SCREENDUMP x=0 y=0 w=3 h=1 format=indexed4\r\nROW 0 0F2\r\n")
+        *_, rows = openscope_live_debug.parse_screen_dump(text)
+        self.assertEqual(rows, [[pal[0], pal[15], pal[2]]])
+        self.assertIsNone(openscope_live_debug.parse_screen_palette("SCREENPAL 0000"))
 
     def test_dumpbin_crc_mismatch_fails_loudly(self) -> None:
         FakeSerial.payload = b"\x12\x34"

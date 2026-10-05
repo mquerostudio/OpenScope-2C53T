@@ -211,10 +211,14 @@ void lcd_set_orientation(uint8_t madctl);
 #define LCD_SHADOW_STRIDE  ((LCD_WIDTH + 1) / 2)
 #define LCD_SHADOW_HEIGHT  LCD_HEIGHT
 const uint8_t *lcd_shadow_bits(void);
-/* The 16 RGB565 colours the shadow's 4-bit indices stand for, in index order.
- * screenshot_store.c writes them as the BMP palette; scripts/screenshot.py and
- * tools/openscope_host/openscope/screen.py carry a copy (PALETTE_565) that
- * scripts/test_screenshot_store.py keeps equal to this table. */
+/* The 16 RGB565 colours the shadow's 4-bit indices stand for, in index order:
+ * the ACTIVE THEME's palette (theme_t.palette), or lcd.c's fixed
+ * lcd_shadow_palette[] before theme_init(). screenshot_store.c writes them as
+ * the BMP palette and `screen dumpbin` / `screen dump` send them first as a
+ * "SCREENPAL" line; the host decoders (scripts/screenshot.py,
+ * tools/openscope_host/openscope/screen.py, scripts/openscope_live_debug.py)
+ * use that line and fall back to their copy of the fixed table (PALETTE_565),
+ * which scripts/test_screenshot_store.py keeps equal to lcd.c's. */
 const uint16_t *lcd_shadow_palette565(void);
 void lcd_shadow_clear(void);
 void lcd_shadow_set_page(uint16_t y);

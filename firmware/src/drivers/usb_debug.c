@@ -2312,6 +2312,33 @@ static void cmd_scope_trig2(const char *args)
                      code, code, (unsigned long)(mv / 1000), (unsigned long)(mv % 1000));
 }
 
+/* "SCREENPAL c0 c1 ... c15": the RGB565 colour of each 4-bit shadow index,
+ * in index order, as 4 hex digits -- the palette of the theme that drew the
+ * frame (lcd_shadow_palette565()). Sent before the SCREENDUMP / SCREENBIN
+ * header, on its own line, so a host older than it skips it as noise (every
+ * reader looks for the header) and a newer one decodes the real colours
+ * instead of assuming the fixed table. */
+static void screen_send_palette(void)
+{
+    const uint16_t *pal = lcd_shadow_palette565();
+    char line[10 + 16 * 5 + 3];
+    size_t n = 0;
+    static const char hexd[] = "0123456789ABCDEF";
+    memcpy(line, "SCREENPAL", 9);
+    n = 9;
+    for (uint32_t i = 0; i < 16; i++) {
+        line[n++] = ' ';
+        line[n++] = hexd[(pal[i] >> 12) & 0xF];
+        line[n++] = hexd[(pal[i] >> 8) & 0xF];
+        line[n++] = hexd[(pal[i] >> 4) & 0xF];
+        line[n++] = hexd[pal[i] & 0xF];
+    }
+    line[n++] = '\r';
+    line[n++] = '\n';
+    line[n] = '\0';
+    usb_send_str(line);
+}
+
 static void cmd_screen_dump(const char *args)
 {
     char buf[64];
@@ -2373,6 +2400,7 @@ parsed_screen_args:
         return;
     }
 
+    screen_send_palette();
     usb_debug_printf("SCREENDUMP x=%lu y=%lu w=%lu h=%lu format=%s\r\n",
                      x, y, w, h, "indexed4");
 
@@ -2490,6 +2518,7 @@ static void cmd_screen_dumpbin(const char *args)
         crc = crc32_update(crc, out_row, row_len);
     }
 
+    screen_send_palette();
     usb_debug_printf("SCREENBIN x=%lu y=%lu w=%lu h=%lu format=indexed4 len=%lu crc32=%08lX\r\n",
                      x, y, w, h, len, crc);
 

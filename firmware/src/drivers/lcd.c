@@ -16,6 +16,7 @@
  */
 
 #include "lcd.h"
+#include "theme.h"   /* theme_active_palette: the shadow quantises to the theme */
 
 #include <stdbool.h>
 
@@ -145,7 +146,13 @@ static uint32_t lcd_shadow_pos;
 static uint16_t lcd_shadow_last_color;
 static uint8_t lcd_shadow_last_index;
 static bool lcd_shadow_last_valid;
+static const uint16_t *lcd_shadow_last_pal;
 
+/* The palette before theme_init() (boot splash, early fault screens) and the
+ * one a host assumes when a dump carries no SCREENPAL line (firmware older
+ * than 2026-10-05). scripts/test_screenshot_store.py keeps the host copies
+ * equal to it. Once a theme is set, the shadow quantises to THAT theme's
+ * palette (theme.h, theme_t.palette) instead. */
 static const uint16_t lcd_shadow_palette[16] = {
     COLOR_BLACK,
     COLOR_WHITE,
@@ -165,9 +172,16 @@ static const uint16_t lcd_shadow_palette[16] = {
     COLOR_UI_BG,
 };
 
+static const uint16_t *lcd_shadow_active_palette(void)
+{
+    return theme_active_palette ? theme_active_palette : lcd_shadow_palette;
+}
+
 static uint8_t lcd_shadow_palette_index(uint16_t color)
 {
-    if (lcd_shadow_last_valid && color == lcd_shadow_last_color) {
+    const uint16_t *pal = lcd_shadow_active_palette();
+    if (lcd_shadow_last_valid && color == lcd_shadow_last_color &&
+        pal == lcd_shadow_last_pal) {
         return lcd_shadow_last_index;
     }
 
@@ -178,7 +192,7 @@ static uint8_t lcd_shadow_palette_index(uint16_t color)
     int32_t b = (int32_t)(color & 0x1F);
 
     for (uint8_t i = 0; i < 16; i++) {
-        uint16_t p = lcd_shadow_palette[i];
+        uint16_t p = pal[i];
         int32_t pr = (int32_t)((p >> 11) & 0x1F);
         int32_t pg = (int32_t)((p >> 5) & 0x3F);
         int32_t pb = (int32_t)(p & 0x1F);
@@ -195,6 +209,7 @@ static uint8_t lcd_shadow_palette_index(uint16_t color)
     }
     lcd_shadow_last_color = color;
     lcd_shadow_last_index = best;
+    lcd_shadow_last_pal = pal;
     lcd_shadow_last_valid = true;
     return best;
 }
@@ -231,7 +246,7 @@ const uint8_t *lcd_shadow_bits(void)
 
 const uint16_t *lcd_shadow_palette565(void)
 {
-    return lcd_shadow_palette;
+    return lcd_shadow_active_palette();
 }
 
 void lcd_shadow_clear(void)

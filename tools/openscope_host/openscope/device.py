@@ -15,6 +15,7 @@ from typing import Callable, List, Optional, Tuple
 
 from . import proto
 from .link import FlushFailed, NoDevice, SerialLink
+from .screen import parse_palette
 
 
 class DeviceError(Exception):
@@ -260,6 +261,9 @@ class Screen:
     h: int
     indexed4: bytes     # 2 pixels per byte, high nibble first, rows padded to bytes
     torn: bool = False  # transport verified, but the screen changed during the capture
+    # RGB565 colour of each index, from the dump's SCREENPAL line (the theme
+    # that drew it); None = older firmware, decode with screen.PALETTE_565.
+    palette: Optional[List[int]] = None
 
 
 class Device:
@@ -588,6 +592,7 @@ class Device:
             if not m:
                 last = "no SCREENBIN header"
                 continue
+            pal = parse_palette(bytes(buf[:m.start()]))
             x, y, w, h, n = (int(m.group(i)) for i in range(1, 6))
             crc_hdr = int(m.group(6), 16)
             rest = bytearray(buf[m.end():])
@@ -605,9 +610,9 @@ class Device:
                 continue
             got = zlib.crc32(data) & 0xFFFFFFFF
             if got == crc_hdr:
-                return Screen(x, y, w, h, data)
+                return Screen(x, y, w, h, data, palette=pal)
             if end and end.group(1) and got == int(end.group(1), 16):
-                torn_frame = Screen(x, y, w, h, data, torn=True)
+                torn_frame = Screen(x, y, w, h, data, torn=True, palette=pal)
                 last = "screen changed during capture"
                 continue
             last = f"CRC mismatch (transport): got {got:08X}"

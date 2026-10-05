@@ -445,7 +445,7 @@ class ScopeSession:
             raise RuntimeError("scale must be 1..4")
         s = self._call(lambda dev: dev.screenshot())
         self.last_screenshot_torn = s.torn
-        return png_bytes(s.w, s.h, s.indexed4, scale)
+        return png_bytes(s.w, s.h, s.indexed4, scale, s.palette)
 
 
 def shell_tool_description(level: str) -> str:

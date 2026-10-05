@@ -52,7 +52,7 @@ def shot(dev, out, name, log):
     s = dev.screenshot()
     path = os.path.join(out, f"{name}.png")
     with open(path, "wb") as f:
-        f.write(png_bytes(s.w, s.h, s.indexed4, 2))
+        f.write(png_bytes(s.w, s.h, s.indexed4, 2, s.palette))
     log(f"  screenshot {name}: crc {zlib.crc32(s.indexed4) & 0xFFFFFFFF:08X}")
     return s.indexed4
 
