@@ -104,6 +104,55 @@ static void open_menu_at(ui_menu_entry_t where)
     ui_menu_open(where);
 }
 
+/* SAVE in scope mode, every view (the time view included -- until the merge
+ * with upstream 2026-10-05 the time view's key map answered "Screenshot: via
+ * USB only" and never reached the writer below, so the screenshot store was
+ * unreachable from the key that owns it).
+ *
+ * Screenshot: the LCD shadow as SCRNnnnn.BMP in FAT volume "2:"
+ * (util/screenshot_store.h). Queued, not called here: the display task runs
+ * it — the flash write chain needs ~1.1 KB of stack plus a 104 B exception
+ * frame, and this task has 384 words in all. Its popup reports what happened
+ * ("Saved SCRN0007.BMP", "No space", "FAT not writable", "Busy", "Write
+ * failed") and is never "Saved" without a file. One request at a time: a
+ * second press while one is queued or running is "Busy", not a second file
+ * of the same frame; a request the full queue refuses is given back and says
+ * so.
+ *
+ * FPGA_BENCH_SAVE_PC12 (upstream c130d3c; only the guest-warmtest* bench
+ * images define it): SAVE toggles the PC12 input-path relay for a live A/B
+ * instead. The release image (guest-coldtrace*) never does -- in v0.4.0 it
+ * did, through FPGA_WARM_HANDOFF_TEST, and left the volts/div calibration
+ * wrong until the next range change. Elsewhere PC12 stays reachable from the
+ * shell (`gpio set C12 0|1`). Returns the display command to send, 0 if the
+ * screenshot request already queued its own. */
+static uint8_t scope_save_key(QueueHandle_t dq)
+{
+#if defined(FPGA_BENCH_SAVE_PC12) && FPGA_BENCH_SAVE_PC12
+    (void)dq;
+    if (GPIOC->odt & (1U << 12)) {
+        GPIOC->clr = (1U << 12);
+        scope_show_popup("PC12: LOW");
+    } else {
+        GPIOC->scr = (1U << 12);
+        scope_show_popup("PC12: HIGH");
+    }
+    return DCMD_REDRAW_ALL;
+#else
+    uint8_t sc = DCMD_SCREENSHOT;
+    if (!screenshot_request()) {
+        scope_show_popup("Busy");
+        return DCMD_REDRAW_ALL;
+    }
+    if (xQueueSend(dq, &sc, 0) != pdTRUE) {
+        screenshot_request_cancel();
+        scope_show_popup("Busy");
+        return DCMD_REDRAW_ALL;
+    }
+    return 0u;
+#endif
+}
+
 /* CH1 / CH2 (every scope view). A press SELECTS the channel: the arrows'
  * V/div acts on it, and a function key that held the arrows gives them back
  * — the bottom bar's box moves, that is the feedback. Pressing the channel
@@ -382,14 +431,8 @@ static uint8_t scope_time_key(button_id_t b, scope_state_t *ss)
         scope_show_popup(pb);
         return DCMD_REDRAW_ALL;
 
-    case BTN_SAVE:
-        /* Nothing on the device writes a screenshot yet (piece 16): the only
-         * path is the USB `screen dump` (scripts/screenshot.py). This used to
-         * print "SAVED #n" over a write that never happened — and, in the
-         * warm-handoff builds, to toggle the PC12 relay, a bench A/B from
-         * 2026-08-12 that now lives only on the shell: `gpio set C12 0|1`. */
-        scope_show_popup("Screenshot: via USB only");
-        return DCMD_REDRAW_ALL;
+    /* BTN_SAVE never gets here: input_handle_button() routes it to
+     * scope_save_key(), which needs the display queue. */
 
     case BTN_OK:
         if (scope_mask_hold_active()) {
@@ -482,6 +525,11 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
             goto persist;
         }
 #endif
+        if (button == BTN_SAVE) {
+            cmd = scope_save_key(dq);
+            if (cmd != 0u) send_cmd(dq, cmd);
+            goto persist;
+        }
         cmd = scope_time_key(button, ss);
         send_cmd(dq, cmd);
         goto persist;
@@ -535,12 +583,8 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
     /* -- Save (screenshot) ---------------------------------------- */
 
     case BTN_SAVE:
-        /* The coldtrace bench builds (FPGA_WARM_HANDOFF_TEST) used to make
-         * SAVE toggle the PC12 input-routing relay here. Removed 2026-10-02
-         * (UX piece 16): SAVE is a screenshot in every build. PC12 stays
-         * reachable from the shell — `gpio set C12 0|1`, `gpio read C12` —
-         * which refuses unless PC12 is a plain output (the frontend init
-         * makes it push-pull, fpga.c). */
+        /* Scope mode: scope_save_key() (screenshot; PC12 A/B only in the
+         * FPGA_BENCH_SAVE_PC12 bench images). */
 #if defined(FPGA_PIN_SWEEP_BUILD) && FPGA_PIN_SWEEP_BUILD
         /* Bench build: SAVE runs the RECONFIG_N candidate pin sweep instead of
          * its normal action. Gated to a button and run from here — NOT from
@@ -558,23 +602,8 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
             meter_toggle_debug_overlay();
             send_cmd(dq, cmd);
         } else if (current_mode == MODE_OSCILLOSCOPE) {
-            /* Screenshot: the LCD shadow as SCRNnnnn.BMP in FAT volume "2:"
-             * (util/screenshot_store.h). Queued, not called here: the
-             * display task runs it — the flash write chain needs ~1.1 KB of
-             * stack plus a 104 B exception frame, and this task has 384
-             * words in all. Its popup reports what happened ("Saved
-             * SCRN0007.BMP", "No space", "FAT not writable", "Busy",
-             * "Write failed") and is never "Saved" without a file.
-             * One request at a time: a second press while one is queued or
-             * running is "Busy", not a second file of the same frame; a
-             * request the full queue refuses is given back and says so. */
-            uint8_t sc = DCMD_SCREENSHOT;
-            if (!screenshot_request()) {
-                scope_show_popup("Busy");
-            } else if (xQueueSend(dq, &sc, 0) != pdTRUE) {
-                screenshot_request_cancel();
-                scope_show_popup("Busy");
-            }
+            cmd = scope_save_key(dq);
+            if (cmd != 0u) send_cmd(dq, cmd);
         }
         /* Signal generator / Settings: SAVE does nothing. The result popup
          * is drawn only by the scope renderer, so a save there would write
