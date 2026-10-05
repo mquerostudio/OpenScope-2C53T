@@ -26,11 +26,15 @@ negative control that must come out the other way:
                 now SKIPs it as "stale" -- the criterion is unchanged)
   G  health     `missed` stays 0 throughout (every commit judged once)
   H  buttons    (shell `btn` injects into the key-scan queue) AUTO teaches to
-                READY; MOVE x2 reaches Position, where RIGHT moves the trigger
-                column and does NOT touch the mask (control); one more MOVE
+                READY; TRIGGER takes the arrows, where RIGHT moves the trigger
+                column and does NOT touch the mask (control); TRIGGER gives
+                them back; MOVE x4 (cursors Time, Volts, Both, then Mask)
                 reaches Mask, where UP x2 makes tol_v 12, RIGHT makes tol_h 3
                 and the trigger column does NOT move; SELECT toggles stop-on-
-                fail; a held fail is released by OK; AUTO clears to EMPTY
+                fail; a held fail is released by OK; AUTO clears to EMPTY.
+                Key map: the UX branch's (ux/phase-1-merge2), where the trigger
+                position lives under TRIGGER and Mask is MOVE's last stage --
+                upstream's original leg used MOVE x2 -> Position, MOVE -> Mask.
 
 Usage:  python3 scripts/mask_bench.py [--scope /dev/ttyACM0] [--jds /dev/ttyUSB0]
 Writes a log next to the other EXP captures when --log is given.
@@ -210,9 +214,9 @@ def main():
 
     # H -- the same controls from the buttons
     sc.cmd("mask clear"); sc.cmd("mask stop off"); sc.cmd("mask tol 8 2")
-    for _ in range(4):                               # normalise the MOVE stage
-        if status(sc)["focus"] == "vdiv":
-            break
+    for _ in range(8):                               # normalise: arrows on V/div
+        if status(sc)["focus"] == "vdiv":            # (never MENU: in the base
+            break                                    #  state it opens the menu)
         sc.cmd("btn move")
     sc.cmd("btn auto")
     t0 = time.time()
@@ -222,14 +226,15 @@ def main():
         s = status(sc)
     h_ok = s["state"] == "READY"
     msg = ["auto->%s" % s["state"]]
-    sc.cmd("btn move 2")                            # vdiv -> trig -> position
+    sc.cmd("btn trigger")                           # vdiv -> trigger (level/position)
     s = status(sc); x0 = hpos(sc)
     sc.cmd("btn right")
     s2 = status(sc); x1 = hpos(sc)
-    ctl = s["focus"] == "position" and x1 == (x0 or 0) + 16 and s2["tol"] == (8, 2)
+    ctl = s["focus"] == "trigger" and x1 == (x0 or 0) + 16 and s2["tol"] == (8, 2)
     msg.append("position: col %s->%s tol %s" % (x0, x1, s2["tol"]))
     sc.cmd("btn left")                               # put the column back
-    sc.cmd("btn move")
+    sc.cmd("btn trigger")                            # arrows back to V/div
+    sc.cmd("btn move 4")                             # cursors T, V, Both -> Mask
     s = status(sc)
     sc.cmd("btn up 2"); sc.cmd("btn right")
     s2 = status(sc); x2 = hpos(sc)

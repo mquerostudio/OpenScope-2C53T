@@ -8207,10 +8207,13 @@ static void mask_print_status(void)
     usb_debug_printf("stop-on-fail %s%s\r\n", s.stop_on_fail ? "ON" : "OFF",
                      s.hold ? "  -- HOLDING a failed record (mask run / OK to resume)" : "");
     {
-        /* Who owns the arrows (scope_state_t.focus, the UX key map). */
-        static const char *const FOCUS_NAMES[] = { "base", "trigger", "cursor", "mask" };
+        /* Who owns the arrows (scope_state_t.focus, the UX key map). The key
+         * stays upstream's "move-focus" so scripts/mask_bench.py parses it;
+         * "vdiv" is the base state (UP/DN = V/div, L/R = time/div), "trigger"
+         * holds the level (UP/DN) and the position (L/R). */
+        static const char *const FOCUS_NAMES[] = { "vdiv", "trigger", "cursor", "mask" };
         const uint8_t f = scope_state_get()->focus;
-        usb_debug_printf("arrow-focus %s\r\n",
+        usb_debug_printf("move-focus %s\r\n",
                          (f < sizeof(FOCUS_NAMES) / sizeof(FOCUS_NAMES[0])) ? FOCUS_NAMES[f] : "?");
     }
     usb_debug_printf("heap free %lu (min ever %lu)\r\n", (unsigned long)xPortGetFreeHeapSize(),
