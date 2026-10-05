@@ -108,6 +108,10 @@ typedef enum {
 extern volatile device_mode_t current_mode;
 extern volatile startup_mode_t startup_mode;
 extern volatile uint32_t      uptime_seconds;
+
+/* True while the input task waits for its next key: every key queued before
+ * has been handled (main.c; read by the remote GET_FOCUS). */
+bool input_task_idle(void);
 extern volatile uint8_t       active_channel;      /* 0=CH1, 1=CH2 (for scope adjustments) */
 extern volatile uint8_t       meter_submode;       /* 0-10: current meter sub-mode */
 extern volatile uint8_t       meter_layout;        /* 0=full, 1=chart, 2=stats, 3=fuse */

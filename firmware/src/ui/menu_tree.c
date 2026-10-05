@@ -103,6 +103,11 @@ enum {
 #define ACT(lbl, id)              { lbl, MENU_ROW_ACTION,  id, 0, NULL, NULL }
 #define CONF(lbl, id, what)       { lbl, MENU_ROW_CONFIRM, id, 0, NULL, what }
 #define INFO(lbl, id)             { lbl, MENU_ROW_INFO,    id, 0, NULL, NULL }
+/* MENU_F_DANGER (menu.h): rows whose effect writes MCU flash, reboots or
+ * erases saved data. The MCP server refuses OK on them (and LEFT/RIGHT on an
+ * ENUMD row) below --level unsafe; test_gate_premises.py checks the marking. */
+#define CONFD(lbl, id, what)      { lbl, MENU_ROW_CONFIRM, id, MENU_F_DANGER, NULL, what }
+#define ENUMD(lbl, id)            { lbl, MENU_ROW_ENUM,    id, MENU_F_DANGER, NULL, NULL }
 
 static const menu_row_t ch1_rows[] = {
     ENUMR("Enabled",      R_CH1_EN),
@@ -160,9 +165,9 @@ static const menu_row_t tools_rows[] = {
 static const menu_row_t sys_rows[] = {
     /* Consequence text chosen at run time: it names the mode it switches TO
      * (ui_menu_row_consequence). */
-    CONF("Startup on boot",  R_SYS_STARTUP, "Writes MCU flash"),
-    CONF(FWUPD_LABEL,        R_SYS_FWUPD,   FWUPD_CONSEQUENCE),
-    CONF("Reset settings",   R_SYS_RESET,   "Erases saved settings, back to defaults"),
+    CONFD("Startup on boot", R_SYS_STARTUP, "Writes MCU flash"),
+    CONFD(FWUPD_LABEL,       R_SYS_FWUPD,   FWUPD_CONSEQUENCE),
+    CONFD("Reset settings",  R_SYS_RESET,   "Erases saved settings, back to defaults"),
     ACT("About",             R_SYS_ABOUT),
     INFO("Battery",          R_SYS_BATT),
 };

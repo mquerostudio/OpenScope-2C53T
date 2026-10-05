@@ -59,6 +59,17 @@ typedef enum {
 /* ENUM rows: LEFT/RIGHT/OK stop at the first/last value instead of wrapping
  * (e.g. a trigger level, where +100 -> -100 would be a jump, not a step). */
 #define MENU_F_CLAMP  0x01u
+/* The row's own effect is one an agent must not trigger unattended: it
+ * writes MCU flash, reboots, powers off or erases saved data. What fires it
+ * follows from the kind (the grammar above): OK on a CONFIRM or ACTION row
+ * (OK, OK for CONFIRM), LEFT/RIGHT/OK on an ENUM row (a value change). The
+ * navigator ignores it; the remote protocol reports it for the selected row
+ * (GET_FOCUS, remote_protocol.md §3.8) and the MCP server refuses exactly
+ * those presses below --level unsafe. Set it on the row, where the row is
+ * defined (menu_tree.c), never derive it elsewhere: tools/openscope_host/
+ * tests/test_gate_premises.py fails when a row whose action or value change
+ * reaches a flash write, reboot or erase does not carry it. */
+#define MENU_F_DANGER 0x02u
 
 typedef struct menu_page menu_page_t;
 
@@ -67,7 +78,7 @@ typedef struct {
     const char        *label;
     uint8_t            kind;         /* menu_row_kind_t                      */
     uint8_t            id;           /* the caller's name for this row       */
-    uint8_t            flags;        /* MENU_F_*                             */
+    uint8_t            flags;        /* MENU_F_CLAMP | MENU_F_DANGER         */
     const menu_page_t *child;        /* SUBMENU only                         */
     const char        *consequence;  /* CONFIRM only: what the 2nd OK does   */
 } menu_row_t;

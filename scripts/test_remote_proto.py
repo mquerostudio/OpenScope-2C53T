@@ -238,6 +238,62 @@ MUTATIONS: tuple[Mutation, ...] = (
         old="    for (i = 0; i < blen; i++)\n        uart_write(b[i]);\n",
         new="",
     ),
+    # ── GET_FOCUS: what the MCP press gate decides OK on ──
+    Mutation(
+        name="focus: row kind hardcoded (a CONFIRM row reported as a submenu)",
+        old="    out[6] = f.row_kind;",
+        new="    out[6] = 0;",
+    ),
+    Mutation(
+        name="focus: ARMED flag dropped (a pending second OK hidden)",
+        old="    if (f.armed)           flags |= ESP_FOCUS_FLAG_ARMED;\n",
+        new="",
+    ),
+    Mutation(
+        name="focus: SETTLED claimed while the input task is still busy",
+        old="    if (f.settled)         flags |= ESP_FOCUS_FLAG_SETTLED;",
+        new="    flags |= ESP_FOCUS_FLAG_SETTLED;",
+    ),
+    Mutation(
+        name="focus: ROW_DANGER flag dropped (a flash-writing row reported as harmless)",
+        old="    if (f.danger)          flags |= ESP_FOCUS_FLAG_ROW_DANGER;\n",
+        new="",
+    ),
+    Mutation(
+        name="focus: greyed flag not derived from the reason",
+        old="    if (f.disabled_reason) flags |= ESP_FOCUS_FLAG_ROW_DISABLED;\n",
+        new="",
+    ),
+    Mutation(
+        name="focus: closed menu reports row kind 0 (submenu) instead of none",
+        old="    f.row_kind = ESP_FOCUS_KIND_NONE;       /* \"no row\" unless the provider names one */\n",
+        new="",
+    ),
+    Mutation(
+        name="focus: mode hardcoded",
+        old="    out[1] = f.current_mode;",
+        new="    out[1] = 0;",
+    ),
+    Mutation(
+        name="focus: no provider answers with an empty success",
+        old="    if (!focus_provider) {\n        esp_comm_send_nak(ESP_ERR_UNSUPPORTED);\n        return;\n    }",
+        new="    if (!focus_provider) {\n        esp_comm_send_ack();\n        return;\n    }",
+    ),
+    Mutation(
+        name="focus: payload length unchecked",
+        old="    if (pkt->payload_len != 0) {\n        esp_comm_send_nak(ESP_ERR_BAD_LENGTH);\n        return;\n    }\n    if (!focus_provider) {",
+        new="    if (!focus_provider) {",
+    ),
+    Mutation(
+        name="focus: string cap removed (stack overflow in handle_get_focus)",
+        old="    if (n > cap) n = cap;\n    p[0] = (uint8_t)n;\n    if (n) memcpy(p + 1, str, n);\n    return (uint16_t)(n + 1);",
+        new="    (void)cap;\n    p[0] = (uint8_t)n;\n    if (n) memcpy(p + 1, str, n);\n    return (uint16_t)(n + 1);",
+    ),
+    Mutation(
+        name="focus: request not dispatched (answered UNKNOWN_CMD like an old image)",
+        old="    case ESP_CMD_GET_FOCUS:         handle_get_focus(pkt); break;\n",
+        new="",
+    ),
     Mutation(
         name="router passes frame bytes to the shell",
         old="        if (!esp_comm_rx_in_frame() && b != ESP_SYNC_BYTE)\n            continue;",

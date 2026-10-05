@@ -8886,6 +8886,57 @@ static esp_meter_result_t remote_meter(esp_meter_snapshot_t *m)
     return ESP_METER_OK;
 }
 
+/* GET_FOCUS (remote_protocol.md, "GET_FOCUS"): what the next OK would act
+ * on, so the MCP server can refuse the presses that would fire a row marked
+ * MENU_F_DANGER (Startup on boot, Firmware update, Reset settings) instead
+ * of the whole menu.
+ *
+ * Read with the scheduler suspended: the input task (priority 4) rewrites the
+ * navigator while this task (priority 2) reads it, and a torn depth/sel pair
+ * would name a row that is not the one selected. Everything called here is a
+ * read of RAM or of the const tree — nothing blocks and nothing acts. The
+ * strings handed over are the tree's own flash strings, valid after resume.
+ *
+ * `settled` is input_task_idle() read in the same window: when it is true,
+ * every key queued before this request (a remote BUTTON is ACKed once queued)
+ * has been handled, so the snapshot is the state the next key will meet. */
+_Static_assert((int)MENU_ROW_SUBMENU == ESP_FOCUS_KIND_SUBMENU &&
+               (int)MENU_ROW_ENUM == ESP_FOCUS_KIND_ENUM &&
+               (int)MENU_ROW_ACTION == ESP_FOCUS_KIND_ACTION &&
+               (int)MENU_ROW_CONFIRM == ESP_FOCUS_KIND_CONFIRM &&
+               (int)MENU_ROW_INFO == ESP_FOCUS_KIND_INFO,
+               "FOCUS row kinds mirror menu_row_kind_t");
+
+static void remote_focus(esp_focus_snapshot_t *f)
+{
+    vTaskSuspendAll();
+    f->settled      = input_task_idle();
+    f->current_mode = (uint8_t)current_mode;
+    if (current_mode == MODE_SETTINGS) {
+        const menu_nav_t *mn = ui_menu_nav();
+        f->screen      = ui_menu_screen();
+        f->return_mode = (uint8_t)ui_menu_return_mode();
+        if (menu_is_open(mn)) {
+            const menu_page_t *pg = menu_current_page(mn);
+            const menu_row_t  *r  = menu_selected_row(mn);
+            f->menu_open = true;
+            f->depth     = mn->depth;
+            f->row       = menu_selected(mn);
+            f->armed     = menu_is_armed(mn);
+            if (pg != NULL) f->page_title = pg->title;
+            if (r != NULL) {
+                f->row_kind        = r->kind;
+                f->row_id          = r->id;
+                f->row_label       = r->label;
+                f->consequence     = ui_menu_row_consequence(r);  /* NULL unless CONFIRM */
+                f->disabled_reason = ui_menu_row_disabled(r);
+                f->danger          = (r->flags & MENU_F_DANGER) != 0u;
+            }
+        }
+    }
+    (void)xTaskResumeAll();
+}
+
 /* GET_WAVEFORM (§3.4/§3.5): a coherent copy of the committed record, never
  * the live buffer and never the demo trace.
  *
@@ -9061,6 +9112,7 @@ static void vUsbDebugTask(void *pvParameters)
     esp_comm_set_button_injector(button_scan_inject);
     esp_comm_set_meter_provider(remote_meter);
     esp_comm_set_waveform_provider(remote_waveform);
+    esp_comm_set_focus_provider(remote_focus);
 
     for (;;) {
         bool did_work = false;

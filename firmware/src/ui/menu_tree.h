@@ -11,8 +11,9 @@
  * overlay as a mode rather than a flag is the least invasive choice: every
  * renderer and every `current_mode` test in fpga.c / usb_debug.c already knows
  * what MODE_SETTINGS means, and the remote STATUS byte keeps reporting 3
- * ("settings") while the menu is up, which is what the host-side MCP filter
- * (tools/openscope_host mcp_server.py) keys its refusal of OK/LEFT/RIGHT on.
+ * ("settings") while the menu is up; GET_FOCUS reports the selected row and its
+ * MENU_F_DANGER mark, which the host-side MCP filter (tools/openscope_host
+ * mcp_server.py) refuses OK (and a dangerous value change) on.
  * While the menu covers the screen the scope is not DRAWN and its display-
  * task heartbeat stops (main.c), and the meter is not polled (fpga.c polls
  * only in MODE_MULTIMETER). Acquisition itself is NOT stopped in warm-handoff
