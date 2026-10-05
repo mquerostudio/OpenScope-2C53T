@@ -850,6 +850,34 @@ static void test_mode_row(void)
 }
 
 
+/* "Teach from trace" greyed: broken = the rule before the review, which
+ * only knew about a teach already running. */
+static const char *teach_disabled_ignoring_mode(uint8_t return_mode, mask_pf_state_t st)
+{
+    (void)return_mode;
+    return (st == MASK_PF_TEACHING) ? menu_note(MENU_NOTE_MASK_TEACHING) : NULL;
+}
+
+static int teach_disabled_misses(const char *(*fn)(uint8_t, mask_pf_state_t))
+{
+    int bad = 0;
+    const mask_pf_state_t sts[] = { MASK_PF_EMPTY, MASK_PF_TEACHING, MASK_PF_READY };
+    for (uint8_t mode = 0; mode < 4u; mode++) {          /* scope, meter, siggen, settings */
+        for (unsigned i = 0; i < 3u; i++) {
+            const char *why = fn(mode, sts[i]);
+            if (mode != 0u) {
+                /* Off the scope: always greyed, and the reason says where. */
+                if (why == NULL || strcmp(why, "Teach from the scope") != 0) bad++;
+            } else if (sts[i] == MASK_PF_TEACHING) {
+                if (why == NULL || strstr(why, "Teaching") == NULL) bad++;
+            } else if (why != NULL) {
+                bad++;                                   /* scope, idle: usable */
+            }
+        }
+    }
+    return bad;
+}
+
 /* Tools > Mask: the pure half of the rows (menu_values.c). */
 static const char *teach_footer_ignoring_ack(bool acked, const char *refusal)
 {
@@ -900,6 +928,15 @@ static void test_mask_rows(void)
     CHECK(strcmp(menu_mask_status_value(MASK_PF_READY, 8, 8, true, 123456u, buf, sizeof buf),
                  "HELD  9999 fail") == 0, "held, bounded: \"%s\"", buf);
     CHECK(row_fits("Status", buf), "status width");
+
+    /* Teach from trace: only when the menu returns into the scope. */
+    CHECK(teach_disabled_misses(menu_mask_teach_disabled) == 0,
+          "Teach greyed wrongly (%d cases)", teach_disabled_misses(menu_mask_teach_disabled));
+    CHECK(teach_disabled_misses(teach_disabled_ignoring_mode) > 0,
+          "negative control: a rule ignoring the return mode must be caught (%d)",
+          teach_disabled_misses(teach_disabled_ignoring_mode));
+    CHECK(strcmp(menu_note(MENU_NOTE_MASK_NOT_SCOPE), "Teach from the scope") == 0,
+          "the note is the reason");
 
     /* Footers: no ack is NOT SET, whatever else; refusals say what to do. */
     CHECK(unacked_claims(menu_mask_teach_footer) == 0, "an unacknowledged teach claims something");

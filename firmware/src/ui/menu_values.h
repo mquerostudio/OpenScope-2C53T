@@ -107,6 +107,15 @@ const char *menu_mask_status_value(mask_pf_state_t st, uint16_t got, uint16_t ta
  * scope_mask_teach_refusal() -> what to do about it; else "Teaching: close
  * the menu to watch it". A literal, never NULL. */
 const char *menu_mask_teach_footer(bool acked, const char *refusal);
+/* Why "Teach from trace" is greyed, or NULL (the build-level "needs live
+ * capture" reason is decided before this, in menu_tree.c). `return_mode` is
+ * the mode the menu closes into (ui.h device_mode_t, 0 = scope): a teach
+ * learns from the scope's capture and is watched on the scope screen, so
+ * from anywhere else it is refused with "Teach from the scope". That reason
+ * comes first: it is what to do, and a teach running in the background ends
+ * where it started. Then a teach already running: "Teaching now: Clear
+ * cancels it". */
+const char *menu_mask_teach_disabled(uint8_t return_mode, mask_pf_state_t st);
 /* Footer after "Clear": NOT SET, "Teach cancelled" or "Mask cleared". */
 const char *menu_mask_clear_footer(bool acked, mask_pf_state_t was);
 /* Footer after a tolerance / stop-on-fail row: NULL on an ack (the row shows
@@ -139,6 +148,7 @@ typedef enum {
     MENU_NOTE_MASK_NO_ACQ,   /* greyed: no acquisition loop in this build  */
     MENU_NOTE_MASK_EMPTY,    /* Clear greyed: no mask                      */
     MENU_NOTE_MASK_TEACHING, /* Teach greyed: a teach is running           */
+    MENU_NOTE_MASK_NOT_SCOPE,/* Teach greyed: the menu returns elsewhere   */
     MENU_NOTE_COUNT
 } menu_note_t;
 

@@ -27,6 +27,7 @@ enum {
     T_MASK_R_CH2, T_MASK_R_HEAP, T_MASK_R_CHAN, T_MASK_R_OTHER,
     T_NOTE_MASK_STATUS, T_NOTE_MASK_TEACH, T_NOTE_MASK_CLEAR, T_NOTE_MASK_TOL,
     T_NOTE_MASK_STOP, T_NOTE_MASK_NO_ACQ, T_NOTE_MASK_EMPTY, T_NOTE_MASK_TEACHING,
+    T_NOTE_MASK_NOT_SCOPE,
     T_COUNT
 };
 
@@ -78,6 +79,10 @@ static const char *const k_text[T_COUNT] = {
     [T_NOTE_MASK_NO_ACQ]   = "Needs live capture: not in this build",
     [T_NOTE_MASK_EMPTY]    = "No mask to clear",
     [T_NOTE_MASK_TEACHING] = "Teaching now: Clear cancels it",
+    /* The records come from the scope's capture, and the teach is watched
+     * on the scope screen: from the meter or the generator it would learn
+     * whatever the stopped-looking capture holds, unseen. */
+    [T_NOTE_MASK_NOT_SCOPE] = "Teach from the scope",
 };
 
 unsigned menu_values_all_texts(const char *const **out)
@@ -102,8 +107,16 @@ const char *menu_note(menu_note_t which)
     case MENU_NOTE_MASK_NO_ACQ:   return k_text[T_NOTE_MASK_NO_ACQ];
     case MENU_NOTE_MASK_EMPTY:    return k_text[T_NOTE_MASK_EMPTY];
     case MENU_NOTE_MASK_TEACHING: return k_text[T_NOTE_MASK_TEACHING];
+    case MENU_NOTE_MASK_NOT_SCOPE: return k_text[T_NOTE_MASK_NOT_SCOPE];
     default:                 return "";
     }
+}
+
+const char *menu_mask_teach_disabled(uint8_t return_mode, mask_pf_state_t st)
+{
+    if (return_mode != 0u) return k_text[T_NOTE_MASK_NOT_SCOPE];
+    if (st == MASK_PF_TEACHING) return k_text[T_NOTE_MASK_TEACHING];
+    return NULL;
 }
 
 /* ═══════════════════════════════════════════════════════════════════
