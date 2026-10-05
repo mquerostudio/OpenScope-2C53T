@@ -222,10 +222,14 @@ refresh the DAC:
     `fpga_enter_scope_mode()` returns before its `dac_output_stop()`, so the
     output keeps running while you look at the scope. That is the feature:
     GEN goes into a probe.
-  - In the meter there is one exception: `FPGA_METER_SUBMODES` builds call
-    `fpga_set_meter_mode()`, which stops the DAC. Non-warm builds do the same
-    on scope or meter entry. In both cases the model reports OFF honestly and
-    does not auto-restart.
+  - The meter stops it whenever `fpga_set_meter_mode()` runs a transition:
+    every build except `FPGA_WARM_HANDOFF_TEST` without
+    `FPGA_METER_SUBMODES` (that early return comes before the stop, so there
+    the output keeps running in the meter too), and only once the FPGA is
+    initialised. The release image (`guest-coldtrace-crumbs`) has
+    `FPGA_METER_SUBMODES=1`, so entering the meter stops it. Non-warm builds
+    also stop it on scope entry. In every case the model reports OFF
+    honestly and does not auto-restart.
 - **Boot and OFF state.** PA5 is a floating input and DAC2 is disabled. That
   is exactly the state the probe measured at ~196 counts on CH2 (the June note
   saw ~3.245 VDC). An image whose user never presses OK drives nothing new.

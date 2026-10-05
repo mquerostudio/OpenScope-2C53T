@@ -6823,7 +6823,10 @@ void fpga_set_meter_mode(uint8_t submode)
 #endif
     if (!fpga.initialized) return;
 
-    /* Stop DAC output if signal gen was running */
+    /* Stop DAC output if signal gen was running. Only reached past both early
+     * returns above: a FPGA_WARM_HANDOFF_TEST build without
+     * FPGA_METER_SUBMODES, or an uninitialised FPGA, leaves the generator
+     * running (docs/ux-phase-1/siggen.md section 6). */
     {
         extern void dac_output_stop(void);
         extern bool dac_output_is_running(void);

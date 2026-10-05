@@ -846,13 +846,16 @@ static uint8_t run_action(uint8_t id)
  * USART2 frames and re-posture PC11/PC12/PE4-6, which those builds must not;
  * the DAC2 generator needs none of it), the stock entry sequence elsewhere.
  * The output is NOT switched on by entering -- OK on the generator screen
- * does that -- and NOT switched off by leaving: in the warm-handoff family
- * fpga_enter_scope_mode() returns before its dac_output_stop(), so GEN keeps
- * running into a probe while the scope looks at it (the point of the
- * feature). Two exits stop it by their own hooks: the meter
- * (fpga_set_meter_mode() stops the DAC in FPGA_METER_SUBMODES builds) and,
- * outside the warm-handoff family, the scope. The generator model then reads
- * OFF ("requested AND running", signal_gen.c) and never restarts by itself.
+ * does that -- and NOT switched off by leaving into the scope in the
+ * warm-handoff family: fpga_enter_scope_mode() returns before its
+ * dac_output_stop() there, so GEN keeps running into a probe while the scope
+ * looks at it (the point of the feature).
+ * Outside that family the scope's hook stops it. The meter's transition,
+ * fpga_set_meter_mode(), stops it whenever it runs a transition: every build
+ * except FPGA_WARM_HANDOFF_TEST without FPGA_METER_SUBMODES (that early
+ * return comes first, and there the output keeps running in the meter too),
+ * and only once the FPGA is initialised. The generator model then reads OFF
+ * ("requested AND running", signal_gen.c) and never restarts by itself.
  *
  * METER: not here. ui_menu_close() leaves the transition owed and
  * input_handler.c runs it through meter_ui_enter_function() right after it
