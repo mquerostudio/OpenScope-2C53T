@@ -720,6 +720,12 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
             send_cmd(dq, cmd);
         else
             cmd = 0;            /* "0 if none", as input_handler.h says */
+        /* Closed into the meter: bars and screen are queued for repaint
+         * above, now the transition (meter.md section 4: wait for a scan or
+         * another task's transition, run it, mark keys queued meanwhile as
+         * STALE). Blocks this task ~1.4 s, checking in. */
+        if (ui_menu_take_meter_entry())
+            (void)meter_ui_enter_function();
         goto persist;
     }
 

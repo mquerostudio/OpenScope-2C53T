@@ -57,6 +57,9 @@ static uint8_t    g_screen;        /* ui_menu_screen_t                      */
 static uint8_t    g_return_mode;   /* device_mode_t the menu closes into    */
 static uint8_t    g_opened_from;   /* device_mode_t it was opened from      */
 static bool       g_level_ok = true;  /* last menu write of reg 0x08 landed */
+static bool       g_meter_entry_owed; /* closed into the meter: its transition
+                                       * runs after the repaint is queued
+                                       * (ui_menu_take_meter_entry)          */
 /* Coupling refusals (the label only moves when the relay did) are kept by
  * coupling_row.c, shared with the bench shell's `fpga scope coupling-set`. */
 /* Why the last key was refused, shown in the footer until the next key. A
@@ -851,13 +854,24 @@ static uint8_t run_action(uint8_t id)
  * outside the warm-handoff family, the scope. The generator model then reads
  * OFF ("requested AND running", signal_gen.c) and never restarts by itself.
  *
- * METER: meter_ui_transition_done() after the transition (meter.md section
- * 4) is the meter binder's call to add; it is not here. */
+ * METER: not here. ui_menu_close() leaves the transition owed and
+ * input_handler.c runs it through meter_ui_enter_function() right after it
+ * has queued the repaint (docs/ux-phase-1/meter.md section 4): bars and
+ * screen are repainted at once instead of after ~1.4 s, the transition waits
+ * for an AUTO scan left mid-way or another task's transition, and
+ * meter_ui_transition_done() follows it. */
 static void enter_mode_hooks(device_mode_t m)
 {
-    if (m == MODE_MULTIMETER)       fpga_set_meter_mode(meter_submode);
+    if (m == MODE_MULTIMETER)       g_meter_entry_owed = true;
     else if (m == MODE_SIGNAL_GEN)  fpga_enter_siggen_mode();
     else if (m == MODE_OSCILLOSCOPE) fpga_enter_scope_mode();
+}
+
+bool ui_menu_take_meter_entry(void)
+{
+    const bool owed = g_meter_entry_owed;
+    g_meter_entry_owed = false;
+    return owed;
 }
 
 void ui_menu_open(ui_menu_entry_t where)
@@ -887,6 +901,7 @@ void ui_menu_open(ui_menu_entry_t where)
 
 void ui_menu_force_close(void)
 {
+    g_meter_entry_owed = false;   /* the shell runs its own mode hooks */
     menu_close(&g_nav);
     g_screen  = UI_MENU_SCREEN_LIST;
     g_refusal = NULL;
@@ -905,7 +920,8 @@ static void ui_menu_close(void)
      * data_ready and blanks the badges, and every scope setting the menu
      * touches is applied live by its own path above. Back into the METER they
      * run anyway — the menu dropped PC11 (meter MUX) while it was up, and the
-     * submode command is what every entry into the meter has always sent.
+     * submode command is what every entry into the meter has always sent
+     * (owed here, run by input_handler.c: enter_mode_hooks).
      * PC11 itself follows current_mode in the display task. */
     if (to != (device_mode_t)g_opened_from || to == MODE_MULTIMETER)
         enter_mode_hooks(to);

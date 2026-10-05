@@ -63,6 +63,11 @@ void ui_menu_open(ui_menu_entry_t where);
  * global meaning). Returns the display command to send, or UI_MENU_NO_REDRAW. */
 uint8_t ui_menu_handle_key(button_id_t b);
 
+/* True once after a key closed the menu into the meter: the caller (the
+ * input task, after queueing the repaint ui_menu_handle_key() returned) owes
+ * the meter its entry transition, meter_ui_enter_function(). Clears itself. */
+bool ui_menu_take_meter_entry(void);
+
 /* The mode the menu will return to (Mode row / where it was opened from). */
 device_mode_t ui_menu_return_mode(void);
 

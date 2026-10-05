@@ -20,6 +20,7 @@
 #include "fw_loader.h"
 #include "rtt.h"
 #include "fpga.h"
+#include "meter_ui.h"
 #include "battery.h"
 #include "watchdog.h"
 #include "power_off.h"
@@ -219,7 +220,10 @@ settings_reset_result_t system_settings_reset(void)
     }
     s_scope_hw_stale = true;
     if (current_mode == MODE_MULTIMETER) {
-        fpga_set_meter_mode(meter_submode);
+        /* Waits for a scan / another transition, runs it, then marks keys
+         * queued meanwhile STALE (meter_ui.h). From the menu current_mode is
+         * MODE_SETTINGS here and the menu's close runs the same entry. */
+        (void)meter_ui_enter_function();
     }
     sync_hw();
     return r;

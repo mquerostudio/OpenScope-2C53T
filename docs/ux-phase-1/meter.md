@@ -172,10 +172,17 @@ raises the threshold), MENU = menu, AUTO and SAVE unchanged. Popups are
 visible over the meter (`mode_popup.h`; the reading holds still under one),
 the info bar shows the function name plus a per-view hint (`meter_key_hint`;
 no more literal "Auto Range" / "<L/R>"), and the Full view prints the
-"TAG: why" line for tagged functions. Still open: the MENU-into-meter
-reorder below (`menu_tree.c` `enter_mode_hooks`, binder A) and its
-`meter_ui_transition_done()` call. The call-site text below is the original
-proposal, kept for the record.
+"TAG: why" line for tagged functions. MENU into the meter (review fix
+2026-10-05): `menu_tree.c` `enter_mode_hooks` only marks the entry owed;
+`input_handler.c` queues the repaint and then runs
+`meter_ui_enter_function()`, which waits (pure `meter_entry_step()`, 20 ms
+poll with health check-ins, bounded at 12 s; on a timeout no transition
+runs), runs `fpga_set_meter_mode(meter_submode)` and calls
+`meter_ui_transition_done()` on every path. A settings reset with the meter
+current goes through the same function. Tested by `make test-meter-tier`
+(timeline replay, three broken waits) and `scripts/test_meter_entry_glue.py`
+(the call sites, as text, with mutations). The call-site text below is the
+original proposal, kept for the record.
 
 ### Intended call sites
 

@@ -141,6 +141,14 @@ meter_fn_key_t meter_fn_key_gate(bool transition_busy, bool autoscan_running,
     return METER_FN_KEY_ACCEPT;
 }
 
+meter_entry_step_t meter_entry_step(bool autoscan_running, bool transition_busy,
+                                    uint32_t waited_ms)
+{
+    if (!autoscan_running && !transition_busy) return METER_ENTRY_GO;
+    if (waited_ms >= METER_ENTRY_TIMEOUT_MS) return METER_ENTRY_TIMEOUT;
+    return METER_ENTRY_WAIT;
+}
+
 const char *meter_fn_key_text(meter_fn_key_t result)
 {
     switch (result) {

@@ -94,4 +94,24 @@ meter_fn_key_t meter_ui_change_function(int8_t dir);
  */
 void meter_ui_transition_done(void);
 
+/*
+ * The meter's own entry transition, for MENU closing into the meter
+ * (input_handler.c, after the repaint is queued) and a settings reset while
+ * the meter is current (system_ctl.c). In order (docs/ux-phase-1/meter.md
+ * section 4):
+ *   1. wait, polling every METER_ENTRY_POLL_MS and checking in with the
+ *      health monitor, until neither the AUTO scan nor another task's
+ *      transition runs (meter_entry_step, meter_tier.h), bounded by
+ *      METER_ENTRY_TIMEOUT_MS;
+ *   2. if the meter is still the current mode and the wait did not time
+ *      out, fpga_set_meter_mode(meter_submode) -- read AFTER the wait, since
+ *      a scan that ran meanwhile chose the function. On a timeout nothing
+ *      runs (never two transitions at once) and the scan is cancelled again;
+ *   3. meter_ui_transition_done() in every case, so keys queued while this
+ *      blocked are dropped as STALE instead of starting blind transitions.
+ * BLOCKS the calling task: ~1.4 s for the transition, up to ~4.7 s on a wake
+ * timeout, plus the wait. Returns true if the transition ran.
+ */
+bool meter_ui_enter_function(void);
+
 #endif /* METER_UI_H */

@@ -34,12 +34,20 @@
  *     simulation below replays that queue. It also refuses during the AUTO
  *     scan and during another task's transition.
  *
+ *  7. MENU into the meter waits for the AUTO scan and any running transition
+ *     before running its own (meter_entry_step): never while either is on,
+ *     long enough for the scan's transition plus its revert on a wake
+ *     timeout, and bounded (a stuck flag gives up instead of hanging the
+ *     input task). Replayed as a timeline polled every METER_ENTRY_POLL_MS.
+ *
  * NEGATIVE CONTROL: two broken tier functions -- one that ignores the build
  * capability (every function looks available, today's behaviour) and one
  * that reports everything CHECKED (no tags) -- two broken badge rules (the
  * old "not short means OPEN", and "any number means SHORT"), a step that
  * ignores availability (the old modulo-11 wrap) and a gate that only checks
- * the busy flag must all be caught.
+ * the busy flag must all be caught; so must three broken entry waits (one
+ * that ignores the scan, one that ignores a running transition, one with no
+ * bound).
  */
 
 #include <stdio.h>
@@ -238,6 +246,94 @@ static void step_gate_battery(step_fn step, gate_fn gate)
           "the clock wraps: 320 ms after is taken");
 }
 
+/* ── 7. MENU into the meter: the wait ──────────────────────────────── */
+
+typedef meter_entry_step_t (*entry_fn)(bool, bool, uint32_t);
+
+/* Broken: the order meter.md replaced -- wait only for a transition already
+ * running, as if MENU's cancel stopped the scan at once. */
+static meter_entry_step_t broken_entry_ignores_scan(bool scan, bool busy, uint32_t w)
+{
+    (void)scan;
+    if (!busy) return METER_ENTRY_GO;
+    return (w >= METER_ENTRY_TIMEOUT_MS) ? METER_ENTRY_TIMEOUT : METER_ENTRY_WAIT;
+}
+
+/* Broken: wait for the scan only (the shell's transition runs alongside). */
+static meter_entry_step_t broken_entry_ignores_busy(bool scan, bool busy, uint32_t w)
+{
+    (void)busy;
+    if (!scan) return METER_ENTRY_GO;
+    return (w >= METER_ENTRY_TIMEOUT_MS) ? METER_ENTRY_TIMEOUT : METER_ENTRY_WAIT;
+}
+
+/* Broken: the doc's sketch taken literally, `while (busy) vTaskDelay(20)`. */
+static meter_entry_step_t broken_entry_unbounded(bool scan, bool busy, uint32_t w)
+{
+    (void)w;
+    return (scan || busy) ? METER_ENTRY_WAIT : METER_ENTRY_GO;
+}
+
+/* One timeline: the scan runs over [0, scan_end) ms, a transition holds the
+ * busy flag over [busy_from, busy_end). Poll as the device does and return
+ * the step taken and when (ms). Gives up as "unbounded" past 60 s. */
+static meter_entry_step_t entry_replay(entry_fn fn, uint32_t scan_end, uint32_t busy_from,
+                                       uint32_t busy_end, uint32_t *at_ms)
+{
+    uint32_t waited = 0;
+    for (;;) {
+        const bool scan = waited < scan_end;
+        const bool busy = waited >= busy_from && waited < busy_end;
+        const meter_entry_step_t st = fn(scan, busy, waited);
+        if (st != METER_ENTRY_WAIT || waited > 60000u) {
+            *at_ms = waited;
+            return st;
+        }
+        waited += METER_ENTRY_POLL_MS;
+    }
+}
+
+static void entry_battery(entry_fn fn)
+{
+    uint32_t at = 0;
+    meter_entry_step_t st;
+
+    CHECK(fn(false, false, 0) == METER_ENTRY_GO, "idle: go at once");
+    CHECK(fn(true, false, 0) == METER_ENTRY_WAIT, "scan running: wait");
+    CHECK(fn(false, true, 0) == METER_ENTRY_WAIT, "transition running: wait");
+
+    /* MENU out of the meter mid-scan and straight back in: the scan's
+     * candidate transition (busy 0..1400) then, the cancel seen, its revert
+     * (busy 1500..2900); the scan ends at 2950. */
+    st = entry_replay(fn, 2950u, 0u, 2900u, &at);
+    CHECK(st == METER_ENTRY_GO && at >= 2950u,
+          "scan + revert: go only after both end (step %d at %u ms)", (int)st, (unsigned)at);
+
+    /* The shell's transition, no scan. */
+    st = entry_replay(fn, 0u, 0u, 1400u, &at);
+    CHECK(st == METER_ENTRY_GO && at >= 1400u,
+          "another task's transition: go after it (step %d at %u ms)", (int)st, (unsigned)at);
+
+    /* Worst case: both transitions on a wake timeout, plus a cancel poll. */
+    const uint32_t worst = 2u * METER_ENTRY_TRANSITION_MAX_MS + 100u;
+    st = entry_replay(fn, worst, 0u, worst, &at);
+    CHECK(st == METER_ENTRY_GO && at >= worst,
+          "worst case (%u ms) is waited out, not given up on (step %d at %u ms)",
+          (unsigned)worst, (int)st, (unsigned)at);
+
+    /* A flag that never clears: give up, bounded. */
+    st = entry_replay(fn, 0u, 0u, 0xFFFFFFFFu, &at);
+    CHECK(st == METER_ENTRY_TIMEOUT && at <= METER_ENTRY_TIMEOUT_MS + METER_ENTRY_POLL_MS,
+          "a stuck busy flag times out by %u ms (step %d at %u ms)",
+          (unsigned)METER_ENTRY_TIMEOUT_MS, (int)st, (unsigned)at);
+    st = entry_replay(fn, 0xFFFFFFFFu, 0u, 0u, &at);
+    CHECK(st == METER_ENTRY_TIMEOUT && at <= METER_ENTRY_TIMEOUT_MS + METER_ENTRY_POLL_MS,
+          "a scan that never ends times out (step %d at %u ms)", (int)st, (unsigned)at);
+
+    /* The poll is the check-in interval: far inside the 2 s health deadline. */
+    CHECK(METER_ENTRY_POLL_MS <= 100u, "poll %u ms", (unsigned)METER_ENTRY_POLL_MS);
+}
+
 static void fixed_checks(void)
 {
     CHECK(strcmp(meter_tier_tag(METER_TIER_CHECKED), "") == 0, "CHECKED has no tag");
@@ -319,6 +415,11 @@ int main(void)
     printf("  function step and key gate:              %s\n", g_fail ? "FAIL" : "PASS");
     total_fail += g_fail;
 
+    g_fail = 0;
+    entry_battery(meter_entry_step);
+    printf("  MENU into the meter: the wait:           %s\n", g_fail ? "FAIL" : "PASS");
+    total_fail += g_fail;
+
     printf("negative controls -- each broken variant must be caught:\n");
     g_verbose = 0;
     struct { const char *name; tier_fn fn; } broken[] = {
@@ -353,6 +454,19 @@ int main(void)
     printf("  %-40s %s (%d checks failed)\n", "gate: refuse only while busy",
            g_fail ? "caught" : "NOT CAUGHT", g_fail);
     if (!g_fail) total_fail++;
+
+    struct { const char *name; entry_fn fn; } broken_entries[] = {
+        { "entry: ignores the AUTO scan", broken_entry_ignores_scan },
+        { "entry: ignores a running transition", broken_entry_ignores_busy },
+        { "entry: waits without a bound", broken_entry_unbounded },
+    };
+    for (size_t i = 0; i < sizeof broken_entries / sizeof broken_entries[0]; i++) {
+        g_fail = 0;
+        entry_battery(broken_entries[i].fn);
+        printf("  %-40s %s (%d checks failed)\n", broken_entries[i].name,
+               g_fail ? "caught" : "NOT CAUGHT", g_fail);
+        if (!g_fail) total_fail++;
+    }
 
     if (total_fail) {
         printf("FAILED (%d)\n", total_fail);

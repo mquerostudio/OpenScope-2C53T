@@ -42,6 +42,7 @@
 #include "meter_ui.h"
 #include "meter_keys.h"
 #include "shared_mem.h"
+#include "watchdog.h"
 #include "at32f403a_407.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -1496,6 +1497,32 @@ meter_fn_key_t meter_ui_change_function(int8_t dir)
     fpga_set_meter_mode(next);          /* blocks for the transition */
     meter_ui_transition_done();
     return METER_FN_KEY_ACCEPT;
+}
+
+bool meter_ui_enter_function(void)
+{
+    uint32_t waited = 0;
+    meter_entry_step_t st;
+
+    for (;;) {
+        st = meter_entry_step(meter_autoselect_is_running(),
+                              fpga_meter_transition_busy(), waited);
+        if (st != METER_ENTRY_WAIT) break;
+        health_checkin_current();
+        vTaskDelay(pdMS_TO_TICKS(METER_ENTRY_POLL_MS));
+        waited += METER_ENTRY_POLL_MS;
+    }
+    health_checkin_current();
+
+    bool ran = false;
+    if (st == METER_ENTRY_GO && current_mode == MODE_MULTIMETER) {
+        fpga_set_meter_mode(meter_submode);   /* blocks for the transition */
+        ran = true;
+    } else if (st == METER_ENTRY_TIMEOUT) {
+        meter_autoselect_cancel();
+    }
+    meter_ui_transition_done();
+    return ran;
 }
 
 /* Toggle auto-hold mode */

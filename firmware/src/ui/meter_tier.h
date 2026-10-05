@@ -112,6 +112,38 @@ meter_fn_key_t meter_fn_key_gate(bool transition_busy, bool autoscan_running,
                                  bool have_last_change, uint32_t now_ms,
                                  uint32_t last_change_done_ms);
 
+/*
+ * Entering the meter from the menu (and a settings reset while in it) runs a
+ * transition of its own. Before it, wait until nothing else is transitioning
+ * -- the transition is not re-entrant (a plain busy flag; the transport
+ * suspend/resume would interleave):
+ *   - an AUTO scan left mid-way: MENU's cancel is cooperative
+ *     (meter_autoselect_cancel() only sets a flag, polled every 100 ms between
+ *     steps and never inside a transition), and on a cancel with the meter
+ *     current again the scan runs one more transition back to the original
+ *     function;
+ *   - a transition already running in another task (the scan, the shell).
+ * Worst case: the scan's transition plus its revert, each up to ~4.7 s on a
+ * SoC wake timeout, plus one 100 ms cancel poll. Past METER_ENTRY_TIMEOUT_MS
+ * the caller gives up and runs no transition (never two at once); the other
+ * owner's transition sets the function it chose.
+ *
+ * Pure: the caller polls every METER_ENTRY_POLL_MS (checking in with the
+ * health monitor, whose deadline is 2 s) and passes the time waited so far.
+ */
+#define METER_ENTRY_POLL_MS          20u
+#define METER_ENTRY_TRANSITION_MAX_MS 4700u  /* 3000 wake + 200 + 5 x 300 */
+#define METER_ENTRY_TIMEOUT_MS       12000u
+
+typedef enum {
+    METER_ENTRY_GO = 0,      /* nothing else is transitioning: run it now   */
+    METER_ENTRY_WAIT,        /* poll again after METER_ENTRY_POLL_MS        */
+    METER_ENTRY_TIMEOUT,     /* still busy after the bound: run nothing     */
+} meter_entry_step_t;
+
+meter_entry_step_t meter_entry_step(bool autoscan_running, bool transition_busy,
+                                    uint32_t waited_ms);
+
 /* Popup text for a refused function key (<= 16 chars); "" for ACCEPT and
  * STALE (a dropped repeat says nothing). Never NULL. */
 const char *meter_fn_key_text(meter_fn_key_t result);
