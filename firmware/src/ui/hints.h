@@ -21,7 +21,15 @@
 
 #include <stdint.h>
 
-/* Usable width of a hint line: x = 2 .. 318. */
+/* Where status_bar.c draws every hint strip (scope time view, spectrum/X-Y
+ * line, menu), and the panel width font.c clips against: a glyph is DROPPED
+ * when x + its bitmap width > HINT_LCD_WIDTH (font_draw_char). status_bar.c
+ * _Static_asserts both against ui.h / lcd.h; test_hints.c draws every
+ * string from HINT_X with that rule. */
+#define HINT_X          2u
+#define HINT_LCD_WIDTH  320u
+/* Usable width of a hint line: x = 2 .. 318 (2 px short of the drop limit,
+ * a margin, not a requirement of font.c). */
 #define HINT_MAX_PX  316u
 /* The spectrum and X-Y views' hint shares the line with the FFT window name
  * ("Hamm", the widest, 34 px) or "STOP" (31 px), right-aligned after a gap. */

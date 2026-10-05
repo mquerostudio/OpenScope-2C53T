@@ -6,6 +6,11 @@
  *      and must fit HINT_MAX_PX. font.c drops a glyph that would cross the
  *      right edge without a trace, so an over-long hint would silently lose
  *      its last key — the one telling you how to give the arrows back.
+ *      Then every string is DRAWN the way status_bar.c draws it: from HINT_X
+ *      through a copy of font.c's loop, dropping a glyph whose bitmap
+ *      crosses HINT_LCD_WIDTH; none may lose a glyph. Negative controls: the
+ *      350-px draft loses its tail, and the base strip moved right until
+ *      its last bitmap is 1 px over loses exactly that glyph ("OK:Sto").
  *   2. STATE -> SENTENCE. The mapping is pinned for every state that changes
  *      what a key does: base run/stop, trigger focus, each cursor, each view,
  *      each menu row kind, armed, disabled, floor vs. deeper, each tool screen.
@@ -49,6 +54,28 @@ static unsigned width_px(const char *s, const font_t *f)
         w += (idx < f->num_glyphs) ? f->advances[idx] : (unsigned)(f->height / 3u);
     }
     return w;
+}
+
+/* font.c's draw loop, minus the LCD: font_draw_string() from x0 with
+ * font_draw_char()'s per-glyph rule -- a glyph whose BITMAP (width, not
+ * advance) would cross HINT_LCD_WIDTH is skipped but still advances, and the
+ * loop stops at x >= the width. Returns the number of glyphs not drawn;
+ * *ink_right gets the right edge of the last drawn glyph. */
+static unsigned drawn_drops(const char *s, const font_t *f, unsigned x0, unsigned *ink_right)
+{
+    unsigned x = x0, dropped = 0, right = 0;
+    for (; *s; s++) {
+        if (x >= HINT_LCD_WIDTH) { dropped++; continue; }
+        uint8_t code = (uint8_t)*s;
+        uint8_t idx = (code < f->first_char || code > f->last_char) ? 0xFFu
+                                                                    : f->charmap[code - f->first_char];
+        if (idx == 0xFFu || idx >= f->num_glyphs) { x += f->height / 3u; continue; }
+        if (x + f->widths[idx] > HINT_LCD_WIDTH) dropped++;
+        else if (x + f->widths[idx] > right) right = x + f->widths[idx];
+        x += f->advances[idx];
+    }
+    if (ink_right) *ink_right = right;
+    return dropped;
 }
 
 static hint_ctx_t scope_ctx(void)
@@ -95,6 +122,46 @@ static void test_every_hint_fits(void)
         CHECK(printable, "\"%s\" has a char font_small lacks", all[i]);
     }
     printf("  widest hint: %u px of %u\n", widest, HINT_MAX_PX);
+}
+
+/* The renderer's real geometry (status_bar.c draws every strip with
+ * font_draw_string(HINT_X, ...); font.c drops a glyph whose bitmap crosses
+ * x = 320): every hint, drawn that way, loses no glyph. The base strip of the
+ * time view ("... OK:Stop") is reported by itself. */
+static void test_every_hint_draws_whole_from_hint_x(void)
+{
+    CHECK(HINT_X + HINT_MAX_PX <= HINT_LCD_WIDTH, "HINT_MAX_PX from HINT_X runs off the panel");
+    const char *const *all = NULL;
+    const unsigned n = hint_all(&all);
+    unsigned rightmost = 0;
+    for (unsigned i = 0; i < n; i++) {
+        if (all[i] == NULL) continue;
+        unsigned right = 0;
+        const unsigned d = drawn_drops(all[i], &font_small, HINT_X, &right);
+        if (right > rightmost) rightmost = right;
+        CHECK(d == 0, "\"%s\" drawn from x=%u loses %u glyph(s)", all[i], HINT_X, d);
+    }
+    hint_ctx_t c = scope_ctx();
+    unsigned base_right = 0;
+    const unsigned base_d = drawn_drops(hint_text(&c), &font_small, HINT_X, &base_right);
+    CHECK(base_d == 0 && has(hint_text(&c), "OK:Stop"), "base strip clipped: \"%s\"", hint_text(&c));
+    printf("  drawn from x=%u: base strip ink ends at x=%u, rightmost hint at x=%u (panel %u)\n",
+           HINT_X, base_right, rightmost, HINT_LCD_WIDTH);
+
+    /* NEGATIVE CONTROLS for the draw model: the over-long draft loses its
+     * tail from HINT_X, and the base strip moved right until its last glyph
+     * crosses the edge loses exactly that glyph ("OK:Sto"). */
+    const char *too_long = "SEL:Measure  MOVE:Cursors  PRM:Display  TRIG:Trigger  OK:Stop";
+    CHECK(drawn_drops(too_long, &font_small, HINT_X, NULL) > 0,
+          "negative control: the 350-px draft must lose glyphs from x=%u", HINT_X);
+    unsigned ink = 0;
+    (void)drawn_drops(hint_text(&c), &font_small, 0u, &ink);   /* ink width from x = 0 */
+    const unsigned x_bad = HINT_LCD_WIDTH - ink + 1u;          /* last bitmap 1 px over */
+    CHECK(drawn_drops(hint_text(&c), &font_small, x_bad, NULL) == 1u,
+          "negative control: the base strip drawn from x=%u must lose exactly its last glyph",
+          x_bad);
+    CHECK(drawn_drops(hint_text(&c), &font_small, x_bad - 1u, NULL) == 0u,
+          "control: one pixel to the left (x=%u) it must fit", x_bad - 1u);
 }
 
 static void test_scope_time_view(void)
@@ -359,6 +426,7 @@ static void test_negative_control(void)
 static int test_body(void)
 {
     test_every_hint_fits();
+    test_every_hint_draws_whole_from_hint_x();
     test_scope_time_view();
     test_scope_mask();
     test_scope_autoset();

@@ -274,6 +274,9 @@ _Static_assert(SAME(HINT_VIEW_TIME, SCOPE_VIEW_TIME) && SAME(HINT_VIEW_FFT, SCOP
                SAME(HINT_VIEW_XY, SCOPE_VIEW_XY), "hints.h view enum out of step");
 #endif
 #undef SAME
+/* test_hints.c models the strip drawn from HINT_X on a HINT_LCD_WIDTH panel. */
+_Static_assert(HINT_LCD_WIDTH == LCD_WIDTH, "hints.h panel width out of step with lcd.h");
+_Static_assert(HINT_X + HINT_MAX_PX <= LCD_WIDTH, "HINT_MAX_PX from HINT_X runs off the panel");
 
 static uint8_t current_view(void)
 {
@@ -477,7 +480,7 @@ static void draw_scope_time_bar(const theme_t *th)
 
     const char *h = ui_hint_now();
     if (h != NULL)
-        font_draw_string(2, SCOPE_BAR_HINT_Y, h,
+        font_draw_string(HINT_X, SCOPE_BAR_HINT_Y, h,
                          base ? th->text_secondary : th->highlight, ib, &font_small);
 }
 
@@ -502,7 +505,7 @@ void draw_info_bar(void)
          * live samples, so the label is gone rather than corrected.) */
         const char *h = ui_hint_now();
         if (h != NULL)
-            font_draw_string(2, LCD_HEIGHT - 14, h, th->text_secondary, ib, &font_small);
+            font_draw_string(HINT_X, LCD_HEIGHT - 14, h, th->text_secondary, ib, &font_small);
         if (!scope_state_get()->running) {
             /* Stopped: these views have no other STOP mark (the trigger
              * badge is a time-view layer), and while stopped the spectrum is
@@ -566,7 +569,7 @@ void draw_info_bar(void)
         /* "MENU/SELECT to navigate" was here: navigation was UP/DOWN/OK. */
         const char *h = ui_hint_now();
         if (h != NULL)
-            font_draw_string(2, LCD_HEIGHT - 14, h,
+            font_draw_string(HINT_X, LCD_HEIGHT - 14, h,
                              menu_is_armed(ui_menu_nav()) ? th->warning : th->text_secondary,
                              ib, &font_small);
         break;

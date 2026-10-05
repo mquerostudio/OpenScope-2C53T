@@ -798,8 +798,10 @@ $(BUILD_DIR)/test_hints: tests/test_hints.c src/ui/hints.c src/ui/hints.h $(FONT
 # The hint strip (UX phase 1, piece 2): every string measured in the device's
 # own font_small advances and required to fit the 316-px line (font.c drops a
 # glyph that would cross the edge, silently), and the state -> sentence mapping
-# pinned for every state that changes what a key does. Negative control: an
-# over-long line must be rejected by the same width checker.
+# pinned for every state that changes what a key does. Every string is also
+# drawn from the renderer's own x (hints.h HINT_X, used by status_bar.c)
+# through font.c's per-glyph drop rule. Negative controls: an over-long line
+# must be rejected by the same width checker and lose glyphs when drawn.
 .PHONY: test-hints
 test-hints: $(BUILD_DIR)/test_hints
 	$<
