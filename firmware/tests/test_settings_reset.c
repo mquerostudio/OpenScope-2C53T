@@ -46,6 +46,8 @@
 #include "ui.h"
 #include "auto_shutdown.h"
 #include "sound_light.h"
+#include "font.h"     /* Menu > Display > Font (ui_style.c)  */
+#include "icons.h"    /* Menu > Display > Icons (ui_style.c) */
 
 /* Globals that live in main.c on the device (see test_config_persist.c). */
 volatile bool     math_enabled  = false;
@@ -408,6 +410,8 @@ static void test_reset_erases_the_log_and_loads_defaults(void)
     theme_set(THEME_NIGHT_RED);
     math_enabled = true;
     meter_layout = METER_LAYOUT_STATS;
+    font_family_set(FONT_FAMILY_CLASSIC);   /* the options, so the reset has to change them */
+    icons_set_enabled(false);
 
     model_counters_reset();
     CHECK(settings_factory_reset() == SETTINGS_RESET_OK, "reset did not report OK");
@@ -417,13 +421,20 @@ static void test_reset_erases_the_log_and_loads_defaults(void)
     CHECK(live_is_defaults(), "the live state is not the defaults after a reset");
     CHECK(theme_get_id() == THEME_DARK_BLUE, "theme not reset");
     CHECK(!math_enabled && meter_layout == 0, "math / meter not reset");
+    /* The default look since 2026-10-05: Modern + icons On. */
+    CHECK(font_family_get() == FONT_FAMILY_MODERN, "font not reset to Modern");
+    CHECK(icons_enabled(), "icons not reset to On");
     CHECK(config_persist_stats()->resets == 1, "reset not counted");
 
+    font_family_set(FONT_FAMILY_CLASSIC);   /* so the boot below has to apply the default */
+    icons_set_enabled(false);
     power_cycle_and_boot();
     CHECK(settings_store_get_status()->load_result == CONFIG_LOAD_EMPTY,
           "the boot after a reset found a record (\"%s\")",
           config_load_result_name(settings_store_get_status()->load_result));
     CHECK(live_is_defaults(), "the boot after a reset is not on defaults");
+    CHECK(font_family_get() == FONT_FAMILY_MODERN && icons_enabled(),
+          "the boot after a reset is not Modern + icons On");
 }
 
 static void test_reset_of_a_short_log_costs_one_erase(void)

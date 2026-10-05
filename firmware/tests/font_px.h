@@ -28,7 +28,7 @@ static inline unsigned font_px(const char *str, const font_t *f)
  * width the body measures -- through font_px(), a local copy of the sum, or
  * the production code's own font_string_width() -- is measured in Classic
  * and then in Modern: a string that fits only one family fails. Leaves the
- * Classic family active. Returns non-zero if any pass returned non-zero.
+ * default family (FONT_FAMILY_DEFAULT, Modern) active. Returns non-zero if any pass returned non-zero.
  */
 static inline int font_test_each_family(int (*body)(void))
 {
@@ -39,7 +39,7 @@ static inline int font_test_each_family(int (*body)(void))
         if (body() != 0)
             rc = 1;
     }
-    font_family_set(FONT_FAMILY_CLASSIC);
+    font_family_set(FONT_FAMILY_DEFAULT);
     return rc;
 }
 

@@ -162,8 +162,8 @@ static const menu_row_t disp_rows[] = {
     ENUMR("Decode",      R_DECODE),
     ENUMR("Bit rate",    R_DEC_RATE),
     ENUMR("Theme",       R_THEME),
-    /* UX phase 2 round 2 (2026-10-05): two more looks to compare, each
-     * persisted, each defaulting to today's (Classic, Off). */
+    /* UX phase 2 round 2 (2026-10-05): Modern + icons On are the default
+     * look; Classic and Off remain as options. Both persisted. */
     ENUMR("Font",        R_FONT),
     ENUMR("Icons",       R_ICONS),
 };

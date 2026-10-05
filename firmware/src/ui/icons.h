@@ -4,8 +4,8 @@
  * A small set of const bitmaps in flash (icons_data.c, generated from the
  * ASCII art in scripts/generate_icons.py), drawn in THEME colours only: the
  * caller passes a role colour, the bitmap carries no colour. Menu > Display >
- * Icons switches them on; Off draws today's text tags, so the owner can
- * compare. Where an icon alone would be ambiguous the text stays next to it
+ * Icons: On is the default (owner's choice, 2026-10-05); Off draws the
+ * original text tags and remains as an option. Where an icon alone would be ambiguous the text stays next to it
  * (HOLD, STOP, LOW, the trigger state word).
  *
  * Every icon is at most ICON_MAX_H rows so it fits the 12-row font_small cell
@@ -48,7 +48,8 @@ typedef struct {
 /* icons_data.c (flash). */
 extern const icon_t icon_table[ICON_COUNT];
 
-/* Menu > Display > Icons (ui_style.c; persisted as display_icons). */
+/* Menu > Display > Icons (ui_style.c; persisted as display_icons, whose
+ * stored 0 means On, the default -- config.h). */
 void icons_set_enabled(bool on);
 bool icons_enabled(void);
 

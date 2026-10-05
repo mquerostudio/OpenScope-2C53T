@@ -39,6 +39,10 @@ static settings_store_status_t g_status;
  * Helpers
  * ═══════════════════════════════════════════════════════════════════ */
 
+/* The display_font encoding (config.h) names two families; a third would
+ * need a stored value of its own. */
+_Static_assert(FONT_FAMILY_COUNT == 2, "display_font encoding covers Classic and Modern only");
+
 static uint8_t clamp_idx(uint8_t value, uint8_t count, uint8_t fallback)
 {
     return (value < count) ? value : fallback;
@@ -99,8 +103,10 @@ void settings_store_capture(device_config_t *cfg)
     cfg->scope_badge_hide      = (uint8_t)(ss->badge_hide & SCOPE_BADGE_ALL);
 
     cfg->theme        = (uint8_t)theme_get_id();
-    cfg->display_font  = font_family_get();
-    cfg->display_icons = icons_enabled() ? 1u : 0u;
+    /* Stored encoding, not the RAM ids (config.h): default = 0. */
+    cfg->display_font  = (font_family_get() == FONT_FAMILY_CLASSIC) ? CONFIG_FONT_STORED_CLASSIC
+                                                                    : CONFIG_FONT_STORED_MODERN;
+    cfg->display_icons = icons_enabled() ? CONFIG_ICONS_STORED_ON : CONFIG_ICONS_STORED_OFF;
     cfg->math_enabled = math_enabled ? 1u : 0u;
     cfg->math_op      = math_op;
 
@@ -148,11 +154,13 @@ void settings_store_apply(const device_config_t *cfg)
     ss->badge_hide      = (uint8_t)(cfg->scope_badge_hide & SCOPE_BADGE_ALL);
 
     theme_set((theme_id_t)clamp_idx(cfg->theme, THEME_COUNT, THEME_DEFAULT));   /* ids: theme.h */
-    /* Font / Icons (2026-10-05, the old 22-23 padding): 0 is today's look
-     * and every record from before the fields holds 0. Anything else out of
-     * range is today's look too -- never a guess at a family or a mode. */
-    font_family_set(clamp_idx(cfg->display_font, FONT_FAMILY_COUNT, FONT_FAMILY_CLASSIC));
-    icons_set_enabled(cfg->display_icons == 1u);
+    /* Font / Icons (2026-10-05, the old 22-23 padding; encoding config.h):
+     * 0 is the default look, Modern + icons On, and every record from before
+     * the fields holds 0. Only an explicit 1 selects Classic / Off; anything
+     * else is the default too -- never a guess at a family or a mode. */
+    font_family_set(cfg->display_font == CONFIG_FONT_STORED_CLASSIC ? (uint8_t)FONT_FAMILY_CLASSIC
+                                                                    : (uint8_t)FONT_FAMILY_MODERN);
+    icons_set_enabled(cfg->display_icons != CONFIG_ICONS_STORED_OFF);
 
     math_enabled = (cfg->math_enabled != 0u);
     math_op      = clamp_idx(cfg->math_op, MATH_COUNT, 0);

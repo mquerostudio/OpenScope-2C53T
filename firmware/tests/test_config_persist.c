@@ -1177,17 +1177,81 @@ static void restamp(uint8_t *rec)
     memcpy(rec + offsetof(device_config_t, checksum), &sum, sizeof sum);
 }
 
-/* Menu > Display > Font / Icons live in the old 22-23 padding (config.h):
- *   1. a record written by the image before them loads, every old field
- *      intact, and comes up Classic with icons Off (today's look);
- *   2. Modern + icons survive a power cycle through the real store;
- *   3. out-of-range bytes apply as Classic / Off, never as a guess;
- *   NEGATIVE CONTROL: the golden record with byte 22 changed and the
+/* Menu > Display > Font / Icons live in the old 22-23 padding (config.h).
+ * Since 2026-10-05 the stored 0 means the DEFAULT look, Modern + icons On;
+ * an explicit 1 selects Classic / Off; anything else is the default.
+ *   1. a blank log (fresh unit) comes up Modern + On;
+ *   2. a record written by the image before the fields (bytes 0, 0) loads,
+ *      every old field intact, and comes up Modern + On, and re-captures
+ *      byte for byte;
+ *   3. every combination survives a power cycle through the real store,
+ *      stored as the encoding says;
+ *   4. stored bytes -> look, over 0, 1 and out-of-range values, checked
+ *      against one expectation table;
+ *   NEGATIVE CONTROLS: the same table must reject the old mapping (0 =
+ *   Classic / Off), and the golden record with byte 22 changed and the
  *   checksum NOT restamped must be refused. */
+
+/* What a stored (font, icons) byte pair must come up as. */
+typedef struct { uint8_t font_b, icons_b; uint8_t family; bool icons; } style_case_t;
+static const style_case_t k_style_cases[] = {
+    { 0u,    0u,    FONT_FAMILY_MODERN,  true  },   /* every older record, the default */
+    { 1u,    1u,    FONT_FAMILY_CLASSIC, false },   /* both options chosen             */
+    { 1u,    0u,    FONT_FAMILY_CLASSIC, true  },
+    { 0u,    1u,    FONT_FAMILY_MODERN,  false },
+    { 2u,    2u,    FONT_FAMILY_MODERN,  true  },   /* out of range -> default         */
+    { 7u,    0xFFu, FONT_FAMILY_MODERN,  true  },
+    { 0xFFu, 0x80u, FONT_FAMILY_MODERN,  true  },
+};
+
+/* The mapping this branch first shipped (246f995): 0 = Classic / Off, a
+ * valid id as is, out of range -> Classic / Off. Only for the negative
+ * control: the expectation table must fail it. */
+static void old_style_decode(uint8_t font_b, uint8_t icons_b, uint8_t *family, bool *icons)
+{
+    *family = (font_b < FONT_FAMILY_COUNT) ? font_b : (uint8_t)FONT_FAMILY_CLASSIC;
+    *icons  = (icons_b == 1u);
+}
+
+/* font_family_name() lives in font_family.c, which this test does not link. */
+static const char *fam_name(uint8_t f)
+{
+    return f == FONT_FAMILY_CLASSIC ? "Classic" : f == FONT_FAMILY_MODERN ? "Modern" : "?";
+}
+
+/* Boot on the golden record with bytes 22/23 replaced (checksum restamped). */
+static void boot_on_style(uint8_t font_b, uint8_t icons_b)
+{
+    uint8_t rec[56];
+    memcpy(rec, golden_visual1_v3, sizeof rec);
+    rec[22] = font_b;
+    rec[23] = icons_b;
+    restamp(rec);
+    boot_on_record(rec);
+}
+
 static void test_font_and_icons_live_in_the_old_padding(void)
 {
-    font_family_set(FONT_FAMILY_MODERN);       /* make "came up Classic" a real change */
-    icons_set_enabled(true);
+    /* 1. Fresh unit. Start from the options so "came up Modern/On" is a
+     * real change, not the RAM state left over. */
+    font_family_set(FONT_FAMILY_CLASSIC);
+    icons_set_enabled(false);
+    fresh_device();
+    power_cycle();
+    settings_store_init();
+    CHECK(settings_store_get_status()->load_result == CONFIG_LOAD_EMPTY, "the log is not blank");
+    CHECK(font_family_get() == FONT_FAMILY_MODERN, "a fresh unit must come up Modern");
+    CHECK(icons_enabled(), "a fresh unit must come up with icons On");
+    {
+        device_config_t d;
+        config_init_defaults(&d);
+        CHECK(d.display_font == CONFIG_FONT_STORED_MODERN && d.display_icons == CONFIG_ICONS_STORED_ON,
+              "config_init_defaults() must store Modern / On (%u, %u)", d.display_font, d.display_icons);
+    }
+
+    /* 2. The record of the image before the fields. */
+    font_family_set(FONT_FAMILY_CLASSIC);
+    icons_set_enabled(false);
     boot_on_record(golden_visual1_v3);
     const scope_state_t *ss = scope_state_get();
     CHECK(settings_store_get_status()->load_result == CONFIG_LOAD_OK,
@@ -1202,45 +1266,81 @@ static void test_font_and_icons_live_in_the_old_padding(void)
     CHECK(theme_get_id() == THEME_OUTDOOR, "old theme not applied (%d)", (int)theme_get_id());
     CHECK(math_enabled && math_op == 2 && meter_submode == 3 && meter_layout == 1,
           "old math/meter fields not applied");
-    CHECK(font_family_get() == FONT_FAMILY_CLASSIC, "an old record must come up Classic");
-    CHECK(!icons_enabled(), "an old record must come up with icons Off");
+    CHECK(font_family_get() == FONT_FAMILY_MODERN, "an old record must come up Modern");
+    CHECK(icons_enabled(), "an old record must come up with icons On");
     device_config_t cap;
     config_init_defaults(&cap);
     settings_store_capture(&cap);
+    CHECK(cap.display_font == 0u && cap.display_icons == 0u,
+          "Modern / On must capture as the bytes 0, 0 (got %u, %u)", cap.display_font, cap.display_icons);
     CHECK(memcmp(&cap, golden_visual1_v3, sizeof cap) == 0,
           "capture after loading the old record must reproduce it byte for byte");
 
-    /* 2. Modern + icons, settle, power cycle. */
-    font_family_set(FONT_FAMILY_MODERN);
-    icons_set_enabled(true);
-    settings_store_note_change(10000);
-    CHECK(settings_store_service(13000), "the font/icons change was not written");
-    font_family_set(FONT_FAMILY_CLASSIC);
-    icons_set_enabled(false);
-    power_cycle();
-    settings_store_init();
-    CHECK(font_family_get() == FONT_FAMILY_MODERN, "Modern did not survive a power cycle");
-    CHECK(icons_enabled(), "icons On did not survive a power cycle");
+    /* 3. Every combination, written by the real store and power cycled. */
+    for (uint8_t fam = 0; fam < FONT_FAMILY_COUNT; fam++)
+        for (uint8_t on = 0; on <= 1u; on++) {
+            boot_on_record(golden_visual1_v3);        /* starts Modern / On */
+            font_family_set(fam);
+            icons_set_enabled(on != 0u);
+            settings_store_note_change(10000);
+            const bool wrote = settings_store_service(13000);
+            const bool changed = !(fam == FONT_FAMILY_MODERN && on);
+            CHECK(wrote == changed, "%s/%s: write %s", fam_name(fam), on ? "On" : "Off",
+                  wrote ? "happened for no change" : "missing");
+            device_config_t c;
+            config_init_defaults(&c);
+            settings_store_capture(&c);
+            CHECK(c.display_font == ((fam == FONT_FAMILY_CLASSIC) ? 1u : 0u) &&
+                  c.display_icons == (on ? 0u : 1u),
+                  "%s/%s stored as %u, %u", fam_name(fam), on ? "On" : "Off",
+                  c.display_font, c.display_icons);
+            /* RAM to the opposite of what was saved, then the power cycle. */
+            font_family_set((uint8_t)(1u - fam));
+            icons_set_enabled(on == 0u);
+            power_cycle();
+            settings_store_init();
+            CHECK(font_family_get() == fam && icons_enabled() == (on != 0u),
+                  "%s/%s did not survive a power cycle (came up %s/%s)",
+                  fam_name(fam), on ? "On" : "Off",
+                  fam_name(font_family_get()), icons_enabled() ? "On" : "Off");
+        }
 
-    /* 3. Out of range -> today's look. */
+    /* 4. Stored bytes -> look, including out of range. */
+    unsigned old_mismatches = 0;
+    for (unsigned i = 0; i < sizeof k_style_cases / sizeof k_style_cases[0]; i++) {
+        const style_case_t *k = &k_style_cases[i];
+        font_family_set((uint8_t)(1u - k->family));   /* the opposite, so a no-op fails */
+        icons_set_enabled(!k->icons);
+        boot_on_style(k->font_b, k->icons_b);
+        CHECK(settings_store_get_status()->load_result == CONFIG_LOAD_OK,
+              "restamped record (%u, %u) must load", k->font_b, k->icons_b);
+        CHECK(font_family_get() == k->family && icons_enabled() == k->icons,
+              "stored (%u, %u) came up %s/%s, want %s/%s", k->font_b, k->icons_b,
+              fam_name(font_family_get()), icons_enabled() ? "On" : "Off",
+              fam_name(k->family), k->icons ? "On" : "Off");
+        uint8_t of; bool oi;
+        old_style_decode(k->font_b, k->icons_b, &of, &oi);
+        if (of != k->family || oi != k->icons) old_mismatches++;
+    }
+    /* NEGATIVE CONTROL: the old mapping must fail this table, and in
+     * particular on (0, 0), the byte pair every older record holds. */
+    {
+        uint8_t of; bool oi;
+        old_style_decode(0u, 0u, &of, &oi);
+        CHECK(of == FONT_FAMILY_CLASSIC && !oi && old_mismatches >= 4u,
+              "negative control: the old 0 = Classic/Off mapping passed the table "
+              "(%u mismatches)", old_mismatches);
+    }
+
+    /* NEGATIVE CONTROL: stale checksum. */
     uint8_t rec[56];
     memcpy(rec, golden_visual1_v3, sizeof rec);
-    rec[22] = 7u;
-    rec[23] = 0xFFu;
-    restamp(rec);
-    boot_on_record(rec);
-    CHECK(settings_store_get_status()->load_result == CONFIG_LOAD_OK, "restamped record must load");
-    CHECK(font_family_get() == FONT_FAMILY_CLASSIC, "family 7 must apply as Classic");
-    CHECK(!icons_enabled(), "icons 0xFF must apply as Off");
-
-    /* NEGATIVE CONTROL. */
-    memcpy(rec, golden_visual1_v3, sizeof rec);
-    rec[22] = 1u;                                  /* Modern, checksum stale */
-    font_family_set(FONT_FAMILY_CLASSIC);
+    rec[22] = CONFIG_FONT_STORED_CLASSIC;          /* Classic, checksum stale */
+    font_family_set(FONT_FAMILY_MODERN);
     boot_on_record(rec);
     CHECK(settings_store_get_status()->load_result != CONFIG_LOAD_OK,
           "negative control: an edited record with a stale checksum must not load");
-    CHECK(font_family_get() == FONT_FAMILY_CLASSIC, "negative control: its family was applied");
+    CHECK(font_family_get() == FONT_FAMILY_MODERN, "negative control: its family was applied");
 }
 
 /* ═══════════════════════════════════════════════════════════════════

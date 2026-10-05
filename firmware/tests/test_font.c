@@ -14,7 +14,8 @@
  *   - NEGATIVE CONTROL for the table checker: a hand-broken copy of a font
  *     (one offset off by one byte) must be rejected;
  *   - the family switch: the font_small macro follows font_family_set(), an
- *     out-of-range id falls back to Classic, the names are the menu's.
+ *     out-of-range id falls back to the default (Modern since 2026-10-05),
+ *     the names are the menu's.
  *
  * Run: make test-font
  */
@@ -271,9 +272,12 @@ static void test_family_switch(void)
     TEST("font_small follows the active family");
     ASSERT(&font_small == &font_modern_small && &font_xlarge == &font_modern_xlarge &&
            font_family_get() == FONT_FAMILY_MODERN, "macro did not follow");
+    font_family_set(FONT_FAMILY_CLASSIC);
     font_family_set(200);
-    TEST("out-of-range family id selects Classic");
-    ASSERT(&font_small == &font_classic_small && font_family_get() == FONT_FAMILY_CLASSIC, "no fallback");
+    TEST("out-of-range family id selects the default (Modern)");
+    ASSERT(FONT_FAMILY_DEFAULT == FONT_FAMILY_MODERN &&
+           &font_small == &font_modern_small && font_family_get() == FONT_FAMILY_MODERN,
+           "out-of-range did not select Modern (the old fallback was Classic)");
     TEST("family names are the menu's");
     ASSERT(strcmp(font_family_name(0), "Classic") == 0 && strcmp(font_family_name(1), "Modern") == 0 &&
            strcmp(font_family_name(9), "?") == 0, "names");
@@ -313,7 +317,7 @@ int main(void)
         printf("\n##### font family: %s #####\n", font_family_name(fam));
         test_body();
     }
-    font_family_set(FONT_FAMILY_CLASSIC);
+    font_family_set(FONT_FAMILY_DEFAULT);
     printf("\n=== Results: %d/%d passed ===\n", tests_passed, tests_run);
     return (tests_passed == tests_run) ? 0 : 1;
 }

@@ -35,7 +35,13 @@ _Static_assert(offsetof(device_config_t, scope_badge_hide)    == 11,
                "scope_badge_hide must occupy the old offset-11 padding byte");
 _Static_assert(offsetof(device_config_t, scope_trigger_level) == 12,
                "v3 layout moved: bump CONFIG_VERSION");
-/* display_font / display_icons fill the old 22-23 hole the same way. */
+/* display_font / display_icons fill the old 22-23 hole the same way. Their
+ * stored 0 -- the byte every older record and config_init_defaults() hold --
+ * must be the default look (Modern, icons On; config.h encoding). */
+_Static_assert(CONFIG_FONT_STORED_MODERN == 0u && CONFIG_ICONS_STORED_ON == 0u &&
+               CONFIG_FONT_STORED_CLASSIC != CONFIG_FONT_STORED_MODERN &&
+               CONFIG_ICONS_STORED_OFF != CONFIG_ICONS_STORED_ON,
+               "stored 0 must mean Modern / icons On (the default)");
 _Static_assert(offsetof(device_config_t, siggen_waveform) == 21 &&
                offsetof(device_config_t, display_font)    == 22 &&
                offsetof(device_config_t, display_icons)   == 23 &&

@@ -58,6 +58,17 @@
 #define CONFIG_MODE_SIGNAL_GEN     2
 #define CONFIG_MODE_SETTINGS       3
 
+/* Stored encoding of display_font / display_icons (offsets 22-23). 0 is the
+ * default -- Modern font, icons On -- because 0 is what every record written
+ * before the fields holds and what config_init_defaults() memsets; only an
+ * explicit 1 selects the Classic / Off option. Any other value applies as
+ * the default (settings_store.c). Deliberately NOT font_family_id_t: the RAM
+ * id keeps Classic = 0 (menu order, font_family_table). */
+#define CONFIG_FONT_STORED_MODERN   0u
+#define CONFIG_FONT_STORED_CLASSIC  1u
+#define CONFIG_ICONS_STORED_ON      0u
+#define CONFIG_ICONS_STORED_OFF     1u
+
 /* All user-configurable settings.
  *
  * WHICH FIELDS ARE LIVE: settings_store.c captures and re-applies the scope
@@ -121,10 +132,13 @@ typedef struct {
      * are the old alignment hole at offsets 22-23 before the float below, so
      * the size and every other offset are unchanged (asserted in config.c).
      * The zero-init invariant means every older record carries 0 here, and
-     * 0 is exactly today's look: Classic font (font_family_id_t 0), icons
-     * Off. Anything else out of range applies as 0 (settings_store.c). */
-    uint8_t  display_font;       /* font_family_id_t (font.h)              */
-    uint8_t  display_icons;      /* 0 = text tags, 1 = icons (icons.h)     */
+     * 0 is the DEFAULT look the owner chose (2026-10-05): Modern font, icons
+     * On. So the stored encoding is NOT the RAM id: 0 = Modern / On, an
+     * explicit 1 = Classic / Off (the options kept for comparison), anything
+     * else applies as the default (settings_store.c). No released image ever
+     * wrote these bytes, so the encoding was free to pick. */
+    uint8_t  display_font;       /* CONFIG_FONT_STORED_* below              */
+    uint8_t  display_icons;      /* CONFIG_ICONS_STORED_* below             */
     float    siggen_frequency;
     float    siggen_amplitude;
     float    siggen_offset;

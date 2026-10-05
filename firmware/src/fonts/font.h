@@ -60,13 +60,19 @@ extern const font_t font_modern_medium;
 extern const font_t font_modern_large;
 extern const font_t font_modern_xlarge;    /* same 25-char digits subset as Classic */
 
-/* Family ids are PERSISTED (device_config_t.display_font): 0 must stay
- * Classic, the look of every record written before the field existed. */
+/* RAM ids, also the Menu > Display > Font order (Classic <-> Modern). NOT
+ * the stored byte: device_config_t.display_font has its own encoding in
+ * which 0 = Modern, the default (config.h CONFIG_FONT_STORED_*,
+ * settings_store.c). */
 typedef enum {
     FONT_FAMILY_CLASSIC = 0,
     FONT_FAMILY_MODERN,
     FONT_FAMILY_COUNT
 } font_family_id_t;
+
+/* The default family (owner's choice, 2026-10-05): fresh unit, factory
+ * reset, every older record, and any out-of-range id. */
+#define FONT_FAMILY_DEFAULT  FONT_FAMILY_MODERN
 
 typedef struct {
     const font_t *small;
@@ -86,7 +92,8 @@ extern uint8_t font_family_current;
 #define font_large  (*font_family_table[font_family_current].large)
 #define font_xlarge (*font_family_table[font_family_current].xlarge)
 
-/* Select the active family; an id out of range selects Classic (ui_style.c). */
+/* Select the active family; an id out of range selects the default,
+ * Modern (ui_style.c). */
 void font_family_set(uint8_t id);
 uint8_t font_family_get(void);
 /* Any family's descriptor (NULL out of range) and display name ("?"). */
