@@ -301,11 +301,13 @@ class ScopeSession:
     SAVE_HARMLESS_MODES = ("meter", "siggen")
     #: How long a gated press waits for the scope to finish the keys pressed
     #: before it (GET_FOCUS `settled`). A BUTTON is ACKed once queued, and one
-    #: key can hold the input task for up to ~1 s: Trigger > Level parks
-    #: acquisition for its register write, closing the menu commits settings
-    #: to the W25Q. Without the wait, OK could be judged on a row that queued
-    #: arrows were about to leave.
-    SETTLE_TIMEOUT_S = 2.0
+    #: key can hold the input task for seconds: a meter function change, or
+    #: MENU closing into the meter, runs a transition of ~1.4 s and up to
+    #: ~4.7 s on a meter SoC wake timeout (fpga.c; MENU first waits for an AUTO
+    #: scan left mid-way); Trigger > Level parks acquisition for its register
+    #: write; closing the menu commits settings to the W25Q. Without the wait,
+    #: OK could be judged on a row that queued arrows were about to leave.
+    SETTLE_TIMEOUT_S = 6.0
     SETTLE_POLL_S = 0.05
     #: Buttons gated below --level unsafe (POWER is refused outright). All
     #: four wait for a settled focus: SAVE for the mode, the others for the row.
@@ -375,12 +377,14 @@ class ScopeSession:
         """GET_FOCUS once the scope has handled every earlier key; None when
         the firmware has no GET_FOCUS. Raises _Unsettled after the timeout."""
         f = dev.focus()
-        waited = 0.0
+        # Counted in polls, not by summing floats: 120 x 0.05 s sums to
+        # 5.9999..., which would buy one poll more than the timeout.
+        polls = round(self.SETTLE_TIMEOUT_S / self.SETTLE_POLL_S)
         while f is not None and not f.settled:
-            if waited >= self.SETTLE_TIMEOUT_S:
+            if polls <= 0:
                 raise _Unsettled()
             self._sleep(self.SETTLE_POLL_S)
-            waited += self.SETTLE_POLL_S
+            polls -= 1
             f = dev.focus()
             if f is None:
                 raise DeviceError("GET_FOCUS stopped answering between two reads")
@@ -392,10 +396,10 @@ class ScopeSession:
             f = self._settled_focus(dev)
         except _Unsettled:
             return (f"{key} refused: after {self.SETTLE_TIMEOUT_S:.0f} s the scope was still "
-                    "handling the keys pressed before it (one can hold it for about a second: "
-                    "a trigger-level write, a settings commit), so what it would act on is not "
-                    f"known yet. {key} and anything after it were not sent; take a screenshot "
-                    "and try again.")
+                    "handling the keys pressed before it (one can hold it for seconds: a meter "
+                    "function change takes ~1.4 s and up to ~4.7 s, a trigger-level write or a "
+                    "settings commit less), so what it would act on is not known yet. "
+                    f"{key} and anything after it were not sent; take a screenshot and try again.")
         if key == "SAVE":
             mode = f.mode_name if f is not None else dev.status().mode_name
             if mode in self.SAVE_HARMLESS_MODES:

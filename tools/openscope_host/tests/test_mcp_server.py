@@ -638,7 +638,7 @@ class TestPressGate(unittest.TestCase):
             d.link.L.shim_set_focus_busy(10 ** 6)
             with self.assertRaises(mcp_server.Refused) as cm:
                 s.press(["MENU", key])
-            self.assertIn(f"pressed MENU; {key} refused: after 2 s the scope was still handling",
+            self.assertIn(f"pressed MENU; {key} refused: after 6 s the scope was still handling",
                           str(cm.exception))
             self.assertEqual(d.link.L.shim_presses(), 1)
             self.assertAlmostEqual(sum(s.slept), s.SETTLE_TIMEOUT_S, places=6)
