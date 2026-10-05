@@ -337,11 +337,11 @@ static void test_freq_matches_the_estimator(void)
      * sine under +/-30 counts of noise scored 1.00) — MIN_BIN is the only
      * gate that works down there. */
     {
-        const scope_freq_t both = { 0.0f, 2.0f, 0.50f, (uint16_t)N };
+        const scope_freq_t both = { 0.0f, 2.0f, 0.50f, (uint16_t)N, false };
         CHECK(scope_why_freq(true, true, 0x10u, 0x10u, false, &both) ==
               SCOPE_WHY_FREQ_FEW_PERIODS,
               "both gates: '< 4 periods' must win");
-        const scope_freq_t torn = { 0.0f, 40.0f, 0.50f, (uint16_t)N };
+        const scope_freq_t torn = { 0.0f, 40.0f, 0.50f, (uint16_t)N, false };
         CHECK(scope_why_freq(true, true, 0x10u, 0x10u, false, &torn) ==
               SCOPE_WHY_FREQ_NOT_SHARP, "sharpness alone");
     }

@@ -99,6 +99,9 @@ typedef struct {
     float    bin;        /* interpolated peak, in full-record bins           */
     float    sharpness;  /* 0..1, power in peak +/- 1 over total (ex-DC)     */
     uint16_t window;     /* samples actually used: the full n, or n/2        */
+    bool     busy;       /* refused because another task held the scratch:
+                          * nothing was computed (not a verdict on the
+                          * record; a caller may hold its last reading)      */
 } scope_freq_t;
 
 /*
@@ -116,5 +119,19 @@ typedef struct {
  */
 bool scope_freq_estimate(const uint8_t *samples, uint16_t n,
                          float sample_rate_hz, scope_freq_t *out);
+
+/*
+ * The transform's scratch (~12 KB) is shared by every caller, and the callers
+ * run in two tasks: the display task (Freq badge, AUTO's measurement) and the
+ * USB shell (`fpga scope freq` / `measure`), which preempts the display. An
+ * estimate claims the scratch for its whole run; one that finds it claimed
+ * returns false with `out->busy` set and touches nothing. The shell reports
+ * "busy" for that try; the display holds its last reading.
+ *
+ * Exposed for the host test, which plays the other task: try_claim() returns
+ * false when the scratch is already claimed. Never hold it across a block.
+ */
+bool scope_freq_scratch_try_claim(void);
+void scope_freq_scratch_release(void);
 
 #endif /* SCOPE_FREQ_H */

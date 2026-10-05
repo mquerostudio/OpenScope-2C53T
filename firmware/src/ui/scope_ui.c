@@ -762,6 +762,10 @@ static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
          * refusals would make a re-shown badge start from an expired hold. */
         if (!want_hz) {
             /* hold frozen */
+        } else if (ran && fr.busy) {
+            /* The USB shell held the estimator's scratch (scope_freq.h):
+             * nothing was measured, so this frame neither refreshes nor ages
+             * the reading, and the why-not below keeps its last cause. */
         } else if (fe) {
             freq_hz = fr.hz;
             freq_stale = 0u;
@@ -770,7 +774,7 @@ static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
         } else {
             freq_hz = 0.0f;
         }
-        if (want_hz)
+        if (want_hz && !(ran && fr.busy))
             freq_why = (uint8_t)scope_why_freq(have1, ss->ch1.enabled, code, code_fpga,
                                                fe, ran ? &fr : NULL);
     }

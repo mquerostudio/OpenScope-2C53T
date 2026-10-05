@@ -3678,6 +3678,14 @@ static void cmd_fpga_scope_freq(const char *args)
         scope_freq_t r;
         const bool ok = scope_freq_estimate((const uint8_t *)ch1,
                                             FPGA_ADC_BUF_SIZE, fs, &r);
+        if (r.busy) {
+            /* The display task was mid-estimate in the shared scratch
+             * (scope_freq.h): refused, nothing computed, not counted. */
+            usb_debug_printf("  %2lu  busy      (display estimating; not counted)\r\n",
+                             (unsigned long)i);
+            usb_delay_ms(60);
+            continue;
+        }
         const uint32_t mhz = (uint32_t)(r.hz * 1000.0f + 0.5f);
         usb_debug_printf("  %2lu  %-8s  %6lu.%03lu Hz  bin %4lu.%02lu  "
                          "sharp %lu.%02lu  win %u\r\n",
@@ -3770,6 +3778,8 @@ static void cmd_fpga_scope_measure(const char *args)
                                     fs, &fr))
                 snprintf(f, sizeof f, "%lu",
                          (unsigned long)(fr.hz * 1000.0f + 0.5f));
+            else if (fr.busy)          /* display held the scratch */
+                snprintf(f, sizeof f, "busy");
         }
         if (m2.valid && k2 > 0.0f)
             snprintf(vpp2, sizeof vpp2, "%lu",

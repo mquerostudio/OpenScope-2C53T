@@ -31,13 +31,16 @@
 #define MAXN 1024
 
 static int failures = 0;
+static int quiet = 0;          /* negative controls: count, do not print */
 
 #define CHECK(cond, ...)                                                      \
     do {                                                                      \
         if (!(cond)) {                                                        \
-            printf("FAIL %s:%d: ", __FILE__, __LINE__);                       \
-            printf(__VA_ARGS__);                                              \
-            printf("\n");                                                     \
+            if (!quiet) {                                                     \
+                printf("FAIL %s:%d: ", __FILE__, __LINE__);                   \
+                printf(__VA_ARGS__);                                          \
+                printf("\n");                                                 \
+            }                                                                 \
             failures++;                                                       \
         }                                                                     \
     } while (0)
@@ -131,6 +134,89 @@ static void test_synthetic(void)
     CHECK(!scope_freq_estimate(s, 32, 12575.0f, &r),   "too-short refused");
     CHECK(!scope_freq_estimate(NULL, MAXN, 12575.0f, &r), "NULL refused");
     CHECK(!scope_freq_estimate(s, MAXN, 12575.0f, NULL), "NULL out refused");
+}
+
+/* ── the shared scratch (display task vs USB shell, 2026-10-05) ───────── */
+
+typedef bool (*est_fn)(const uint8_t *, uint16_t, float, scope_freq_t *);
+
+/* Broken: a caller path that bypasses the claim (what both tasks did before
+ * the guard): it computes in the scratch while the other task holds it. */
+static bool broken_unguarded(const uint8_t *s, uint16_t n, float fs, scope_freq_t *r)
+{
+    scope_freq_scratch_release();
+    return scope_freq_estimate(s, n, fs, r);
+}
+
+/* Broken: a refusal path that returns with the scratch still claimed, which
+ * would leave every later estimate "busy" for good. */
+static bool broken_leaks_on_refusal(const uint8_t *s, uint16_t n, float fs, scope_freq_t *r)
+{
+    const bool ok = scope_freq_estimate(s, n, fs, r);
+    if (!ok) (void)scope_freq_scratch_try_claim();
+    return ok;
+}
+
+static int guard_battery(est_fn est)
+{
+    const int before = failures;
+    static uint8_t sine[MAXN], dc[MAXN];
+    scope_freq_t r;
+    for (int i = 0; i < MAXN; i++)
+        sine[i] = (uint8_t)(128.0 + 90.0 * sin(2.0 * M_PI * 500.0 * i / 12575.0));
+    memset(dc, 128, sizeof dc);
+
+    /* The other task is mid-estimate: refuse, say busy, compute nothing. */
+    CHECK(scope_freq_scratch_try_claim(), "the scratch starts free");
+    memset(&r, 0xA5, sizeof r);
+    CHECK(!est(sine, MAXN, 12575.0f, &r) && r.busy,
+          "an estimate while the scratch is claimed must refuse as busy");
+    CHECK(r.hz == 0.0f && r.window == 0u, "a busy refusal reports nothing");
+    scope_freq_scratch_release();
+
+    /* Free again: the same record answers, and is not marked busy. */
+    CHECK(est(sine, MAXN, 12575.0f, &r) && !r.busy && fabsf(r.hz - 500.0f) < 5.0f,
+          "after release the estimate answers (%.1f Hz, busy %d)", (double)r.hz, r.busy);
+
+    /* Every way out gives the scratch back: an answer, a refusal on the
+     * record, a refusal on the arguments. */
+    (void)est(sine, MAXN, 12575.0f, &r);
+    CHECK(scope_freq_scratch_try_claim(), "an answer left the scratch claimed");
+    scope_freq_scratch_release();
+    (void)est(dc, MAXN, 12575.0f, &r);
+    CHECK(scope_freq_scratch_try_claim(), "a DC refusal left the scratch claimed");
+    scope_freq_scratch_release();
+    (void)est(sine, 1000, 12575.0f, &r);
+    CHECK(scope_freq_scratch_try_claim(), "a bad-length refusal left the scratch claimed");
+    scope_freq_scratch_release();
+    (void)est(sine, MAXN, 0.0f, &r);
+    CHECK(scope_freq_scratch_try_claim(), "a no-rate refusal left the scratch claimed");
+    scope_freq_scratch_release();
+    CHECK(!r.busy, "a refusal on the arguments is not busy");
+    return failures - before;
+}
+
+static void test_scratch_guard(void)
+{
+    if (guard_battery(scope_freq_estimate) != 0) return;
+
+    /* Negative controls: each broken caller must be caught; their failures
+     * are expected and not counted. */
+    const struct { const char *name; est_fn fn; } broken[] = {
+        { "unguarded path", broken_unguarded },
+        { "leaks the claim on a refusal", broken_leaks_on_refusal },
+    };
+    for (unsigned i = 0; i < sizeof broken / sizeof broken[0]; i++) {
+        const int saved = failures;
+        quiet = 1;
+        const int caught = guard_battery(broken[i].fn);
+        quiet = 0;
+        failures = saved;
+        scope_freq_scratch_release();
+        printf("   negative control '%s': %s (%d checks failed)\n", broken[i].name,
+               caught ? "caught" : "NOT CAUGHT", caught);
+        CHECK(caught > 0, "negative control '%s' was not caught", broken[i].name);
+    }
 }
 
 /* ── a peak in bin 1 must be refused, not hang (2026-10-02) ───────────── */
@@ -304,6 +390,7 @@ int main(int argc, char **argv)
     const char *path = (argc > 1) ? argv[1]
                                   : "tests/fixtures/scope_records.txt";
     test_synthetic();
+    test_scratch_guard();
     test_bin1_peak_terminates();
     test_bench_records(path);
 

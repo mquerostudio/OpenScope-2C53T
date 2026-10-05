@@ -13,12 +13,29 @@
 #include <math.h>
 #include <string.h>
 
-/* Scratch. ~12 KB of .bss against 224 KB of SRAM. Not reentrant: one caller,
- * the display task. */
+/* Scratch. ~12 KB of .bss against 224 KB of SRAM. Not reentrant, and it has
+ * two callers in different tasks: the display task (Freq badge, AUTO's
+ * measurement) and the USB shell (`fpga scope freq`, `fpga scope measure`,
+ * priority 2, which preempts the display at priority 1 mid-transform). So it
+ * is claimed for the whole estimate with a lock-free test-and-set: a caller
+ * that finds it claimed gets a refusal marked `busy` and touches nothing.
+ * No RTOS here (the host tests link this file), hence the GCC atomic builtin
+ * (LDREXB/STREXB on the Cortex-M4). One byte of RAM. */
 static float fft_re[SCOPE_FREQ_MAX_N];
 static float fft_im[SCOPE_FREQ_MAX_N];
 static float hann[SCOPE_FREQ_MAX_N];
 static uint16_t hann_n;                     /* length `hann` was built for */
+static volatile bool scratch_claimed;
+
+bool scope_freq_scratch_try_claim(void)
+{
+    return !__atomic_test_and_set(&scratch_claimed, __ATOMIC_ACQUIRE);
+}
+
+void scope_freq_scratch_release(void)
+{
+    __atomic_clear(&scratch_claimed, __ATOMIC_RELEASE);
+}
 
 static void build_hann(uint16_t n)
 {
@@ -180,6 +197,9 @@ static bool analyse(const uint8_t *s, uint16_t n, float *bin, float *sharp)
     return true;
 }
 
+static bool estimate_claimed(const uint8_t *samples, uint16_t n,
+                             float sample_rate_hz, scope_freq_t *out);
+
 bool scope_freq_estimate(const uint8_t *samples, uint16_t n,
                          float sample_rate_hz, scope_freq_t *out)
 {
@@ -197,6 +217,20 @@ bool scope_freq_estimate(const uint8_t *samples, uint16_t n,
     if (!(sample_rate_hz > 0.0f))
         return false;
 
+    /* The scratch is another task's right now: refuse, touching nothing. */
+    if (!scope_freq_scratch_try_claim()) {
+        out->busy = true;
+        return false;
+    }
+    const bool ok = estimate_claimed(samples, n, sample_rate_hz, out);
+    scope_freq_scratch_release();
+    return ok;
+}
+
+/* The estimate proper; the caller holds the scratch. */
+static bool estimate_claimed(const uint8_t *samples, uint16_t n,
+                             float sample_rate_hz, scope_freq_t *out)
+{
     float bin = 0.0f, sharp = 0.0f;
     uint16_t win = n;
     const bool got = analyse(samples, n, &bin, &sharp);
