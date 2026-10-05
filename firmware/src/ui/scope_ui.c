@@ -268,7 +268,7 @@ static void draw_run_stop(const scope_state_t *ss, const theme_t *th)
         uint16_t bx = (LCD_WIDTH - bw) / 2;
         lcd_fill_rect(bx, SCOPE_TOP + 2, bw, 16, th->warning);
         font_draw_string_center(LCD_WIDTH / 2, SCOPE_TOP + 4, "STOP",
-                                th->text_primary, th->warning, &font_small);
+                                th->background, th->warning, &font_small);
     }
 }
 
@@ -685,15 +685,18 @@ static void draw_mask_slot(const theme_t *th)
     const uint16_t bg = th->background;
     const uint16_t tail = (uint16_t)(LCD_WIDTH - x);
     if (scope_focus_effective(ss->focus, m.state != MASK_PF_EMPTY) == SCOPE_FOCUS_MASK) {
+        /* The shared ownership box (accent + accent_text, status_bar.c
+         * bar_item); the verdict is in the words while it is boxed. */
+        const uint16_t box = th->accent;
         const uint16_t w = (uint16_t)(font_string_width(b, &font_small) + 4u);
-        lcd_fill_rect(x, y, w, 1, c);
+        lcd_fill_rect(x, y, w, 1, box);
         lcd_fill_rect((uint16_t)(x + w), y, (uint16_t)(tail - w), 1, bg);
-        lcd_fill_rect(x, (uint16_t)(y + 13), w, (uint16_t)(BADGE_H - 13), c);
+        lcd_fill_rect(x, (uint16_t)(y + 13), w, (uint16_t)(BADGE_H - 13), box);
         lcd_fill_rect((uint16_t)(x + w), (uint16_t)(y + 13), (uint16_t)(tail - w),
                       (uint16_t)(BADGE_H - 13), bg);
-        lcd_fill_rect(x, (uint16_t)(y + 1), 2, 12, c);
-        (void)text_inplace((uint16_t)(x + 2u), (uint16_t)(y + 1), b, bg, c, &font_small,
-                           (uint16_t)(x + w));
+        lcd_fill_rect(x, (uint16_t)(y + 1), 2, 12, box);
+        (void)text_inplace((uint16_t)(x + 2u), (uint16_t)(y + 1), b, th->accent_text, box,
+                           &font_small, (uint16_t)(x + w));
         lcd_fill_rect((uint16_t)(x + w), (uint16_t)(y + 1), (uint16_t)(tail - w), 12, bg);
     } else {
         lcd_fill_rect(x, y, tail, 1, bg);
@@ -1103,14 +1106,14 @@ static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
 
 static void draw_popup_box(const theme_t *th)
 {
-    /* Dark box with border */
-    lcd_fill_rect(POPUP_X, POPUP_Y, POPUP_W, POPUP_H, th->background);
+    /* Panel box with an accent border (the overlay roles, theme.h) */
+    lcd_fill_rect(POPUP_X, POPUP_Y, POPUP_W, POPUP_H, th->panel_bg);
     /* Top/bottom border */
-    lcd_fill_rect(POPUP_X, POPUP_Y, POPUP_W, 1, th->highlight);
-    lcd_fill_rect(POPUP_X, POPUP_Y + POPUP_H - 1, POPUP_W, 1, th->highlight);
+    lcd_fill_rect(POPUP_X, POPUP_Y, POPUP_W, 1, th->accent);
+    lcd_fill_rect(POPUP_X, POPUP_Y + POPUP_H - 1, POPUP_W, 1, th->accent);
     /* Left/right border */
-    lcd_fill_rect(POPUP_X, POPUP_Y, 1, POPUP_H, th->highlight);
-    lcd_fill_rect(POPUP_X + POPUP_W - 1, POPUP_Y, 1, POPUP_H, th->highlight);
+    lcd_fill_rect(POPUP_X, POPUP_Y, 1, POPUP_H, th->accent);
+    lcd_fill_rect(POPUP_X + POPUP_W - 1, POPUP_Y, 1, POPUP_H, th->accent);
 
     /* Centered text, in font_large when it fits the box and font_medium
      * otherwise. Glyphs past the box are not erased by the live compositor
@@ -1120,7 +1123,7 @@ static void draw_popup_box(const theme_t *th)
     const font_t *f = (font_string_width(popup_text, &font_large) <= POPUP_W - 8)
                       ? &font_large : &font_medium;
     font_draw_string_center(LCD_WIDTH / 2, (f == &font_large) ? POPUP_Y + 6 : POPUP_Y + 10,
-                            popup_text, th->text_primary, th->background, f);
+                            popup_text, th->text_primary, th->panel_bg, f);
     popup_painted = true;
 }
 
@@ -1866,7 +1869,7 @@ void draw_demo_waveform(uint32_t frame)
     /* Mark the trace as synthetic ON the trace. The badge legend says the
      * same thing at the bottom of the screen, but the waveform is what
      * catches the eye and it is the thing that is not real. */
-    font_draw_string(4, SCOPE_TOP + 14, "DEMO", th->warning, th->warning,
+    font_draw_string(4, SCOPE_TOP + 14, "DEMO", th->caution, th->caution,
                      &font_small);
 
     static const int8_t sin_lut[64] = {
@@ -1932,7 +1935,7 @@ static void cursor_px_ctx(const scope_state_t *ss, const theme_t *th, scope_curs
     c->v2_x       = ss->cursor.v2_x;
     c->h1_y       = ss->cursor.h1_y;
     c->h2_y       = ss->cursor.h2_y;
-    c->c_active   = th->highlight;
+    c->c_active   = th->cursor;
     c->c_inactive = th->text_secondary;
     c->font       = &font_small;
 }
@@ -2091,7 +2094,8 @@ static uint32_t s_readout_hash;
 
 static void cursor_readout_paint(const cursor_readout_t *r, const theme_t *th)
 {
-    const uint16_t bg = th->background, fg = th->highlight;
+    const uint16_t bg = th->background, fg = th->cursor;
+    const uint16_t box = th->accent, box_fg = th->accent_text;
     const uint16_t y2 = BADGE_ROW2_Y, y1 = BADGE_ROW_Y;
     const uint16_t rows_end = (uint16_t)(BADGE_ROW_Y + BADGE_H);
     _Static_assert(BADGE_ROW2_Y + 1 + 12 <= BADGE_ROW_Y + 1,
@@ -2120,10 +2124,11 @@ static void cursor_readout_paint(const cursor_readout_t *r, const theme_t *th)
     lcd_fill_rect(0, (uint16_t)(y1 + 1), 4, 12, bg);
     (void)text_inplace(4, (uint16_t)(y1 + 1), r->inv, fg, bg, &font_small, tx);
     if (r->boxed) {
-        lcd_fill_rect(tx, y1, (uint16_t)(w + 6), 1, fg);
-        lcd_fill_rect(tx, (uint16_t)(y1 + 13), (uint16_t)(w + 6), 1, fg);
-        lcd_fill_rect(tx, (uint16_t)(y1 + 1), 3, 12, fg);
-        (void)text_inplace((uint16_t)(tx + 3), (uint16_t)(y1 + 1), r->tag, bg, fg,
+        /* The shared ownership box (accent + accent_text). */
+        lcd_fill_rect(tx, y1, (uint16_t)(w + 6), 1, box);
+        lcd_fill_rect(tx, (uint16_t)(y1 + 13), (uint16_t)(w + 6), 1, box);
+        lcd_fill_rect(tx, (uint16_t)(y1 + 1), 3, 12, box);
+        (void)text_inplace((uint16_t)(tx + 3), (uint16_t)(y1 + 1), r->tag, box_fg, box,
                            &font_small, (uint16_t)(tx + w + 6));
         lcd_fill_rect((uint16_t)(tx + w + 6), (uint16_t)(y1 + 1),
                       (uint16_t)(LCD_WIDTH - (tx + w + 6)), 12, bg);
@@ -2259,7 +2264,7 @@ static void draw_persistence_tag(const theme_t *th)
     const uint16_t y = SCOPE_TOP + 18;
     ui_draw_demo_tag(LCD_WIDTH - 2, y);
     font_draw_string_right((uint16_t)(LCD_WIDTH - 2 - font_string_width("DEMO", &font_small) - 10),
-                           y, "Persist", th->warning, th->background, &font_small);
+                           y, "Persist", th->caution, th->background, &font_small);
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -2320,10 +2325,10 @@ static void draw_scope_debug(const theme_t *th)
     (defined(FPGA_CFG_TRACE_BUILD) && FPGA_CFG_TRACE_BUILD) || \
     (defined(FPGA_IDCODE_PROBE) && FPGA_IDCODE_PROBE)
     /* Variant overlays draw variable-length content — keep the full refill. */
-    lcd_fill_rect(0, SCOPE_DBG_Y, LCD_WIDTH, SCOPE_DBG_H, 0x0000);
+    lcd_fill_rect(0, SCOPE_DBG_Y, LCD_WIDTH, SCOPE_DBG_H, th->panel_bg);
 #else
     if (scope_dbg_strip_dirty) {
-        lcd_fill_rect(0, SCOPE_DBG_Y, LCD_WIDTH, SCOPE_DBG_H, 0x0000);
+        lcd_fill_rect(0, SCOPE_DBG_Y, LCD_WIDTH, SCOPE_DBG_H, th->panel_bg);
         scope_dbg_strip_dirty = 0;
     }
 #endif
@@ -2346,11 +2351,11 @@ static void draw_scope_debug(const theme_t *th)
                          (fpga.sweep_state == 1) ? "RUN"  : "DONE";
         snprintf(buf, sizeof(buf), "SWEEP:%s %u/%u", st,
                  (unsigned)fpga.sweep_tested, (unsigned)fpga.sweep_total);
-        font_draw_string(2, SCOPE_DBG_Y + 2, buf, 0x07E0, 0x0000, &font_small);
+        font_draw_string(2, SCOPE_DBG_Y + 2, buf, th->success, th->panel_bg, &font_small);
 
         snprintf(buf, sizeof(buf), "BASE:%08lX",
                  (unsigned long)fpga.sweep_baseline);
-        font_draw_string(2, SCOPE_DBG_Y + 15, buf, 0x07FF, 0x0000, &font_small);
+        font_draw_string(2, SCOPE_DBG_Y + 15, buf, th->ch2, th->panel_bg, &font_small);
 
         /* PH distinguishes two very different findings, which Exp O's single
          * snapshot could not tell apart:
@@ -2363,11 +2368,11 @@ static void draw_scope_debug(const theme_t *th)
         snprintf(buf, sizeof(buf), "HIT:%s/%s %08lX",
                  fpga_sweep_pin_name(fpga.sweep_first_hit), ph,
                  (unsigned long)fpga.sweep_hit_status);
-        font_draw_string(2, SCOPE_DBG_Y + 28, buf, 0xFFE0, 0x0000, &font_small);
+        font_draw_string(2, SCOPE_DBG_Y + 28, buf, th->ch1, th->panel_bg, &font_small);
 
         snprintf(buf, sizeof(buf), "H:%u AF:%u  press SAVE",
                  (unsigned)fpga.sweep_hits, (unsigned)fpga.sweep_anchor_fail);
-        font_draw_string(2, SCOPE_DBG_Y + 41, buf, 0xF81F, 0x0000, &font_small);
+        font_draw_string(2, SCOPE_DBG_Y + 41, buf, th->cursor, th->panel_bg, &font_small);
     }
     return;
 #endif
@@ -2389,15 +2394,15 @@ static void draw_scope_debug(const theme_t *th)
     {
         snprintf(buf, sizeof(buf), "T0:%08lX T1:%08lX",
                  (unsigned long)fpga.cfg_trace[0], (unsigned long)fpga.cfg_trace[1]);
-        font_draw_string(2, SCOPE_DBG_Y + 2, buf, 0x07E0, 0x0000, &font_small);
+        font_draw_string(2, SCOPE_DBG_Y + 2, buf, th->success, th->panel_bg, &font_small);
 
         snprintf(buf, sizeof(buf), "T2:%08lX T3:%08lX",
                  (unsigned long)fpga.cfg_trace[2], (unsigned long)fpga.cfg_trace[3]);
-        font_draw_string(2, SCOPE_DBG_Y + 15, buf, 0x07FF, 0x0000, &font_small);
+        font_draw_string(2, SCOPE_DBG_Y + 15, buf, th->ch2, th->panel_bg, &font_small);
 
         snprintf(buf, sizeof(buf), "T4:%08lX T5:%08lX",
                  (unsigned long)fpga.cfg_trace[4], (unsigned long)fpga.cfg_trace[5]);
-        font_draw_string(2, SCOPE_DBG_Y + 28, buf, 0xFFE0, 0x0000, &font_small);
+        font_draw_string(2, SCOPE_DBG_Y + 28, buf, th->ch1, th->panel_bg, &font_small);
 
         char a[FPGA_CFG_TRACE_N + 1];
         for (unsigned i = 0; i < FPGA_CFG_TRACE_N; i++) {
@@ -2412,7 +2417,7 @@ static void draw_scope_debug(const theme_t *th)
             if (fpga.cfg_trace[i] != fpga.cfg_trace[0]) moved++;
         snprintf(buf, sizeof(buf), "A:%s MV:%u H2:%c", a, moved,
                  fpga.h2_upload_done ? 'Y' : 'N');
-        font_draw_string(2, SCOPE_DBG_Y + 41, buf, 0xF81F, 0x0000, &font_small);
+        font_draw_string(2, SCOPE_DBG_Y + 41, buf, th->cursor, th->panel_bg, &font_small);
     }
     return;
 #endif
@@ -2440,19 +2445,19 @@ static void draw_scope_debug(const theme_t *th)
         p = fpga.probe_idcode;
         snprintf(buf, sizeof(buf), "ID:%02X%02X%02X%02X %02X%02X%02X%02X",
                  p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]);
-        font_draw_string(2, SCOPE_DBG_Y + 2, buf, 0x07E0, 0x0000, &font_small);
+        font_draw_string(2, SCOPE_DBG_Y + 2, buf, th->success, th->panel_bg, &font_small);
 
         p = fpga.probe_noop;
         snprintf(buf, sizeof(buf), "NP:%02X%02X%02X%02X %02X%02X%02X%02X",
                  p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]);
-        font_draw_string(2, SCOPE_DBG_Y + 15, buf, 0x07FF, 0x0000, &font_small);
+        font_draw_string(2, SCOPE_DBG_Y + 15, buf, th->ch2, th->panel_bg, &font_small);
 
         snprintf(buf, sizeof(buf), "ST:%02X%02X%02X%02X US:%02X%02X%02X%02X",
                  fpga.probe_status[0], fpga.probe_status[1],
                  fpga.probe_status[2], fpga.probe_status[3],
                  fpga.probe_user[0], fpga.probe_user[1],
                  fpga.probe_user[2], fpga.probe_user[3]);
-        font_draw_string(2, SCOPE_DBG_Y + 28, buf, 0xFFE0, 0x0000, &font_small);
+        font_draw_string(2, SCOPE_DBG_Y + 28, buf, th->ch1, th->panel_bg, &font_small);
 
         /* ID@ = bit offset where 0x0120681B was found, -1 = absent.
          * SM  = 0x11 and 0x00 returned identical bytes (Y => no opcode decode).
@@ -2467,7 +2472,7 @@ static void draw_scope_debug(const theme_t *th)
                  fpga.probe_repeats  ? 'Y' : 'N',
                  (int)fpga.probe_id_bit_post,
                  (int)fpga.probe_id_bit_close);
-        font_draw_string(2, SCOPE_DBG_Y + 41, buf, 0xF81F, 0x0000, &font_small);
+        font_draw_string(2, SCOPE_DBG_Y + 41, buf, th->cursor, th->panel_bg, &font_small);
     }
     return;
 #endif
@@ -2485,7 +2490,7 @@ static void draw_scope_debug(const theme_t *th)
              fpga.diag_ch1_raw[2], fpga.diag_ch1_raw[3]);
     dbg_pad(buf, sizeof(buf), 38);
     font_draw_string(2, SCOPE_DBG_Y + 2, buf,
-                     0x07E0, 0x0000, &font_small);  /* green */
+                     th->success, th->panel_bg, &font_small);  /* success */
 
     /* Line 2 (cyan): acquisition state and critical control pins */
     snprintf(buf, sizeof(buf), "OK:%u TO:%u 1:%02X P0:%c P6:%c B:%c",
@@ -2497,7 +2502,7 @@ static void draw_scope_debug(const theme_t *th)
              (GPIOB->odt & (1 << 11)) ? 'H' : 'L');
     dbg_pad(buf, sizeof(buf), 38);
     font_draw_string(2, SCOPE_DBG_Y + 15, buf,
-                     0x07FF, 0x0000, &font_small);  /* cyan */
+                     th->ch2, th->panel_bg, &font_small);  /* ch2 */
 
     /* Line 3 (yellow): Init handshake responses + raw PB4 state
      * G1[0-3] = sync+0x05+pad, G2[4-6] = 0x12+pad, G3[7-10] = 0x15+pad+0x3B
@@ -2547,7 +2552,7 @@ static void draw_scope_debug(const theme_t *th)
     }
     dbg_pad(buf, sizeof(buf), 38);
     font_draw_string(2, SCOPE_DBG_Y + 28, buf,
-                     0xFFE0, 0x0000, &font_small);  /* yellow */
+                     th->ch1, th->panel_bg, &font_small);  /* ch1 */
 
     /* Line 4 (magenta): SPI3 CTRL1 + the EDIT_MODE probe + H2 upload flag.
      * S1 = SPI3 CTRL1 as latched during the config frame. Bits[5:3] are BR, so
@@ -2570,7 +2575,7 @@ static void draw_scope_debug(const theme_t *th)
              fpga.h2_upload_done ? 'Y' : 'N');
     dbg_pad(buf, sizeof(buf), 38);
     font_draw_string(2, SCOPE_DBG_Y + 41, buf,
-                     0xF81F, 0x0000, &font_small);  /* magenta */
+                     th->cursor, th->panel_bg, &font_small);  /* cursor */
 }
 
 #endif /* SCOPE_DEBUG_OVERLAY */
@@ -3332,14 +3337,15 @@ static void draw_fft_axis_labels(uint16_t y_bot, float fs,
                                  uint16_t zoom_start, uint16_t zoom_end)
 {
     char lbl[12];
+    const theme_t *th = theme_get();
     fft_live_axis_label(fs, FFT_SIZE, zoom_start, lbl, sizeof(lbl));
     /* Opaque on black: the bars fill the bottom of the region, and grey
      * transparent text on amber bars was invisible on the bench (FFT-live
      * S2, 2026-09-22). fg == bg means transparent in font_draw_char(). */
-    font_draw_string(2, y_bot - 10, lbl, COLOR_WHITE, COLOR_BLACK, &font_small);
+    font_draw_string(2, y_bot - 10, lbl, th->text_primary, th->background, &font_small);
     fft_live_axis_label(fs, FFT_SIZE, zoom_end, lbl, sizeof(lbl));
     font_draw_string_right(LCD_WIDTH - 2, y_bot - 10, lbl,
-                           COLOR_WHITE, COLOR_BLACK, &font_small);
+                           th->text_primary, th->background, &font_small);
 }
 
 static float fft_display_ref(const fft_config_t *cfg, const float *data,
@@ -3369,6 +3375,7 @@ static float fft_display_ref(const fft_config_t *cfg, const float *data,
 
 static void draw_fft_region(uint16_t y_top, uint16_t height)
 {
+    const theme_t *th = theme_get();
     const fft_config_t *cfg = fft_get_config();
     uint16_t y_bot = y_top + height;
 
@@ -3379,7 +3386,7 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
          * and name the tenant that has it. */
         char why[40];
         snprintf(why, sizeof(why), "FFT: no memory (pool: %s)", shared_mem_owner_name());
-        font_draw_string(4, y_top + 2, why, COLOR_GRAY, COLOR_GRAY, &font_small);
+        font_draw_string(4, y_top + 2, why, th->text_secondary, th->text_secondary, &font_small);
         return;
     }
     uint16_t nsamp = 0;
@@ -3387,7 +3394,7 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
     fft_src_t src = fft_prepare_input(sbuf, &nsamp, &fs);
     if (src == FFT_SRC_NONE || nsamp == 0) {
         font_draw_string(4, y_top + 2, "FFT: waiting for capture",
-                         COLOR_GRAY, COLOR_GRAY, &font_small);
+                         th->text_secondary, th->text_secondary, &font_small);
         return;
     }
     bool live = (src == FFT_SRC_LIVE);
@@ -3419,10 +3426,12 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
         uint16_t bar_top = y_top + (uint16_t)(normalized * (float)height);
         if (bar_top < y_bot) {
             uint16_t color;
-            if (normalized < 0.25f) color = COLOR_CH1;
-            else if (normalized < 0.5f) color = COLOR_GREEN;
-            else if (normalized < 0.75f) color = COLOR_CYAN;
-            else color = COLOR_GRID;
+            /* Level bands in theme roles: CH1 is the source, so the
+             * strongest band is its colour, then two steps down to grid. */
+            if (normalized < 0.25f) color = th->ch1;
+            else if (normalized < 0.5f) color = th->success;
+            else if (normalized < 0.75f) color = th->ch2;
+            else color = th->grid_center;
             lcd_fill_rect(x, bar_top, 1, y_bot - bar_top, color);
         }
 
@@ -3431,7 +3440,7 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
             if (mh_norm >= 0.0f && mh_norm <= 1.0f) {
                 uint16_t mh_y = y_top + (uint16_t)(mh_norm * (float)height);
                 if (mh_y >= y_top && mh_y < y_bot && (x & 1) == 0)
-                    lcd_set_pixel(x, mh_y, COLOR_RED);
+                    lcd_set_pixel(x, mh_y, th->warning);
             }
         }
     }
@@ -3443,7 +3452,7 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
         uint16_t y = y_top + (uint16_t)(normalized * (float)height);
         if (y > y_top && y < y_bot)
             for (x = 0; x < LCD_WIDTH; x += 4)
-                lcd_set_pixel(x, y, COLOR_GRID);
+                lcd_set_pixel(x, y, th->grid);
     }
 
     if (height > 80) {
@@ -3459,7 +3468,7 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
                 if (db_int >= 10)  label[pos++] = (char)('0' + (db_int / 10) % 10);
                 label[pos++] = (char)('0' + db_int % 10);
                 label[pos] = '\0';
-                font_draw_string(2, y - 5, label, COLOR_GRAY, COLOR_BLACK, &font_small);  /* opaque: see draw_fft_axis_labels */
+                font_draw_string(2, y - 5, label, th->text_secondary, th->background, &font_small);  /* opaque: see draw_fft_axis_labels */
             }
         }
     }
@@ -3476,10 +3485,10 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
         uint16_t peak_y = y_top + (uint16_t)(norm * (float)height);
 
         if (peak_y >= y_top + 4 && peak_x > 2 && peak_x < LCD_WIDTH - 2) {
-            lcd_set_pixel(peak_x, peak_y - 3, COLOR_RED);
-            lcd_set_pixel(peak_x - 1, peak_y - 2, COLOR_RED);
-            lcd_set_pixel(peak_x, peak_y - 2, COLOR_RED);
-            lcd_set_pixel(peak_x + 1, peak_y - 2, COLOR_RED);
+            lcd_set_pixel(peak_x, peak_y - 3, th->warning);
+            lcd_set_pixel(peak_x - 1, peak_y - 2, th->warning);
+            lcd_set_pixel(peak_x, peak_y - 2, th->warning);
+            lcd_set_pixel(peak_x + 1, peak_y - 2, th->warning);
         }
 
         /* The per-peak harmonic tags ("Fund", "H2", ...) are RATIOS between
@@ -3495,7 +3504,7 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
             int16_t tag_min = (int16_t)y_top + 2 + (int16_t)font_small.height + 1;
             if (tag_y < tag_min) tag_y = tag_min;
             font_draw_string(peak_x - 8, (uint16_t)tag_y,
-                             fft_result.peaks[p].label, COLOR_ORANGE, COLOR_ORANGE, &font_small);
+                             fft_result.peaks[p].label, th->highlight, th->highlight, &font_small);
         }
     }
 
@@ -3506,7 +3515,7 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
     {
         char hdr[40];
         char freq_str[16];
-        uint16_t color = live ? COLOR_WHITE : COLOR_ORANGE;
+        uint16_t color = live ? th->text_primary : th->caution;
         const char *tag = live ? "LIVE CH1" : "DEMO sq";
         if (fft_result.num_peaks == 0) {
             snprintf(hdr, sizeof(hdr), "%s", live ? "LIVE CH1" : "DEMO SIGNAL");
@@ -3528,18 +3537,19 @@ static void draw_fft_region(uint16_t y_top, uint16_t height)
     const char *win_name = (cfg->window < FFT_WINDOW_COUNT)
                            ? win_names[cfg->window] : "?";
     font_draw_string_right(LCD_WIDTH - 4, y_top + 2, win_name,
-                           COLOR_GRAY, COLOR_GRAY, &font_small);
+                           th->text_secondary, th->text_secondary, &font_small);
 }
 
 void draw_fft_screen(void)
 {
-    lcd_fill_rect(0, SCOPE_TOP, LCD_WIDTH, SCOPE_H, COLOR_BLACK);
+    lcd_fill_rect(0, SCOPE_TOP, LCD_WIDTH, SCOPE_H, theme_get()->background);
     draw_fft_region(SCOPE_TOP + 2, SCOPE_H - 4);
 }
 
 void draw_split_screen(uint32_t frame)
 {
-    lcd_fill_rect(0, SCOPE_TOP, LCD_WIDTH, SCOPE_H, COLOR_BLACK);
+    const theme_t *th = theme_get();
+    lcd_fill_rect(0, SCOPE_TOP, LCD_WIDTH, SCOPE_H, th->background);
 
     uint16_t scope_top = SCOPE_TOP;
     uint16_t scope_bot = SCOPE_TOP + SCOPE_H / 2 - 1;
@@ -3548,9 +3558,9 @@ void draw_split_screen(uint32_t frame)
 
     for (x = 0; x < LCD_WIDTH; x += 32)
         for (uint16_t y = scope_top; y < scope_bot; y += 2)
-            lcd_set_pixel(x, y, COLOR_GRID);
+            lcd_set_pixel(x, y, th->grid);
     for (x = 0; x < LCD_WIDTH; x++)
-        lcd_set_pixel(x, scope_mid, COLOR_GRID_CENTER);
+        lcd_set_pixel(x, scope_mid, th->grid_center);
 
     /* Top half: the real CH1 record when there is one. Half-height, so the
      * same y-transform as the full trace with SCOPE_H replaced by the band
@@ -3565,7 +3575,7 @@ void draw_split_screen(uint32_t frame)
             int16_t wy = (int16_t)scope_mid -
                          (int16_t)(((int16_t)b1[x + SCOPE_RECORD_HEAD_SKIP] - 128) * band_h / 256);
             if (wy >= (int16_t)scope_top && wy < (int16_t)scope_bot)
-                lcd_set_pixel(x, (uint16_t)wy, COLOR_CH1);
+                lcd_set_pixel(x, (uint16_t)wy, th->ch1);
         }
     } else {
         static const int8_t sin_lut[64] = {
@@ -3578,16 +3588,16 @@ void draw_split_screen(uint32_t frame)
             uint8_t idx = (uint8_t)((x * 4 + frame) & 0x3F);
             int16_t wy = scope_mid - (sin_lut[idx] * 25 / 100);
             if (wy >= (int16_t)scope_top && wy < (int16_t)scope_bot)
-                lcd_set_pixel(x, (uint16_t)wy, COLOR_CH1);
+                lcd_set_pixel(x, (uint16_t)wy, th->ch1);
         }
         /* An animated sine that no probe produced. Say so. */
         font_draw_string(4, scope_top + 2, "DEMO TRACE",
-                         COLOR_ORANGE, COLOR_ORANGE, &font_small);
+                         th->caution, th->caution, &font_small);
     }
 
     uint16_t divider_y = SCOPE_TOP + SCOPE_H / 2;
     for (x = 0; x < LCD_WIDTH; x++)
-        lcd_set_pixel(x, divider_y, COLOR_GRID_CENTER);
+        lcd_set_pixel(x, divider_y, th->grid_center);
 
     draw_fft_region(divider_y + 1, SCOPE_H / 2 - 2);
 }
@@ -3655,17 +3665,19 @@ void draw_waterfall_screen(void)
         /* As draw_fft_region(): say why there is no waterfall. */
         char why[40];
         snprintf(why, sizeof(why), "WFALL: no memory (pool: %s)", shared_mem_owner_name());
-        lcd_fill_rect(0, SCOPE_TOP, LCD_WIDTH, SCOPE_H, COLOR_BLACK);
-        font_draw_string(4, SCOPE_TOP + 2, why, COLOR_GRAY, COLOR_GRAY, &font_small);
+        lcd_fill_rect(0, SCOPE_TOP, LCD_WIDTH, SCOPE_H, theme_get()->background);
+        font_draw_string(4, SCOPE_TOP + 2, why, theme_get()->text_secondary,
+                         theme_get()->text_secondary, &font_small);
         return;
     }
     uint16_t nsamp = 0;
     float fs = 0.0f;
     fft_src_t src = fft_prepare_input(sbuf, &nsamp, &fs);
     if (src == FFT_SRC_NONE || nsamp == 0) {
-        lcd_fill_rect(0, SCOPE_TOP, LCD_WIDTH, SCOPE_H, COLOR_BLACK);
+        lcd_fill_rect(0, SCOPE_TOP, LCD_WIDTH, SCOPE_H, theme_get()->background);
         font_draw_string(4, SCOPE_TOP + 2, "WFALL: waiting for capture",
-                         COLOR_GRAY, COLOR_GRAY, &font_small);
+                         theme_get()->text_secondary, theme_get()->text_secondary,
+                         &font_small);
         return;
     }
     bool live = (src == FFT_SRC_LIVE);
@@ -3789,7 +3801,11 @@ void draw_waterfall_screen(void)
     }
 
     /* Say which signal built this history. A waterfall of a compiled-in test
-     * tone looks exactly like a waterfall of a probe. */
+     * tone looks exactly like a waterfall of a probe. These labels, the rows
+     * under the history and intensity_to_color() keep FIXED colours in every
+     * theme: they sit on the heat map, whose black-blue-cyan-yellow-red ramp
+     * is a data scale, not a theme role (a light theme's dark text would
+     * vanish into its blue end). */
     if (live)
         font_draw_string(4, SCOPE_TOP + 2, "WFALL LIVE CH1",
                          COLOR_WHITE, COLOR_WHITE, &font_small);

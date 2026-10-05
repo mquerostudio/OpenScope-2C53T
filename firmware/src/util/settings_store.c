@@ -143,7 +143,7 @@ void settings_store_apply(const device_config_t *cfg)
      * name in the menu. */
     ss->badge_hide      = (uint8_t)(cfg->scope_badge_hide & SCOPE_BADGE_ALL);
 
-    theme_set((theme_id_t)clamp_idx(cfg->theme, THEME_COUNT, THEME_DARK_BLUE));
+    theme_set((theme_id_t)clamp_idx(cfg->theme, THEME_COUNT, THEME_DEFAULT));   /* ids: theme.h */
 
     math_enabled = (cfg->math_enabled != 0u);
     math_op      = clamp_idx(cfg->math_op, MATH_COUNT, 0);

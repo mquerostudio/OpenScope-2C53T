@@ -1004,6 +1004,18 @@ $(BUILD_DIR)/test_sound_light: tests/test_sound_light.c src/util/sound_light.c \
 test-sound-light: $(BUILD_DIR)/test_sound_light
 	$<
 
+# Themes (UX phase 2): every theme sets every colour role, its role colours fit
+# the 16-entry screenshot palette (palette[0] = background, no wasted slot),
+# the drawn (fg, bg) pairs pass their contrast floors, old persisted ids fold to
+# sensible themes, the menu lists A/B/C first. Negative controls: each checker
+# must fail on a deliberately broken theme. Prints the colour/contrast table.
+$(BUILD_DIR)/test_theme: tests/test_theme.c src/ui/theme.c src/ui/theme.h | $(BUILD_DIR)
+	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O1 -Isrc/ui $< src/ui/theme.c -lm -o $@
+
+.PHONY: test-theme
+test-theme: $(BUILD_DIR)/test_theme
+	$<
+
 # SAVE -> SCRNnnnn.BMP (UX piece 16): the BMP stream, the FAT12 writer and its
 # redo journal against the NOR model, with a power cut injected at every erase
 # and program of a save. scripts/test_screenshot_store.py adds an independent

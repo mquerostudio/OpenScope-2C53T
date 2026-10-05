@@ -346,7 +346,7 @@ static uint8_t ops_get(uint8_t id)
         return (d->proto == SDEC_UART) ? d->uart_idx : (d->proto == SDEC_CAN) ? d->can_idx : 0u;
     }
     case R_MATH:                         return math_enabled ? (uint8_t)(math_op + 1u) : 0u;
-    case R_THEME:                        return (uint8_t)theme_get_id();
+    case R_THEME:                        return theme_menu_pos(theme_get_id());
     case R_SYS_SOUND:                    return sound_light_buzzer_enabled() ? 1u : 0u;
     case R_SYS_BRIGHT:                   return menu_bright_index(sound_light_get_brightness());
     case R_SYS_AUTOOFF:                  return menu_autooff_index(auto_shutdown_get_minutes());
@@ -405,7 +405,7 @@ static const char *option_label(uint8_t id, uint8_t v, char *buf, size_t n)
     case R_VIEW:                         return (v < SCOPE_VIEW_COUNT) ? view_labels[v] : "?";
 #endif
     case R_MATH:                         return v ? math_channel_name((math_op_t)(v - 1u)) : "Off";
-    case R_THEME:                        return theme_name((theme_id_t)v);
+    case R_THEME:                        return (v < THEME_COUNT) ? theme_name(theme_menu_order(v)) : "?";
     default:                             return NULL;
     }
 }
@@ -779,7 +779,11 @@ static uint8_t apply_value(uint8_t id, uint8_t v)
         else         { math_enabled = true;  math_op = (uint8_t)(v - 1u); }
         break;
     case R_THEME:
-        theme_set((theme_id_t)v);
+        /* The row's value is the menu position (A, B, C first); the stored
+         * setting is the id (theme.h). lcd.c's shadow follows the new palette
+         * by itself (theme_active_palette), before the full repaint below
+         * re-indexes every pixel against it. */
+        theme_set(theme_menu_order(v));
         status_bar_invalidate();
         return DCMD_REDRAW_ALL;      /* every colour on screen changed */
     /* System. The hardware follows on its own: the buzzer task reads

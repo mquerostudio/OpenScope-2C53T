@@ -69,25 +69,37 @@ static void draw_row(const menu_row_t *r, uint8_t row_on_screen, bool selected,
     uint16_t y = (uint16_t)(MENU_TOP + row_on_screen * MENU_ITEM_H);
     const bool disabled = (ui_menu_row_disabled(r) != NULL);
 
-    uint16_t bg = th->background;
-    if (armed)          bg = th->warning;
-    else if (selected)  bg = th->menu_selected_bg;
+    /* One selection style (phase 2): the selected row is an accent bar and
+     * everything on it is accent_text -- the same box that marks the owner
+     * of the arrows on the scope screen. An ARMED row is a warning bar with
+     * `background` text (text on a filled semantic colour, theme.h). A
+     * selected but DISABLED row gets a neutral panel bar in secondary text:
+     * you are on it, it will not act, the footer says why. */
+    uint16_t bg = th->background, fg, vcol, mark;
+    if (armed) {
+        bg = th->warning;
+        fg = vcol = mark = th->background;
+    } else if (selected && disabled) {
+        bg = th->panel_bg;
+        fg = vcol = mark = th->text_secondary;
+    } else if (selected) {
+        bg = th->accent;
+        fg = vcol = mark = th->accent_text;
+    } else {
+        fg   = disabled ? th->text_disabled : th->text_secondary;
+        vcol = disabled ? th->text_disabled
+             : (r->kind == MENU_ROW_INFO) ? th->text_secondary : th->highlight;
+        mark = th->highlight;
+    }
     if (selected || armed)
         lcd_fill_rect(MENU_LEFT - 4, y, MENU_WIDTH + 8, MENU_ITEM_H - 2, bg);
 
     if (selected)
-        font_draw_string(MENU_LEFT, y + 4, armed ? "!" : ">",
-                         armed ? th->text_primary : th->highlight, bg, &font_medium);
+        font_draw_string(MENU_LEFT, y + 4, armed ? "!" : ">", mark, bg, &font_medium);
 
-    /* Disabled rows are greyed (the grid colour is the theme's dimmest
-     * readable ink); the reason is in the footer while selected. */
-    uint16_t fg = disabled ? th->grid
-                : (selected ? th->text_primary : th->text_secondary);
     font_draw_string(MENU_LEFT + 16, y + 4, r->label, fg, bg, &font_medium);
 
     const char *val = ui_menu_row_value(r, vbuf, sizeof(vbuf));
-    uint16_t vcol = disabled ? th->grid : th->highlight;
-    if (r->kind == MENU_ROW_INFO && !disabled) vcol = th->text_secondary;
     const uint16_t vx = MENU_LEFT + MENU_WIDTH - 8;
 
     if (r->kind == MENU_ROW_SUBMENU) {
@@ -248,24 +260,25 @@ void draw_health_panel(uint16_t y_start)
     int count = health_get_count();
     char buf[40];
 
-    lcd_fill_rect(0, y_start - 4, LCD_WIDTH, LCD_HEIGHT - y_start + 4,
-                  COLOR_BLACK);
+    const theme_t *th = theme_get();
+    const uint16_t bg = th->background;
+    lcd_fill_rect(0, y_start - 4, LCD_WIDTH, LCD_HEIGHT - y_start + 4, bg);
     font_draw_string(10, y_start - 2, "TASK HEALTH",
-                     COLOR_GRAY, COLOR_BLACK, &font_small);
+                     th->text_secondary, bg, &font_small);
 
     for (int i = 0; i < count && i < 4; i++) {
         uint16_t y = y_start + 14 + i * 16;
         bool stalled = health_is_stalled(i);
-        uint16_t fg = stalled ? COLOR_RED : COLOR_GREEN;
+        uint16_t fg = stalled ? th->warning : th->success;
 
         snprintf(buf, sizeof(buf), "%-8s", tasks[i].name);
-        font_draw_string(10, y, buf, fg, COLOR_BLACK, &font_small);
+        font_draw_string(10, y, buf, fg, bg, &font_small);
 
         snprintf(buf, sizeof(buf), "stk:%3lu",
                  (unsigned long)tasks[i].stack_hwm);
-        font_draw_string(80, y, buf, COLOR_GRAY, COLOR_BLACK, &font_small);
+        font_draw_string(80, y, buf, th->text_secondary, bg, &font_small);
 
         font_draw_string(170, y, stalled ? "STALL" : "OK",
-                         fg, COLOR_BLACK, &font_small);
+                         fg, bg, &font_small);
     }
 }

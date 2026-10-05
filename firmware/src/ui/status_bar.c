@@ -37,9 +37,11 @@ void draw_status_bar(void)
     /* Full clear only on first draw or mode change */
     if (!status_bar_drawn) {
         lcd_fill_rect(0, 0, LCD_WIDTH, 16, th->status_bar_bg);
-        font_draw_string(4, 2, "OpenScope", th->ch2, th->status_bar_bg, &font_small);
+        /* Title in primary text, model in secondary: neither names a
+         * channel, so neither borrows a trace colour (it was CH2 cyan). */
+        font_draw_string(4, 2, "OpenScope", th->text_primary, th->status_bar_bg, &font_small);
         font_draw_string_right(SB_MODEL_RIGHT, 2, "2C53T",
-                               th->text_primary, th->status_bar_bg, &font_small);
+                               th->text_secondary, th->status_bar_bg, &font_small);
         status_bar_drawn = 1;
     }
 
@@ -72,16 +74,17 @@ void draw_status_bar(void)
         const uint16_t gr = scope_rd_gen_right(font_string_width("2C53T", &font_small),
                                                font_string_width(SB_PC_TEXT, &font_small));
         if (dac_output_is_running())
-            font_draw_string_right(gr, 2, SB_GEN_TEXT, th->warning, th->status_bar_bg,
+            font_draw_string_right(gr, 2, SB_GEN_TEXT, th->caution, th->status_bar_bg,
                                    &font_small);
         else
             lcd_fill_rect((uint16_t)(gr - gw), 2, gw, font_small.height, th->status_bar_bg);
     }
 
-    /* Mode indicator (pad to fixed width to overwrite old text) */
+    /* Mode indicator (pad to fixed width to overwrite old text). Highlight,
+     * not success: the mode is not a pass/OK state. */
     const char *mode_names[] = { "SCOPE ", "METER ", "SIGGEN", "MENU  " };
     font_draw_string(SB_MODE_X, 2, mode_names[current_mode],
-                     th->success, th->status_bar_bg, &font_small);
+                     th->highlight, th->status_bar_bg, &font_small);
 
     /* Battery status */
     {
@@ -100,7 +103,7 @@ void draw_status_bar(void)
             uint8_t pct = battery_percent();
             snprintf(buf, sizeof(buf), "%3d%%", pct);
             uint16_t bat_color = (pct <= 15) ? th->warning :
-                                 (pct <= 30) ? 0xFE00 : th->success;
+                                 (pct <= 30) ? th->caution : th->success;
             font_draw_string_right(LCD_WIDTH - 4, 2, buf,
                                    bat_color, th->status_bar_bg, &font_small);
         }
@@ -116,11 +119,11 @@ void draw_status_bar(void)
              * overlay paints into the shadow it is streaming. Bounded; never
              * given back — we power off. */
             (void)screenshot_store_lock(SCREENSHOT_LOCK_TIMEOUT_MS);
-            lcd_fill_rect(40, 80, 240, 80, 0x0000);
+            lcd_fill_rect(40, 80, 240, 80, th->panel_bg);
             font_draw_string_center(160, 95, "Battery Critical",
-                                    th->warning, 0x0000, &font_large);
+                                    th->warning, th->panel_bg, &font_large);
             font_draw_string_center(160, 130, "Shutting down...",
-                                    th->text_secondary, 0x0000, &font_medium);
+                                    th->text_secondary, th->panel_bg, &font_medium);
             /* Brief delay so user can see the message */
             for (volatile uint32_t d = 0; d < 100000000; d++);
             GPIOC->clr = (1U << 9);  /* PC9 LOW = power off */
@@ -134,8 +137,10 @@ void ui_draw_demo_tag(uint16_t x_right, uint16_t y)
     const theme_t *th = theme_get();
     const uint16_t w = (uint16_t)(font_string_width("DEMO", &font_small) + 6);
     const uint16_t x = (x_right > w) ? (uint16_t)(x_right - w) : 0u;
-    lcd_fill_rect(x, y, w, 13, th->warning);
-    font_draw_string(x + 3, y, "DEMO", th->text_primary, th->warning, &font_small);
+    /* DEMO data is not an error: caution (amber), and text on a filled
+     * semantic colour is `background` (theme.h). */
+    lcd_fill_rect(x, y, w, 13, th->caution);
+    font_draw_string(x + 3, y, "DEMO", th->background, th->caution, &font_small);
 }
 
 /* Force full redraw on next status bar update (call on theme/mode change) */
@@ -225,15 +230,20 @@ const char *ui_hint_now(void)
 
 /* One item of the scope state line. `boxed` marks the owner of the arrows
  * (principle 1.2: the state lives where you look, not in a popup): the item
- * is drawn inverted, in its own colour. Returns the x after it. */
+ * is drawn in the one ownership style every screen shares -- an accent box
+ * with accent_text (the cursor tag and the mask slot use it too; phase 2,
+ * 2026-10-05; it used to be inverted in the item's own colour, so the
+ * marker changed colour with whatever owned the arrows). Returns the x
+ * after it. */
 static uint16_t bar_item(uint16_t x, const char *text, uint16_t col, bool boxed,
                          const theme_t *th)
 {
     const uint16_t ib = th->status_bar_bg;
     const uint16_t w = font_string_width(text, &font_small);
     if (boxed) {
-        lcd_fill_rect(x, SCOPE_BAR_TOP + 1, (uint16_t)(w + 6), 13, col);
-        font_draw_string((uint16_t)(x + 3), SCOPE_BAR_STATE_Y, text, ib, col, &font_small);
+        lcd_fill_rect(x, SCOPE_BAR_TOP + 1, (uint16_t)(w + 6), 13, th->accent);
+        font_draw_string((uint16_t)(x + 3), SCOPE_BAR_STATE_Y, text, th->accent_text, th->accent,
+                         &font_small);
     } else {
         font_draw_string((uint16_t)(x + 3), SCOPE_BAR_STATE_Y, text, col, ib, &font_small);
     }
@@ -454,26 +464,30 @@ void draw_splash(void)
             lcd_write_data(color);
     }
 #else
-    lcd_clear(COLOR_BLACK);
+    /* The theme's own colours (theme_get() is valid before theme_init(): id 0,
+     * the default), so this fallback matches the screens that follow it. */
+    const theme_t *th = theme_get();
+    const uint16_t bg = th->background;
+    lcd_clear(bg);
 
     /* Title - large font, centered */
     font_draw_string_center(LCD_WIDTH / 2, 50, "OpenScope 2C53T",
-                            COLOR_CYAN, COLOR_BLACK, &font_large);
+                            th->highlight, bg, &font_large);
 
     /* Version */
     font_draw_string_center(LCD_WIDTH / 2, 85, "Custom Firmware v0.1",
-                            COLOR_WHITE, COLOR_BLACK, &font_medium);
+                            th->text_primary, bg, &font_medium);
 
     /* Hardware info */
     font_draw_string_center(LCD_WIDTH / 2, 125, "AT32F403A | FreeRTOS",
-                            COLOR_GRAY, COLOR_BLACK, &font_small);
+                            th->text_secondary, bg, &font_small);
     font_draw_string_center(LCD_WIDTH / 2, 142, "ST7789V 320x240",
-                            COLOR_GRAY, COLOR_BLACK, &font_small);
+                            th->text_secondary, bg, &font_small);
 
     /* Repo */
     font_draw_string_center(LCD_WIDTH / 2, 190, "github.com/",
-                            COLOR_DARK_GRAY, COLOR_BLACK, &font_small);
+                            th->text_disabled, bg, &font_small);
     font_draw_string_center(LCD_WIDTH / 2, 206, "DavidClawson/OpenScope-2C53T",
-                            COLOR_DARK_GRAY, COLOR_BLACK, &font_small);
+                            th->text_disabled, bg, &font_small);
 #endif
 }

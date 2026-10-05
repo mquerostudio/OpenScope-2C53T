@@ -99,7 +99,7 @@ void config_init_defaults(device_config_t *cfg)
     cfg->sound_enabled      = 1;
 
     /* v3 block */
-    cfg->theme                = 0;  /* THEME_DARK_BLUE */
+    cfg->theme                = 0;  /* THEME_INSTRUMENT (was Dark Blue; theme.h) */
     cfg->scope_ch1_probe      = 0;  /* 1x */
     cfg->scope_ch2_probe      = 0;
     cfg->scope_ch1_bw_limit   = 0;

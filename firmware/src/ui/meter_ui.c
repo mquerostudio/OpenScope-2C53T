@@ -1588,9 +1588,13 @@ static void draw_meter_indicators(const theme_t *th, uint8_t mode,
         x = draw_tag(x, y, "REL", th->background, th->highlight);
     }
     if (meter_hold_enabled) {
-        uint16_t hold_bg = meter_hold_locked ? th->warning : th->grid_center;
-        x = draw_tag(x, y, meter_hold_locked ? "HOLD" : "hold",
-                     th->background, hold_bg);
+        /* Locked: a filled warning tag (text on a semantic fill is
+         * `background`, theme.h). Waiting: a quiet panel tag. It used to be
+         * `background` on grid_center, unreadable in the red theme. */
+        if (meter_hold_locked)
+            x = draw_tag(x, y, "HOLD", th->background, th->warning);
+        else
+            x = draw_tag(x, y, "hold", th->text_secondary, th->panel_bg);
     }
 
     if (compact) {
@@ -1608,7 +1612,7 @@ static void draw_meter_indicators(const theme_t *th, uint8_t mode,
                                                           NULL;
     meter_transient_shown = (banner != NULL);
     if (banner != NULL) {
-        (void)draw_tag(x, y, banner, th->text_primary, th->grid_center);
+        (void)draw_tag(x, y, banner, th->text_primary, th->panel_bg);
     }
 }
 
@@ -1872,7 +1876,7 @@ void draw_meter_screen(void)
         char dbg[64];
         const char *hex = "0123456789ABCDEF";
         uint16_t dy = LCD_HEIGHT - 48;
-        uint16_t dbg_bg = 0x0000;  /* black */
+        uint16_t dbg_bg = th->panel_bg;
         lcd_fill_rect(0, dy, LCD_WIDTH, 30, dbg_bg);
 
         int i = 0;
@@ -1895,7 +1899,7 @@ void draw_meter_screen(void)
         }
         dbg[i] = '\0';
 
-        font_draw_string(4, dy + 2, dbg, 0x07E0, dbg_bg, &font_small);
+        font_draw_string(4, dy + 2, dbg, th->success, dbg_bg, &font_small);
 
         /* Second debug line: nibble pairs → digits, probe_type, bcd_value */
         {
@@ -1952,7 +1956,7 @@ void draw_meter_screen(void)
             }
 
             db2[j] = '\0';
-            font_draw_string(4, dy + 16, db2, 0xFFE0, dbg_bg, &font_small);
+            font_draw_string(4, dy + 16, db2, th->ch1, dbg_bg, &font_small);
         }
 
         /* Third line: distinct frame[6] values seen since boot.
@@ -1976,7 +1980,7 @@ void draw_meter_screen(void)
             }
             db3[k] = '\0';
             /* Render in cyan, below the yellow line. */
-            font_draw_string(4, dy + 30, db3, 0x07FF, dbg_bg, &font_small);
+            font_draw_string(4, dy + 30, db3, th->ch2, dbg_bg, &font_small);
         }
     }
 

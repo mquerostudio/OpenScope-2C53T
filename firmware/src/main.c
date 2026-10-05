@@ -1182,7 +1182,7 @@ int main(void)
     wdt_counter_reload();
 
     /* Initialize theme system */
-    theme_init(THEME_DARK_BLUE);
+    theme_init(THEME_DEFAULT);
 
     /* Initialize oscilloscope state */
     scope_state_init(scope_state_get());
