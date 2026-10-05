@@ -191,10 +191,12 @@ void scope_cursor_cycle_mode(void)
 }
 
 scope_focus_step_t scope_focus_step(uint8_t focus, uint8_t cursor_mode,
-                                    scope_focus_key_t key)
+                                    scope_focus_key_t key, bool mask_exists)
 {
     scope_focus_step_t r;
-    r.focus       = (focus <= SCOPE_FOCUS_CURSOR) ? focus : (uint8_t)SCOPE_FOCUS_BASE;
+    r.focus       = (focus <= SCOPE_FOCUS_MASK) ? focus : (uint8_t)SCOPE_FOCUS_BASE;
+    /* The MASK stage exists only while a mask does (cleared under us). */
+    if (r.focus == SCOPE_FOCUS_MASK && !mask_exists) r.focus = SCOPE_FOCUS_BASE;
     r.cursor_mode = (cursor_mode < CURSOR_MODE_COUNT) ? cursor_mode : (uint8_t)CURSOR_OFF;
     r.open_menu   = false;
 
@@ -203,12 +205,15 @@ scope_focus_step_t scope_focus_step(uint8_t focus, uint8_t cursor_mode,
         r.focus = (r.focus == SCOPE_FOCUS_TRIGGER) ? SCOPE_FOCUS_BASE : SCOPE_FOCUS_TRIGGER;
         break;
     case SCOPE_FKEY_MOVE:
-        if (r.focus != SCOPE_FOCUS_CURSOR) {
+        if (r.focus == SCOPE_FOCUS_MASK) {
+            r.focus = SCOPE_FOCUS_BASE;             /* last stage: arrows back */
+        } else if (r.focus != SCOPE_FOCUS_CURSOR) {
             if (r.cursor_mode == CURSOR_OFF) r.cursor_mode = CURSOR_VERTICAL;
             r.focus = SCOPE_FOCUS_CURSOR;
         } else {
             r.cursor_mode = (uint8_t)((r.cursor_mode + 1u) % CURSOR_MODE_COUNT);
-            if (r.cursor_mode == CURSOR_OFF) r.focus = SCOPE_FOCUS_BASE;
+            if (r.cursor_mode == CURSOR_OFF)
+                r.focus = mask_exists ? SCOPE_FOCUS_MASK : SCOPE_FOCUS_BASE;
         }
         break;
     case SCOPE_FKEY_MENU:

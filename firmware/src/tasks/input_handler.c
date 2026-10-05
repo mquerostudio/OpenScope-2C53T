@@ -16,6 +16,7 @@
  *   4. Everything else (spectrum/XY views, meter, generator): the switch.
  */
 
+#include "../ui/scope_mask.h"
 #include "input_handler.h"
 #include "ui.h"
 #include "lcd.h"
@@ -42,6 +43,7 @@
 #include "menu_tree.h"
 #include "task.h"
 #include <stdio.h>
+#include <string.h>
 
 /* MENU is bit 9 in the raw button-scan state (button_scan.c). */
 #define BTN_SCAN_MENU_MASK  0x0200u
@@ -120,7 +122,8 @@ static uint8_t scope_channel_key(scope_state_t *ss, uint8_t ch_idx)
     }
     active_channel = ch_idx;
     ss->focus = scope_focus_step(ss->focus, (uint8_t)ss->cursor.mode,
-                                 SCOPE_FKEY_CHANNEL).focus;
+                                 SCOPE_FKEY_CHANNEL,
+                                 scope_mask_state() != MASK_PF_EMPTY).focus;
     return DCMD_REDRAW_ALL;
 }
 
@@ -236,8 +239,101 @@ static bool scope_stop_navigate(scope_state_t *ss, button_id_t b)
     return false;
 }
 
+/* ── Mask pass/fail from the buttons (docs/specs/scope/mask-pass-fail.md) ──
+ *
+ * Every change is a request the acquisition task applies (scope_mask.h). The
+ * popup reports what the mask says AFTER the acknowledgement -- the applied
+ * tolerance, not the one asked for -- and says NOT SET when no ack arrives
+ * (the inert-controls lesson: report the wire, not the setter's intent).
+ * The wait is bounded at ~100 ms; the acquisition loop services requests
+ * every poll (~30 ms). */
+static bool mask_req(scope_mask_req_t k, uint8_t a, uint8_t b, uint16_t n)
+{
+    uint32_t seq = scope_mask_post(k, a, b, n);
+    for (int i = 0; i < 20; i++) {
+        if (scope_mask_acked(seq)) return true;
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    return false;
+}
+
+/* tol_v steps of 2 counts (1/16 division), tol_h steps of 1 sample. The
+ * popup shows the tolerance the mask reports after the ack. */
+static void mask_adjust_tol(int dv, int dh, char *pb, size_t n)
+{
+    scope_mask_summary_t m;
+    scope_mask_summary(&m);
+    int v = (int)m.tol_v + dv, h = (int)m.tol_h + dh;
+    if (v < 0) v = 0;
+    if (v > 64) v = 64;
+    if (h < 0) h = 0;
+    if (h > (int)MASK_PF_HMAX) h = (int)MASK_PF_HMAX;
+    if (!mask_req(SCOPE_MASK_REQ_TOL, (uint8_t)v, (uint8_t)h, 0)) {
+        snprintf(pb, n, "Mask tol NOT SET");
+        return;
+    }
+    scope_mask_summary(&m);
+    snprintf(pb, n, "Mask V%u H%u", (unsigned)m.tol_v, (unsigned)m.tol_h);
+}
+
+/* AUTO in the scope time view: teach when there is no mask, cancel a teach
+ * in progress, clear a finished mask (upstream 504d1bb). FOR NOW: the UX
+ * proposal gives AUTO to autoset and moves mask teaching into the menu; until
+ * that binding lands, this keeps mask testing reachable from the buttons. */
+static void mask_auto_key(char *pb, size_t n)
+{
+    mask_pf_state_t st = scope_mask_state();
+    if (st == MASK_PF_EMPTY) {
+        if (!mask_req(SCOPE_MASK_REQ_TEACH, 0, 0, 0)) {
+            snprintf(pb, n, "MASK: NOT SET");
+        } else if (scope_mask_teach_refusal() != NULL) {
+            /* The refusals a user can cause, in words that fit 24 chars. */
+            const char *why = scope_mask_teach_refusal();
+            snprintf(pb, n, "%s", strstr(why, "CH2") ? "MASK: needs CH1 trig" :
+                                  strstr(why, "heap") ? "MASK: no memory" :
+                                  strstr(why, "channel") ? "MASK: no channel on" :
+                                  "MASK: refused");
+        } else {
+            scope_mask_summary_t m;
+            scope_mask_summary(&m);
+            snprintf(pb, n, "MASK: teach %u", (unsigned)m.teach_target);
+        }
+    } else {
+        bool ok = mask_req(SCOPE_MASK_REQ_CLEAR, 0, 0, 0);
+        scope_state_t *ss = scope_state_get();
+        if (ok && ss->focus == SCOPE_FOCUS_MASK)
+            ss->focus = SCOPE_FOCUS_BASE;      /* the stage left with the mask */
+        snprintf(pb, n, "%s", !ok ? "MASK: NOT SET" :
+                              st == MASK_PF_TEACHING ? "MASK: cancelled" : "MASK: off");
+    }
+}
+
+/* Toggle stop-on-fail (SELECT in the MASK focus). */
+static void mask_toggle_stop(char *pb, size_t n)
+{
+    scope_mask_summary_t m;
+    scope_mask_summary(&m);
+    bool ok = mask_req(SCOPE_MASK_REQ_STOPFAIL, m.stop_on_fail ? 0u : 1u, 0, 0);
+    scope_mask_summary(&m);
+    snprintf(pb, n, ok ? "Mask stop-on-fail %s" : "Mask stop NOT SET",
+             m.stop_on_fail ? "ON" : "OFF");
+}
+
+/* Is there a mask for MOVE's mask stage to adjust? */
+static bool mask_exists(void)
+{
+    return scope_mask_state() != MASK_PF_EMPTY;
+}
+
 static uint8_t scope_time_key(button_id_t b, scope_state_t *ss)
 {
+    char pb[24];
+
+    /* The MASK stage exists only while a mask does: a mask cleared from the
+     * shell (`mask clear`) or by AUTO must not leave the arrows on it. */
+    if (ss->focus == SCOPE_FOCUS_MASK && !mask_exists())
+        ss->focus = SCOPE_FOCUS_BASE;
+
     switch (b) {
     case BTN_CH1:
         return scope_channel_key(ss, 0);
@@ -251,7 +347,8 @@ static uint8_t scope_time_key(button_id_t b, scope_state_t *ss)
                                   : (b == BTN_MOVE)    ? SCOPE_FKEY_MOVE
                                                        : SCOPE_FKEY_MENU;
         const scope_focus_step_t r = scope_focus_step(ss->focus,
-                                                      (uint8_t)ss->cursor.mode, k);
+                                                      (uint8_t)ss->cursor.mode, k,
+                                                      mask_exists());
         if (r.open_menu) {
             open_menu_at(UI_MENU_AT_TOP);
             return DCMD_REDRAW_ALL;
@@ -266,6 +363,11 @@ static uint8_t scope_time_key(button_id_t b, scope_state_t *ss)
     }
 
     case BTN_SELECT:
+        if (ss->focus == SCOPE_FOCUS_MASK) {
+            mask_toggle_stop(pb, sizeof(pb));
+            scope_show_popup(pb);
+            return DCMD_REDRAW_ALL;
+        }
         open_menu_at(UI_MENU_AT_MEASURE);
         return DCMD_REDRAW_ALL;
     case BTN_PRM:
@@ -273,9 +375,11 @@ static uint8_t scope_time_key(button_id_t b, scope_state_t *ss)
         return DCMD_REDRAW_ALL;
 
     case BTN_AUTO:
-        /* There is no autoset yet (piece 8). Say so instead of repainting
-         * the screen and leaving the user to wonder what changed. */
-        scope_show_popup("Autoset: not yet");
+        /* The mask key, for now (mask_auto_key above): teach / cancel /
+         * clear. Autoset (piece 8) takes AUTO when mask teaching moves into
+         * the menu. */
+        mask_auto_key(pb, sizeof(pb));
+        scope_show_popup(pb);
         return DCMD_REDRAW_ALL;
 
     case BTN_SAVE:
@@ -288,7 +392,14 @@ static uint8_t scope_time_key(button_id_t b, scope_state_t *ss)
         return DCMD_REDRAW_ALL;
 
     case BTN_OK:
-        if (ss->focus == SCOPE_FOCUS_TRIGGER) {
+        if (scope_mask_hold_active()) {
+            /* A mask failure is being held (stop-on-fail): OK resumes testing
+             * rather than toggling RUN/STOP, which would leave acquisition
+             * frozen behind a STOP the user never set. The hint strip says
+             * "OK:Resume" in this state, from any focus. */
+            (void)scope_mask_post(SCOPE_MASK_REQ_RELEASE, 0, 0, 0);
+            scope_show_popup("MASK: RESUME");
+        } else if (ss->focus == SCOPE_FOCUS_TRIGGER) {
             scope_cycle_trigger_mode(ss);       /* Auto -> Normal -> Single */
         } else if (ss->focus == SCOPE_FOCUS_CURSOR) {
             scope_cursor_next_sel();
@@ -313,6 +424,13 @@ static uint8_t scope_time_key(button_id_t b, scope_state_t *ss)
         if (ss->focus == SCOPE_FOCUS_TRIGGER) {
             if (vertical) scope_step_trigger_level(ss, dir);
             else          scope_step_trigger_x(ss, dir);
+            return DCMD_REDRAW_ALL;
+        }
+        if (ss->focus == SCOPE_FOCUS_MASK) {
+            /* tol_v in steps of 2 counts (1/16 div), tol_h in 1 sample. */
+            if (vertical) mask_adjust_tol(2 * dir, 0, pb, sizeof(pb));
+            else          mask_adjust_tol(0, dir, pb, sizeof(pb));
+            scope_show_popup(pb);
             return DCMD_REDRAW_ALL;
         }
         if (!ss->running && scope_stop_navigate(ss, b))
@@ -670,8 +788,12 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
             send_cmd(dq, cmd);
         } else if (current_mode == MODE_OSCILLOSCOPE) {
             /* RUN/STOP in the spectrum and X-Y views too; the bar there
-             * shows STOP in place of the FFT window while stopped. */
-            scope_toggle_running(ss);
+             * shows STOP in place of the FFT window while stopped. A held
+             * mask failure is released instead, as in the time view. */
+            if (scope_mask_hold_active())
+                (void)scope_mask_post(SCOPE_MASK_REQ_RELEASE, 0, 0, 0);
+            else
+                scope_toggle_running(ss);
             send_cmd(dq, cmd);
         }
         break;

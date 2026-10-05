@@ -150,6 +150,37 @@ static void test_scope_time_view(void)
     CHECK(has(h, "SEL:Meas"), "cursor focus with no cursors falls back to base (\"%s\")", h);
 }
 
+/* MOVE's mask stage and the stop-on-fail hold (upstream's mask pass/fail,
+ * ported into this key map): the strip says what the arrows, SEL and OK do
+ * there, and a held failure wins over any focus because OK changes meaning. */
+/* Every borrowed-focus strip names the key that gives the arrows back
+ * (UX proposal section 1.1). As a checker that can be pointed at anything. */
+static int names_give_back(const char *h)
+{
+    return has(h, "MENU:Done") || has(h, "TRIG/MENU:Done");
+}
+
+static void test_scope_mask(void)
+{
+    hint_ctx_t c = scope_ctx();
+    c.focus = HINT_FOCUS_MASK;
+    const char *h = hint_text(&c);
+    CHECK(has(h, "UP/DN:Tol V") && has(h, "L/R:Tol H") && has(h, "SEL:Stop"),
+          "mask focus names the tolerances and SEL (\"%s\")", h);
+    CHECK(names_give_back(h), "mask focus says how to give the arrows back (\"%s\")", h);
+
+    for (uint8_t f = HINT_FOCUS_BASE; f <= HINT_FOCUS_MASK; f++) {
+        c.focus = f;
+        c.mask_hold = 1;
+        h = hint_text(&c);
+        CHECK(has(h, "OK:Resume") && has(h, "AUTO:Clear"),
+              "a held mask failure says OK resumes, from focus %u (\"%s\")", f, h);
+    }
+    c.mask_hold = 0;
+    c.focus = HINT_FOCUS_BASE;
+    CHECK(has(hint_text(&c), "OK:Stop"), "no hold: OK is RUN/STOP again");
+}
+
 static void test_scope_other_views(void)
 {
     hint_ctx_t c = scope_ctx();
@@ -231,12 +262,6 @@ static void test_modes_without_a_strip(void)
     CHECK(hint_text(NULL) == NULL, "NULL context");
 }
 
-/* Every borrowed-focus strip names the key that gives the arrows back
- * (UX proposal section 1.1). As a checker that can be pointed at anything. */
-static int names_give_back(const char *h)
-{
-    return has(h, "MENU:Done") || has(h, "TRIG/MENU:Done");
-}
 
 static void test_borrowed_focus_says_how_back(void)
 {
@@ -268,6 +293,7 @@ int main(void)
 {
     test_every_hint_fits();
     test_scope_time_view();
+    test_scope_mask();
     test_scope_other_views();
     test_menu();
     test_modes_without_a_strip();

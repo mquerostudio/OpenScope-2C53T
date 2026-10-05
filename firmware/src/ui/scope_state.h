@@ -59,6 +59,9 @@ typedef enum {
     SCOPE_FOCUS_BASE = 0,   /* UP/DN = V/div of the active channel, L/R = time/div */
     SCOPE_FOCUS_TRIGGER,    /* TRIGGER borrowed them: UP/DN level, L/R position    */
     SCOPE_FOCUS_CURSOR,     /* MOVE borrowed them: they move the active cursor     */
+    SCOPE_FOCUS_MASK,       /* MOVE's last stage, only while a pass/fail mask
+                             * exists: UP/DN tol_v, L/R tol_h, SEL stop-on-fail
+                             * (upstream's MOVE "Mask" stage, scope_mask.h)     */
 } scope_focus_t;
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -253,8 +256,11 @@ void scope_toggle_running(scope_state_t *s);
  *   MOVE     with the arrows elsewhere: takes them for the cursors, turning
  *            cursors on (Time) if they were off. With the arrows already on
  *            the cursors: next cursor mode Time -> Volts -> Both -> Off; Off
- *            hands the arrows back to BASE.
- *   MENU     while TRIGGER or the cursors own the arrows: gives them back
+ *            hands the arrows back to BASE -- or, while a pass/fail mask
+ *            exists (mask_exists), to MASK (tolerances), and MOVE from MASK
+ *            hands them back to BASE. Without a mask the MASK stage does not
+ *            exist: a MASK focus is normalised to BASE on every step.
+ *   MENU     while TRIGGER, the cursors or MASK own the arrows: gives them back
  *            to BASE, nothing else (cursors stay drawn; the hints say
  *            "TRIG/MENU:Done" and "MENU:Done"). In BASE: open the menu.
  *   CH       selecting another channel: the arrows go to its V/div (BASE).
@@ -273,7 +279,7 @@ typedef struct {
 } scope_focus_step_t;
 
 scope_focus_step_t scope_focus_step(uint8_t focus, uint8_t cursor_mode,
-                                    scope_focus_key_t key);
+                                    scope_focus_key_t key, bool mask_exists);
 
 /* Cursor operations */
 void scope_cursor_cycle_mode(void);

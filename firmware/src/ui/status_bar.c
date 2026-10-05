@@ -14,6 +14,7 @@
 #include "menu_tree.h"
 #include "menu.h"
 #include "hints.h"
+#include "scope_mask.h"
 #include "at32f403a_407.h"
 #include <stdio.h>
 #include <string.h>
@@ -112,7 +113,8 @@ _Static_assert(SAME(HINT_MODE_SCOPE, MODE_OSCILLOSCOPE) && SAME(HINT_MODE_METER,
                SAME(HINT_MODE_SIGGEN, MODE_SIGNAL_GEN) && SAME(HINT_MODE_MENU, MODE_SETTINGS),
                "hints.h mode enum out of step with ui.h");
 _Static_assert(SAME(HINT_FOCUS_BASE, SCOPE_FOCUS_BASE) && SAME(HINT_FOCUS_TRIGGER, SCOPE_FOCUS_TRIGGER) &&
-               SAME(HINT_FOCUS_CURSOR, SCOPE_FOCUS_CURSOR), "hints.h focus enum out of step");
+               SAME(HINT_FOCUS_CURSOR, SCOPE_FOCUS_CURSOR) && SAME(HINT_FOCUS_MASK, SCOPE_FOCUS_MASK),
+               "hints.h focus enum out of step");
 _Static_assert(SAME(HINT_CURSOR_OFF, CURSOR_OFF) && SAME(HINT_CURSOR_TIME, CURSOR_VERTICAL) &&
                SAME(HINT_CURSOR_VOLTS, CURSOR_HORIZONTAL) && SAME(HINT_CURSOR_BOTH, CURSOR_BOTH),
                "hints.h cursor enum out of step");
@@ -154,6 +156,7 @@ const char *ui_hint_now(void)
         c.running     = ss->running ? 1u : 0u;
         c.cursor_mode = (uint8_t)ss->cursor.mode;
         c.cursor_sel  = (uint8_t)ss->cursor.active;
+        c.mask_hold   = scope_mask_hold_active() ? 1u : 0u;
     } else if (current_mode == MODE_SETTINGS) {
         const menu_nav_t *nav = ui_menu_nav();
         const menu_row_t *r = menu_selected_row(nav);

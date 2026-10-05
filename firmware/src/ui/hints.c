@@ -14,6 +14,7 @@ enum {
     /* scope, time view */
     H_BASE_RUN, H_BASE_STOP, H_TRIG,
     H_CUR_TIME, H_CUR_VOLTS,
+    H_MASK, H_MASK_HOLD,
     /* scope, other views */
     H_SPECTRUM, H_XY,
     /* menu list */
@@ -49,6 +50,13 @@ static const char *const k_hints[H_COUNT] = {
      * and with it "MENU:Done" would not fit (331 px). */
     [H_CUR_TIME]   = "L/R:Move  UP/DN:1px  OK:Next  MOVE:Mode  MENU:Done",
     [H_CUR_VOLTS]  = "UP/DN:Move  L/R:1px  OK:Next  MOVE:Mode  MENU:Done",
+    /* MOVE's mask stage (only while a pass/fail mask exists): UP/DN = vertical
+     * tolerance (2 counts a press), L/R = horizontal (1 sample), SEL toggles
+     * stop-on-fail; the popup reports the tolerance the mask acknowledged. */
+    [H_MASK]       = "UP/DN:Tol V  L/R:Tol H  SEL:Stop on fail  MENU:Done",
+    /* Stop-on-fail is holding a failed record: OK resumes testing (it does
+     * not toggle RUN/STOP while held), AUTO clears the mask. Any focus. */
+    [H_MASK_HOLD]  = "MASK FAIL held  OK:Resume  AUTO:Clear mask",
     /* Shares its line with the FFT window name SEL cycles (status_bar.c), so
      * it leaves HINT_SPECTRUM_MAX_PX free: OK (RUN/STOP, as printed on the
      * key, in every scope view) is not repeated here. */
@@ -80,8 +88,12 @@ static const char *scope_hint(const hint_ctx_t *c)
     if (c->view != HINT_VIEW_TIME)
         return k_hints[H_SPECTRUM];
 
+    if (c->mask_hold)
+        return k_hints[H_MASK_HOLD];
     if (c->focus == HINT_FOCUS_TRIGGER)
         return k_hints[H_TRIG];
+    if (c->focus == HINT_FOCUS_MASK)
+        return k_hints[H_MASK];
     if (c->focus == HINT_FOCUS_CURSOR && c->cursor_mode != HINT_CURSOR_OFF) {
         /* V1/V2 are time cursors (vertical lines), H1/H2 volts cursors. */
         return (c->cursor_sel == HINT_SEL_H1 || c->cursor_sel == HINT_SEL_H2)

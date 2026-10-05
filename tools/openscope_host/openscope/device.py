@@ -68,7 +68,7 @@ SHELL_LEVELS = ("readonly", "bench", "unsafe")
 BENCH_SHELL = (
     # scope settings, through the same entry points the UI uses
     "fpga scope timebase", "fpga scope range", "fpga scope center", "fpga scope vdiv",
-    "fpga scope coupling",   # AC/DC relay PD12/PD13 (same class as the range relays)
+    "fpga scope coupling",   # read-only since upstream EXP-70: label vs PD12/PD13 relay pins
     "fpga scope trigmode", "fpga scope level", "fpga scope edge", "fpga scope hpos",
     "fpga scope softtrig", "fpga scope graticule", "trig", "trig2", "mode",
     # System settings in RAM, saved by the input task like a menu change; auto
@@ -85,6 +85,9 @@ BENCH_SHELL = (
     "spi3 read", "spi3 frame", "gpio read", "gpio scan",
     "meter dump", "meter trace", "meter frontend", "meter adc-snapshot",
     "cal status", "settings", "ui dump", "flash jedec", "flash read", "flash dump",
+    # waveform pass/fail mask (upstream EXP-69): teach/tol/clear/stop live in
+    # RAM and are applied by the acquisition task; status/dump only read
+    "mask",
 )
 
 # At --level bench these commands also need their arguments (everything

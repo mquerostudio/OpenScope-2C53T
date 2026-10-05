@@ -60,6 +60,7 @@
 #include "../ui/scope_measure.h"
 #include "../ui/scope_timebase.h"
 #include "../ui/scope_record.h"
+#include "../ui/scope_mask.h"
 #include "../ui/meter_voltage_wave.h"
 #include "../ui/menu_tree.h"
 
@@ -2934,6 +2935,29 @@ static void cmd_fpga_scope_edge(const char *args)
                      fpga_acq_edge_filter_get() ? "ON" : "OFF");
 }
 
+/* `fpga scope coupling` — READ-ONLY: each channel's coupling label beside the
+ * relay pin it is supposed to describe (PD12 CH1 / PD13 CH2, HIGH = DC) and
+ * the pin's GPIO mode. Change it with the buttons (`btn ch1` / `btn ch2`):
+ * that is the path under test, and a second writer here would be a second
+ * place for the label and the relay to disagree. */
+static void cmd_fpga_scope_coupling(const char *args)
+{
+    (void)args;
+    const scope_state_t *ss = scope_state_get();
+    for (int ch = 0; ch < 2; ch++) {
+        const channel_state_t *c = ch ? &ss->ch2 : &ss->ch1;
+        unsigned pin = ch ? 13u : 12u;
+        unsigned mode = (unsigned)((GPIOD->cfghr >> ((pin - 8u) * 4u)) & 0xFu);
+        unsigned odt = (unsigned)((GPIOD->odt >> pin) & 1u);
+        bool gpio_out = (mode >= 1u && mode <= 3u);
+        const char *relay = !gpio_out ? "not-gpio" : odt ? "DC" : "AC";
+        bool agree = gpio_out && ((c->coupling == COUPLING_DC) == (odt != 0u));
+        usb_debug_printf("CH%d label %s  PD%u mode 0x%X odt %u -> relay %s  %s\r\n",
+                         ch + 1, coupling_labels[c->coupling], pin, mode, odt, relay,
+                         agree ? "AGREE" : "DISAGREE");
+    }
+}
+
 /* `fpga edgefilter [on|off]` — the MCU-side trigger edge filter. */
 static void cmd_fpga_edgefilter(const char *args)
 {
@@ -3106,229 +3130,6 @@ static void cmd_fpga_scope_vdiv(const char *args)
     scope_cal_range_label((uint8_t)chn, (uint8_t)n, vd, sizeof(vd));
     usb_debug_printf("vdiv CH%lu = range %lu (%s/div)\r\n",
                      (unsigned long)chn, (unsigned long)n, vd);
-}
-
-/* ─── Coupling / 20 MHz limit (UX piece 18) ───────────────────────────────
- * Bench path for fpga_apply_coupling() / fpga_apply_bw_limit() before the
- * menu binding lands, and the readback EXP-69 records. Every line prints what
- * was DRIVEN and what the MCU can see of it — the GPIOD CFGHR nibble (an AF
- * nibble means ODT writes are ignored), ODT (the commanded level) and IDT
- * (the pad) — never just the request. Evidence: scope_frontend_map.h. */
-static const char *const FE_TIER_NAMES[] = { "NONE", "PROVISIONAL", "MEASURED" };
-static const char *const FE_BW_RESULT_NAMES[] = {
-    "not applied", "NOT SENT (USART2 dark)", "QUEUED unobeyed (wire not confirmed by this status)", "REFUSED",
-};
-
-static const char *fe_coupling_name(coupling_t c)
-{
-    return ((unsigned)c < (unsigned)COUPLING_COUNT) ? coupling_labels[c] : "?";
-}
-
-static void fe_print_coupling_pin(uint8_t ch)
-{
-    const uint8_t  pin = scope_fe_coupling_pin(ch);
-    const uint32_t m   = 1u << pin;
-    const unsigned nib = (unsigned)((GPIOD->cfghr >> ((pin - 8u) * 4u)) & 0xFu);
-
-    usb_debug_printf("PD%u cfg=0x%X%s odr=%u idr=%u", (unsigned)pin, nib,
-                     scope_fe_nibble_is_gp_pushpull_output(nib) ? "" : " (NOT a GP output)",
-                     (GPIOD->odt & m) ? 1u : 0u, (GPIOD->idt & m) ? 1u : 0u);
-}
-
-/* One line per channel: the LABEL (scope_state, what the screen shows today),
- * what is IN FORCE (the driver's record, verified against the pin), the pin,
- * and the tier. "label != in force" is printed, never inferred: before the
- * binding lands the CH1/CH2 buttons and menu rows move only the label, and
- * with FPGA_COUPLING_BOOT_RESTORE=0 a persisted AC/GND label boots over a DC
- * relay. That line is EXP-69's first-boot precondition. */
-static void fe_print_coupling_status(uint8_t ch)
-{
-    const scope_state_t *ss  = scope_state_get();
-    const coupling_t     lab = (ch == 1u) ? ss->ch1.coupling : ss->ch2.coupling;
-    const coupling_t     c   = fpga_coupling_in_force(ch);
-    const coupling_t     rec = fpga_coupling_recorded(ch);
-    const scope_fe_coupling_view_t v = scope_fe_coupling_view(ch, lab, c);
-
-    usb_debug_printf("CH%u coupling label=%s in force=%s  ", (unsigned)ch,
-                     fe_coupling_name(lab),
-                     (c < COUPLING_COUNT) ? coupling_labels[c]
-                     : (rec < COUPLING_COUNT) ? "unknown" : "never applied");
-    fe_print_coupling_pin(ch);
-    usb_debug_printf("  tier=%s%s\r\n", FE_TIER_NAMES[v.tier],
-                     v.not_set ? "  LABEL != IN FORCE" : "");
-    if (c == COUPLING_COUNT && rec < COUPLING_COUNT)
-        usb_debug_printf("  record said %s but the pin no longer matches it "
-                         "(re-postured or moved by another writer)\r\n",
-                         coupling_labels[rec]);
-    if (fpga_coupling_soft_gnd(ch))
-        usb_send_str("  soft GND: relay held at DC; the record is NOT grounded, "
-                     "the UI draws a flat line and suppresses measurements\r\n");
-}
-
-/* `fpga scope coupling [<1|2> <dc|ac|gnd>]` — no argument prints both
- * channels. On success scope_state follows, same split as `fpga scope vdiv`. */
-static void cmd_fpga_scope_coupling(const char *args)
-{
-    static const char USAGE[] = "Usage: fpga scope coupling [<1|2> <dc|ac|gnd>]\r\n";
-    uint32_t chn = 0;
-    coupling_t c;
-    const char *space;
-
-    if (args == NULL || *args == '\0') {
-        usb_debug_printf("boot restore of the persisted coupling: %s "
-                         "(FPGA_COUPLING_BOOT_RESTORE=%d)\r\n",
-                         FPGA_COUPLING_BOOT_RESTORE ? "ON" : "OFF, relays boot DC",
-                         (int)FPGA_COUPLING_BOOT_RESTORE);
-        fe_print_coupling_status(1u);
-        fe_print_coupling_status(2u);
-        return;
-    }
-    space = strchr(args, ' ');
-    if (parse_int(args, &chn) != 0 || (chn != 1u && chn != 2u) || space == NULL) {
-        usb_send_str(USAGE);
-        return;
-    }
-    while (*space == ' ') space++;
-    if (strcmp(space, "dc") == 0)       c = COUPLING_DC;
-    else if (strcmp(space, "ac") == 0)  c = COUPLING_AC;
-    else if (strcmp(space, "gnd") == 0) c = COUPLING_GND;
-    else { usb_send_str(USAGE); return; }
-
-    const bool ok = fpga_apply_coupling((uint8_t)chn, c);
-    usb_debug_printf("coupling CH%lu -> %s: %s  ", (unsigned long)chn,
-                     coupling_labels[c], ok ? "driven" : "NOT SET");
-    fe_print_coupling_pin((uint8_t)chn);
-    usb_debug_printf("  relay=%s\r\n", scope_fe_coupling_relay_high(c) ? "DC" : "AC");
-    if (!ok) {
-        usb_send_str("  refused: pin not a GP push-pull output in this build, or the "
-                     "latch did not read back; scope_state unchanged\r\n");
-        return;
-    }
-    scope_state_t *ss = scope_state_get();
-    ((chn == 1u) ? &ss->ch1 : &ss->ch2)->coupling = c;
-    fe_print_coupling_status((uint8_t)chn);
-}
-
-static void fe_print_bw_status(uint8_t ch)
-{
-    usb_debug_printf("CH%u 20M requested=%s  last=%s\r\n", (unsigned)ch,
-                     fpga_bw_limit_requested(ch) ? "ON" : "OFF",
-                     FE_BW_RESULT_NAMES[fpga_bw_limit_last_result(ch)]);
-}
-
-/* Did the 0x1E word that fpga_apply_bw_limit() QUEUED reach the wire? The
- * repo's EXP-25 lesson: a status that says "sent" is not evidence; the TX
- * readback is. dvom_TX records each frame it builds in the control TX ring
- * (0x1E is not the 0x0509 poll, so it lands there) with the tx_count it was
- * built at, sets tx_index = 0 and arms TDBEIEN; the USART2 ISR then pumps the
- * ten bytes and clears TDBEIEN after the last. So, after ~30 ms (10 bytes at
- * 9600 baud = 10.4 ms, plus the task's 10 ms pacing):
- *   wire=YES          newest 0x1E frame built after the command, it is the
- *                     newest frame of all (so the pump state is its), and the
- *                     pump drained it (tx_index = 10, TDBEIEN clear);
- *   wire=NO           no such frame (task parked/queue lost), or the pump never
- *                     drained it (ISR masked: EXP-205's dark-wire state);
- *   wire=UNCONFIRMED  a later frame went out, so the pump state is not its.
- * The polled pump (builds without dvom_TX) is not read back here. */
-static void fe_print_bw_wire(uint16_t tx_before, uint8_t want_hi)
-{
-    uint8_t  f[FPGA_TX_FRAME_SIZE];
-    uint16_t at = 0;
-    bool     found = false;
-
-    if (!fpga_usart_tx_task_exists()) {
-        usb_send_str("  wire=UNCONFIRMED (polled pump, no dvom_TX: not read back)\r\n");
-        return;
-    }
-    usb_delay_ms(30);
-
-    uint8_t n = fpga.tx_control_frame_history_count;
-    if (n > FPGA_TX_FRAME_HISTORY) n = FPGA_TX_FRAME_HISTORY;
-    for (uint8_t k = 0; k < n && !found; k++) {
-        uint8_t idx = (uint8_t)((fpga.tx_control_frame_history_head +
-                                 FPGA_TX_FRAME_HISTORY - 1U - k) % FPGA_TX_FRAME_HISTORY);
-        if (fpga.tx_control_frame_history[idx][3] != FPGA_CMD_COUPLING)
-            continue;
-        memcpy(f, (const void *)fpga.tx_control_frame_history[idx], FPGA_TX_FRAME_SIZE);
-        at    = fpga.tx_control_frame_history_tx_count[idx];
-        found = (int16_t)(uint16_t)(at - tx_before) > 0;
-        break;                                   /* only the newest 0x1E counts */
-    }
-
-    const uint16_t now     = fpga.tx_count;
-    const uint8_t  pump    = fpga.tx_index;
-    const bool     armed   = (fpga_usart_ctrl1() & (1u << 7)) != 0u;   /* TDBEIEN */
-    usb_debug_printf("  tx_count %u -> %u  pump idx=%u/%u TDBEIEN=%u\r\n",
-                     (unsigned)tx_before, (unsigned)now, (unsigned)pump,
-                     (unsigned)FPGA_TX_FRAME_SIZE, armed ? 1u : 0u);
-    if (!found) {
-        usb_send_str("  wire=NO (no 0x1E frame built since the command: "
-                     "dvom_TX parked or the queue was reset)\r\n");
-        return;
-    }
-    usb_send_str("  frame:");
-    for (int i = 0; i < FPGA_TX_FRAME_SIZE; i++)
-        usb_debug_printf(" %02X", (unsigned)f[i]);
-    usb_debug_printf("  (tx#%u)\r\n", (unsigned)at);
-    if (f[2] != want_hi)
-        usb_debug_printf("  note: cmd_hi 0x%02X is not the 0x%02X just requested "
-                         "(a later bwlimit/coupling word?)\r\n",
-                         (unsigned)f[2], (unsigned)want_hi);
-    if (at != now)
-        usb_send_str("  wire=UNCONFIRMED (a later frame went out; the pump state is not this one's)\r\n");
-    else if (pump >= FPGA_TX_FRAME_SIZE && !armed)
-        usb_send_str("  wire=YES (built after the command, newest frame, pump drained 10/10)\r\n");
-    else
-        usb_send_str("  wire=NO (frame built but the ISR pump did not drain it)\r\n");
-}
-
-/* `fpga scope bwlimit [<1|2> <on|off>]`. There is NO known hardware path for
- * the 20 MHz limit (tier NONE). What this does: record the request, and queue
- * the legacy 0x1E word unobeyed iff USART2 is up (`fpga usart on`), so EXP-69
- * can test whether that word does anything at all. Prints the exact word, the
- * USART2 state that decided whether it was queued, and then the TX readback
- * that decides whether it reached the wire (fe_print_bw_wire). */
-static void cmd_fpga_scope_bwlimit(const char *args)
-{
-    static const char USAGE[] = "Usage: fpga scope bwlimit [<1|2> <on|off>]\r\n";
-    uint32_t chn = 0;
-    bool on;
-    const char *space;
-
-    if (args == NULL || *args == '\0') {
-        fe_print_bw_status(1u);
-        fe_print_bw_status(2u);
-        usb_debug_printf("tier=%s (no hardware path known)  0x1E cmd_hi now=0x%02X\r\n",
-                         FE_TIER_NAMES[scope_fe_bw_limit_tier()],
-                         (unsigned)fpga_coupling_word_param());
-        return;
-    }
-    space = strchr(args, ' ');
-    if (parse_int(args, &chn) != 0 || (chn != 1u && chn != 2u) || space == NULL) {
-        usb_send_str(USAGE);
-        return;
-    }
-    while (*space == ' ') space++;
-    if (strcmp(space, "on") == 0)       on = true;
-    else if (strcmp(space, "off") == 0) on = false;
-    else { usb_send_str(USAGE); return; }
-
-    const uint16_t tx_before = fpga.tx_count;
-    const fpga_bw_result_t r = fpga_apply_bw_limit((uint8_t)chn, on);
-    const uint32_t ctrl1 = fpga_usart_ctrl1();
-    usb_debug_printf("bwlimit CH%lu -> %s: tier=%s  word cmd_hi=0x%02X cmd_lo=0x%02X  "
-                     "USART2 CTRL1=0x%04lX (UEN=%u TE=%u) -> %s\r\n",
-                     (unsigned long)chn, on ? "ON" : "OFF",
-                     FE_TIER_NAMES[scope_fe_bw_limit_tier()],
-                     (unsigned)fpga_coupling_word_param(), (unsigned)FPGA_CMD_COUPLING,
-                     (unsigned long)ctrl1, (unsigned)((ctrl1 >> 13) & 1u), (unsigned)((ctrl1 >> 3) & 1u),
-                     FE_BW_RESULT_NAMES[r]);
-    if (r == FPGA_BW_REFUSED)
-        return;
-    if (r == FPGA_BW_QUEUED)
-        fe_print_bw_wire(tx_before, fpga_coupling_word_param());
-    scope_state_t *ss = scope_state_get();
-    ((chn == 1u) ? &ss->ch1 : &ss->ch2)->bw_limit = on;
 }
 
 /* `fpga scope range <n> <1|2|both>` — apply coarse frontend range n (0-9) to
@@ -3854,26 +3655,21 @@ static void cmd_fpga_scope_measure(const char *args)
     const float k1 = scope_cal_volts_per_count(1u, ss->ch1.vdiv_idx);
     const float k2 = scope_cal_volts_per_count(2u, ss->ch2.vdiv_idx);
 
+    /* k1/k2 are probe-TIP volts per count (scope_cal applies the probe
+     * factor); probeN says which factor, so a bench script can tell a 10x
+     * setting from a calibration change. Appended, so parsers keep working. */
     usb_debug_printf("badge sources: rng1=%u k1_uV=%lu  rng2=%u k2_uV=%lu  "
-                     "tb=0x%02X inforce=0x%02X fs=%lu\r\n",
+                     "tb=0x%02X inforce=0x%02X fs=%lu  probe1=x%u probe2=x%u\r\n",
                      (unsigned)ss->ch1.vdiv_idx,
                      (unsigned long)(k1 * 1e6f + 0.5f),
                      (unsigned)ss->ch2.vdiv_idx,
                      (unsigned long)(k2 * 1e6f + 0.5f),
                      (unsigned)ss->timebase_idx, (unsigned)in_force,
-                     (unsigned long)(fs + 0.5f));
+                     (unsigned long)(fs + 0.5f),
+                     (unsigned)(scope_cal_probe_factor(1u) + 0.5f),
+                     (unsigned)(scope_cal_probe_factor(2u) + 0.5f));
     if (in_force != ss->timebase_idx)
         usb_send_str("TB MISMATCH: frequency suppressed (see fpga scope freq)\r\n");
-
-    /* Software GND (UX piece 18): the relay is held at DC, so the record still
-     * carries the input. A badge computed from it would report a live signal
-     * on a channel the user grounded — the measurements are suppressed, the
-     * raw pp counts stay (they are labelled raw). duty1_pm keeps its existing
-     * "0 = no value" convention so the M line format does not change. */
-    const bool gnd1 = fpga_coupling_soft_gnd(1u);
-    const bool gnd2 = fpga_coupling_soft_gnd(2u);
-    if (gnd1) usb_send_str("CH1 soft GND: CH1 badge values suppressed (raw pp kept)\r\n");
-    if (gnd2) usb_send_str("CH2 soft GND: CH2 badge values suppressed (raw pp kept)\r\n");
 
     const volatile uint8_t *ch1 = fpga_get_ch1_buf();
     const volatile uint8_t *ch2 = fpga_get_ch2_buf();
@@ -3887,23 +3683,23 @@ static void cmd_fpga_scope_measure(const char *args)
 
         char vpp1[12] = "-", vrms1[12] = "-", per[12] = "-", f[16] = "-";
         char vpp2[12] = "-";
-        if (k1 > 0.0f && !gnd1) {
+        if (k1 > 0.0f) {
             snprintf(vpp1, sizeof vpp1, "%lu",
                      (unsigned long)((float)m1.pp_robust * k1 * 1e6f + 0.5f));
             snprintf(vrms1, sizeof vrms1, "%lu",
                      (unsigned long)(m1.ac_rms * k1 * 1e6f + 0.5f));
         }
-        if (m1.period_valid && !gnd1)
+        if (m1.period_valid)
             snprintf(per, sizeof per, "%lu",
                      (unsigned long)(m1.period_samples * 100.0f + 0.5f));
-        if (tb_ok && !gnd1) {
+        if (tb_ok) {
             scope_freq_t fr;
             if (scope_freq_estimate((const uint8_t *)ch1, FPGA_ADC_BUF_SIZE,
                                     fs, &fr))
                 snprintf(f, sizeof f, "%lu",
                          (unsigned long)(fr.hz * 1000.0f + 0.5f));
         }
-        if (m2.valid && k2 > 0.0f && !gnd2)
+        if (m2.valid && k2 > 0.0f)
             snprintf(vpp2, sizeof vpp2, "%lu",
                      (unsigned long)((float)m2.pp_robust * k2 * 1e6f + 0.5f));
 
@@ -3911,10 +3707,10 @@ static void cmd_fpga_scope_measure(const char *args)
          * same convention as per1. Kept in samples, not seconds: multiply by
          * 1/fs on the host when a rate is in force. */
         char rise[12] = "-", fall[12] = "-";
-        if (m1.rise_valid && !gnd1)
+        if (m1.rise_valid)
             snprintf(rise, sizeof rise, "%lu",
                      (unsigned long)(m1.rise_samples * 100.0f + 0.5f));
-        if (m1.fall_valid && !gnd1)
+        if (m1.fall_valid)
             snprintf(fall, sizeof fall, "%lu",
                      (unsigned long)(m1.fall_samples * 100.0f + 0.5f));
 
@@ -3923,7 +3719,7 @@ static void cmd_fpga_scope_measure(const char *args)
                          "pp2=%u Vpp2_uV=%s\r\n",
                          (unsigned long)i, (unsigned)m1.pp,
                          (unsigned)m1.pp_robust, vpp1, vrms1,
-                         (unsigned long)((m1.level_valid && !gnd1)
+                         (unsigned long)(m1.level_valid
                                          ? m1.duty_pct * 10.0f + 0.5f : 0.0f),
                          per, f, rise, fall, (unsigned)m2.pp, vpp2);
         usb_delay_ms(60);
@@ -3951,8 +3747,8 @@ static void cmd_fpga_scope_cal(void)
 
     for (uint8_t r = 0; r < SCOPE_CAL_RANGE_COUNT; r++) {
         char l1[12], l2[12];
-        scope_cal_range_label(1u, r, l1, sizeof(l1));
-        scope_cal_range_label(2u, r, l2, sizeof(l2));
+        scope_cal_range_label_bnc(1u, r, l1, sizeof(l1));   /* BNC: this is the */
+        scope_cal_range_label_bnc(2u, r, l2, sizeof(l2));   /* cal table        */
 
         const scope_cal_tier_t t = scope_cal_get_tier(1u, r);
         const char *tn = (t == SCOPE_CAL_MEASURED)    ? "measured"
@@ -3970,6 +3766,10 @@ static void cmd_fpga_scope_cal(void)
                          tn);
     }
 
+    usb_debug_printf("table is at the BNC; on-screen volts are at the probe tip: "
+                     "probe CH1 x%u  CH2 x%u\r\n",
+                     (unsigned)(scope_cal_probe_factor(1u) + 0.5f),
+                     (unsigned)(scope_cal_probe_factor(2u) + 0.5f));
     usb_send_str("\r\ntimebase (reg 0x01) -> sample rate\r\n");
     usb_send_str("code    S/s    s/div   tier\r\n");
     for (uint8_t c = 0; c < SCOPE_TIMEBASE_CODE_COUNT; c++) {
@@ -8142,6 +7942,14 @@ static void fwl_print_status(void)
              (unsigned long)fw_loader_slot_size(0), (unsigned long)fw_loader_slot_crc(0),
              (unsigned long)fw_loader_slot_size(1), (unsigned long)fw_loader_slot_crc(1));
     usb_send_str(buf);
+    const fwl_breadcrumb_t *bc = fw_loader_breadcrumb_last();
+    if (bc->present)
+        usb_debug_printf("last install: %s (code %u)%s, page 0x%08lX, flash sts 0x%04X\r\n",
+                         fw_loader_breadcrumb_name(bc->code), (unsigned)bc->code,
+                         bc->spi2_stall ? ", SPI2 reclaim timed out" : "",
+                         (unsigned long)bc->addr, (unsigned)bc->sts);
+    else
+        usb_send_str("last install: no record since power-up (none, or the board lost power)\r\n");
 }
 
 static void cmd_fwload(const char *args)
@@ -8273,6 +8081,228 @@ static void cmd_fwapply(void)
         screenshot_store_unlock();
         fwl_print_status();           /* only reached on a refused apply */
     }
+}
+
+/* `btn <name> [n]` — inject a button press into the input queue, downstream
+ * of the TMR3 key scan, so a bench script can drive the UI exactly as the
+ * buttons do. POWER is refused: its handlers shut the device down or reset
+ * into the factory IAP bootloader. */
+static void cmd_btn(const char *args)
+{
+    static const struct { const char *name; button_id_t id; } names[] = {
+        {"ch1", BTN_CH1}, {"ch2", BTN_CH2}, {"move", BTN_MOVE}, {"select", BTN_SELECT},
+        {"trigger", BTN_TRIGGER}, {"prm", BTN_PRM}, {"auto", BTN_AUTO}, {"save", BTN_SAVE},
+        {"menu", BTN_MENU}, {"up", BTN_UP}, {"down", BTN_DOWN}, {"left", BTN_LEFT},
+        {"right", BTN_RIGHT}, {"ok", BTN_OK},
+    };
+    while (*args == ' ') args++;
+    size_t len = 0;
+    while (args[len] && args[len] != ' ') len++;
+    uint32_t n = 1;
+    if (args[len] == ' ') {
+        const char *p = args + len;
+        while (*p == ' ') p++;
+        if (*p && (parse_int(p, &n) != 0 || n == 0 || n > 50)) n = 0;
+    }
+    for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        if (len == strlen(names[i].name) && strncmp(args, names[i].name, len) == 0 && n) {
+            unsigned sent = 0;
+            for (uint32_t k = 0; k < n; k++) {
+                if (input_inject_button(names[i].id)) sent++;
+                vTaskDelay(pdMS_TO_TICKS(150));   /* let each press be handled */
+            }
+            usb_debug_printf("btn %s: %u/%lu queued\r\n", names[i].name, sent, (unsigned long)n);
+            return;
+        }
+    }
+    usb_send_str("usage: btn ch1|ch2|move|select|trigger|prm|auto|save|menu|up|down|left|right|ok [1..50]\r\n"
+                 "(power is refused: it shuts down or enters IAP)\r\n");
+}
+
+/* ── `mask` — waveform pass/fail (docs/specs/scope/mask-pass-fail.md) ──────────
+ *
+ * Every mutation is a request applied by the acquisition task (scope_mask.h),
+ * so each command waits for the acknowledgement and SAYS when it did not
+ * arrive, instead of reporting the intent as the result. */
+static bool mask_post_wait(scope_mask_req_t k, uint8_t a, uint8_t b, uint16_t n)
+{
+    uint32_t seq = scope_mask_post(k, a, b, n);
+    for (int i = 0; i < 40; i++) {
+        if (scope_mask_acked(seq)) return true;
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    usb_send_str("NOT APPLIED: the acquisition loop did not pick the request up in 400 ms\r\n"
+                 "(not a live-scope build, scope not initialised, or acq parked).\r\n");
+    return false;
+}
+
+static const char *mask_state_str(mask_pf_state_t s)
+{
+    return s == MASK_PF_READY ? "READY" : s == MASK_PF_TEACHING ? "TEACHING" : "EMPTY";
+}
+
+static const char *mask_verdict_str(mask_pf_verdict_t v)
+{
+    return v == MASK_PF_V_PASS ? "PASS" : v == MASK_PF_V_FAIL ? "FAIL" :
+           v == MASK_PF_V_SKIP ? "SKIP" : "-";
+}
+
+static void mask_print_cond_diff(uint8_t d)
+{
+    if (d & MASK_PF_C_RANGE1)     usb_send_str(" CH1-range");
+    if (d & MASK_PF_C_RANGE2)     usb_send_str(" CH2-range");
+    if (d & MASK_PF_C_COUPLING)   usb_send_str(" coupling");
+    if (d & MASK_PF_C_TIMEBASE)   usb_send_str(" timebase");
+    if (d & MASK_PF_C_TRIG_LEVEL) usb_send_str(" trig-level");
+    if (d & MASK_PF_C_TRIG_EDGE)  usb_send_str(" trig-edge");
+    if (d & MASK_PF_C_TRIG_SRC)   usb_send_str(" trig-source");
+}
+
+static void mask_print_status(void)
+{
+    scope_mask_summary_t s;
+    scope_mask_summary(&s);
+    usb_debug_printf("mask %s  chans %s%s  span 320 from anchor-%d  tol v=%u cnt h=%u smp%s\r\n",
+                     mask_state_str(s.state), (s.chans & 1u) ? "CH1" : "",
+                     (s.chans & 2u) ? ((s.chans & 1u) ? "+CH2" : "CH2") : "",
+                     (int)s.pre, (unsigned)s.tol_v, (unsigned)s.tol_h,
+                     s.rail_limited ? "  RAIL-LIMITED" : "");
+    if (s.state == MASK_PF_TEACHING || s.teach_rejects) {
+        usb_debug_printf("teach %u/%u  rejected %lu", (unsigned)s.teach_got,
+                         (unsigned)s.teach_target, (unsigned long)s.teach_rejects);
+        if (s.teach_last_reject != MASK_PF_R_OK)
+            usb_debug_printf(" (last: %s)", mask_pf_reason_str(s.teach_last_reject));
+        usb_send_str("\r\n");
+    }
+    if (s.state == MASK_PF_READY) {
+        usb_debug_printf("taught under: range %u/%u coupling %u/%u tb 0x%02X trig code %u %s src CH%u  spread %u cnt\r\n",
+                         s.cond.range[0], s.cond.range[1], s.cond.coupling[0], s.cond.coupling[1],
+                         s.cond.timebase, s.cond.trig_code, s.cond.trig_edge ? "falling" : "rising",
+                         (unsigned)s.cond.trig_src + 1u, (unsigned)s.spread);
+    }
+    usb_debug_printf("tested %lu  pass %lu  fail %lu  skipped %lu  missed %lu  max-consec-fail %lu\r\n",
+                     (unsigned long)s.tested, (unsigned long)s.passed, (unsigned long)s.failed,
+                     (unsigned long)s.skipped, (unsigned long)s.missed,
+                     (unsigned long)s.max_consec_fail);
+    const mask_pf_t *m = scope_mask_raw();
+    if (s.skipped && m != NULL) {
+        usb_send_str("skips:");
+        for (unsigned r = 1; r < MASK_PF_R_COUNT; r++)
+            if (m->skipped[r]) usb_debug_printf(" %s=%lu", mask_pf_reason_str((mask_pf_reason_t)r),
+                                                (unsigned long)m->skipped[r]);
+        usb_send_str("\r\n");
+    }
+    usb_debug_printf("last %s gen %lu", mask_verdict_str(s.last.verdict), (unsigned long)s.last.gen);
+    if (s.last.verdict == MASK_PF_V_SKIP) {
+        usb_debug_printf(" (%s", mask_pf_reason_str(s.last.reason));
+        if (s.last.reason == MASK_PF_R_SETTINGS) mask_print_cond_diff(s.last.cond_diff);
+        usb_send_str(")");
+    }
+    usb_send_str("\r\n");
+    if (s.failed)
+        usb_debug_printf("last FAIL gen %lu: %u samples out, first CH%d col %d, worst %d cnt\r\n",
+                         (unsigned long)s.last_fail.gen, (unsigned)s.last_fail.violations,
+                         (int)s.last_fail.first_ch + 1, (int)s.last_fail.first_col,
+                         (int)s.last_fail.worst);
+    usb_debug_printf("stop-on-fail %s%s\r\n", s.stop_on_fail ? "ON" : "OFF",
+                     s.hold ? "  -- HOLDING a failed record (mask run / OK to resume)" : "");
+    {
+        /* Who owns the arrows (scope_state_t.focus, the UX key map). */
+        static const char *const FOCUS_NAMES[] = { "base", "trigger", "cursor", "mask" };
+        const uint8_t f = scope_state_get()->focus;
+        usb_debug_printf("arrow-focus %s\r\n",
+                         (f < sizeof(FOCUS_NAMES) / sizeof(FOCUS_NAMES[0])) ? FOCUS_NAMES[f] : "?");
+    }
+    usb_debug_printf("heap free %lu (min ever %lu)\r\n", (unsigned long)xPortGetFreeHeapSize(),
+                     (unsigned long)xPortGetMinimumEverFreeHeapSize());
+}
+
+static void cmd_mask(const char *args)
+{
+    while (*args == ' ') args++;
+    if (*args == 0 || strncmp(args, "status", 6) == 0) {
+        mask_print_status();
+        return;
+    }
+    if (strncmp(args, "teach", 5) == 0) {
+        const char *p = args + 5;
+        uint32_t n = 0;
+        uint8_t ch = 0;
+        while (*p) {
+            while (*p == ' ') p++;
+            if (!*p) break;
+            if (strncmp(p, "ch1", 3) == 0)       ch = 1;
+            else if (strncmp(p, "ch2", 3) == 0)  ch = 2;
+            else if (strncmp(p, "both", 4) == 0) ch = 3;
+            else if (parse_int(p, &n) != 0 || n == 0 || n > MASK_PF_TEACH_MAX) {
+                usb_debug_printf("usage: mask teach [1..%u] [ch1|ch2|both]\r\n", MASK_PF_TEACH_MAX);
+                return;
+            }
+            while (*p && *p != ' ') p++;
+        }
+        if (!mask_post_wait(SCOPE_MASK_REQ_TEACH, ch, 0, (uint16_t)n)) return;
+        const char *why = scope_mask_teach_refusal();
+        if (why) { usb_debug_printf("teach REFUSED: %s\r\n", why); return; }
+        mask_print_status();
+        return;
+    }
+    if (strncmp(args, "tol", 3) == 0) {
+        const char *p = args + 3;
+        while (*p == ' ') p++;
+        uint32_t v = 0, h = MASK_PF_TOL_H_DEFAULT;
+        if (parse_int(p, &v) != 0 || v > 255u) {
+            usb_debug_printf("usage: mask tol <v counts 0..255> [h samples 0..%u]\r\n", MASK_PF_HMAX);
+            return;
+        }
+        while (*p && *p != ' ') p++;
+        while (*p == ' ') p++;
+        if (*p && (parse_int(p, &h) != 0 || h > MASK_PF_HMAX)) {
+            usb_debug_printf("usage: mask tol <v counts 0..255> [h samples 0..%u]\r\n", MASK_PF_HMAX);
+            return;
+        }
+        if (mask_post_wait(SCOPE_MASK_REQ_TOL, (uint8_t)v, (uint8_t)h, 0)) mask_print_status();
+        return;
+    }
+    if (strncmp(args, "clear", 5) == 0) {
+        if (mask_post_wait(SCOPE_MASK_REQ_CLEAR, 0, 0, 0)) usb_send_str("mask cleared\r\n");
+        return;
+    }
+    if (strncmp(args, "reset", 5) == 0) {
+        if (mask_post_wait(SCOPE_MASK_REQ_RESET, 0, 0, 0)) mask_print_status();
+        return;
+    }
+    if (strncmp(args, "run", 3) == 0) {
+        if (mask_post_wait(SCOPE_MASK_REQ_RELEASE, 0, 0, 0)) usb_send_str("hold released\r\n");
+        return;
+    }
+    if (strncmp(args, "stop", 4) == 0) {
+        const char *p = args + 4;
+        while (*p == ' ') p++;
+        uint8_t on;
+        if (strncmp(p, "on", 2) == 0)       on = 1;
+        else if (strncmp(p, "off", 3) == 0) on = 0;
+        else { usb_send_str("usage: mask stop on|off\r\n"); return; }
+        if (mask_post_wait(SCOPE_MASK_REQ_STOPFAIL, on, 0, 0)) mask_print_status();
+        return;
+    }
+    if (strncmp(args, "dump", 4) == 0) {
+        /* One line per column: col lo hi [lo2 hi2] [*] -- * = outside in the
+         * last FAIL. Machine-readable for bench scripts. */
+        const mask_pf_t *m = scope_mask_raw();
+        if (m == NULL || m->state != MASK_PF_READY) { usb_send_str("no finished mask\r\n"); return; }
+        usb_debug_printf("mask dump pre %d chans %u\r\n", (int)m->pre, (unsigned)m->chans);
+        for (unsigned i = 0; i < MASK_PF_SPAN; i++) {
+            uint8_t l1 = 0, h1 = 0, l2 = 0, h2 = 0;
+            (void)mask_pf_bounds(m, 0, (uint16_t)i, &l1, &h1);   /* 0 0 = not in mask */
+            (void)mask_pf_bounds(m, 1, (uint16_t)i, &l2, &h2);
+            usb_debug_printf("%u %u %u %u %u%s%s\r\n", i, l1, h1, l2, h2,
+                             mask_pf_fail_col(m, 0, (uint16_t)i) ? " *1" : "",
+                             mask_pf_fail_col(m, 1, (uint16_t)i) ? " *2" : "");
+        }
+        usb_send_str("end\r\n");
+        return;
+    }
+    usb_send_str("usage: mask [status|teach [n] [ch1|ch2|both]|tol <v> [h]|clear|reset|run|stop on|off|dump]\r\n");
 }
 
 typedef struct {
@@ -8446,10 +8476,6 @@ static const shell_cmd_t shell_cmds[] = {
           "fpga scope cal                  Dump the compiled vertical cal table (mV/count, V/div, tier)\r\n"),
     CMD_A("fpga scope vdiv", cmd_fpga_scope_vdiv, 0,
           "fpga scope vdiv <1|2> <0-9>     Set volts/div range: display AND relays together\r\n"),
-    CMD_A("fpga scope coupling", cmd_fpga_scope_coupling, 0,
-          "fpga scope coupling [<1|2> <dc|ac|gnd>]  AC/DC relay PD12/PD13 + readback; gnd = software\r\n"),
-    CMD_A("fpga scope bwlimit", cmd_fpga_scope_bwlimit, 0,
-          "fpga scope bwlimit [<1|2> <on|off>]  20M request (no hw path; legacy 0x1E iff USART2 up)\r\n"),
     CMD_A("fpga scope measure", cmd_fpga_scope_measure, 0,
           "fpga scope measure [reps]       Badge values raw (uV/permille/mHz) for bench validation\r\n"),
     CMD_A("fpga scope freq", cmd_fpga_scope_freq, 0,
@@ -8466,8 +8492,19 @@ static const shell_cmd_t shell_cmds[] = {
           "fpga postedge [ms]              Poll start after a handover, ms (EXP-54; derived fill + 100)\r\n"),
     CMD_A("fpga scope hpos", cmd_fpga_scope_hpos, 0,
           "fpga scope hpos [8..312]        Screen column of the trigger point (default 160)\r\n"),
+    CMD_A("fpga scope coupling", cmd_fpga_scope_coupling, 0,
+          "fpga scope coupling             Coupling label vs PD12/PD13 relay pins (read-only)\r\n"),
     CMD_A("fpga scope edge", cmd_fpga_scope_edge, 0,
           "fpga scope edge [rising|falling] Trigger edge (display soft trigger + MCU edge filter)\r\n"),
+    CMD_A("btn", cmd_btn, SC_NEEDARGS,
+          "btn <name> [n]                  Inject a button press (not power) into the UI\r\n"),
+    CMD_A("mask", cmd_mask, 0,
+          "mask [status]                   Waveform pass/fail: state, counts, last verdict\r\n"
+          "mask teach [n] [ch1|ch2|both]   Teach from the next n good records (default 8)\r\n"
+          "mask tol <v> [h]                Tolerance: v ADC counts, h samples 0..16 (default 8 2)\r\n"
+          "mask clear|reset|run            Drop mask | zero counts | release a fail hold\r\n"
+          "mask stop on|off                Hold the acquisition on a failed record\r\n"
+          "mask dump                       Bounds per column (bench scripts)\r\n"),
     CMD_A("fpga edgefilter", cmd_fpga_edgefilter, 0,
           "fpga edgefilter [on|off]        MCU trigger edge filter: keep Rising/Falling records (default on)\r\n"),
     CMD_A("fpga pollgap", cmd_fpga_pollgap, 0,
@@ -8941,6 +8978,7 @@ static void vUsbDebugTask(void *pvParameters)
      * other command can interleave with a transfer (RX is routed to the
      * loader) or an install (interrupts are off). */
     fw_loader_attach_scratch(shell_bus_scratch, sizeof(shell_bus_scratch));
+    fw_loader_breadcrumb_capture();   /* last install's record, read once and cleared */
 
     /* #39 evidence: keep what the previous session left in .noinit, then
      * start this session's record. Done here, before the loop, because every

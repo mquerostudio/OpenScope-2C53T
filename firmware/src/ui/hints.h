@@ -29,7 +29,7 @@
 
 enum { HINT_MODE_SCOPE = 0, HINT_MODE_METER, HINT_MODE_SIGGEN, HINT_MODE_MENU };
 enum { HINT_VIEW_TIME = 0, HINT_VIEW_FFT, HINT_VIEW_SPLIT, HINT_VIEW_WATERFALL, HINT_VIEW_XY };
-enum { HINT_FOCUS_BASE = 0, HINT_FOCUS_TRIGGER, HINT_FOCUS_CURSOR };
+enum { HINT_FOCUS_BASE = 0, HINT_FOCUS_TRIGGER, HINT_FOCUS_CURSOR, HINT_FOCUS_MASK };
 enum { HINT_CURSOR_OFF = 0, HINT_CURSOR_TIME, HINT_CURSOR_VOLTS, HINT_CURSOR_BOTH };
 enum { HINT_SEL_V1 = 0, HINT_SEL_V2, HINT_SEL_H1, HINT_SEL_H2 };
 enum { HINT_SCREEN_LIST = 0, HINT_SCREEN_ABOUT = 2, HINT_SCREEN_COMPONENT = 4,
@@ -44,6 +44,7 @@ typedef struct {
     uint8_t running;       /* 0 = STOP                                      */
     uint8_t cursor_mode;   /* HINT_CURSOR_*                                 */
     uint8_t cursor_sel;    /* HINT_SEL_*: the cursor the arrows move        */
+    uint8_t mask_hold;     /* stop-on-fail is holding a failed record       */
     /* menu */
     uint8_t screen;        /* HINT_SCREEN_*                                 */
     uint8_t row_kind;      /* HINT_ROW_* of the selected row                */

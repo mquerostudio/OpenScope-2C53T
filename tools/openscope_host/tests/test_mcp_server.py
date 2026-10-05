@@ -469,7 +469,11 @@ class TestDenyListAgainstFirmwareTable(unittest.TestCase):
         "fpga stock commit", "fpga stock consume", "fpga stock bridge fixed",
         "fpga stock bridge dynamic", "fpga stock reenter", "fpga wire words",
         "fpga wire entry", "fpga wire scope", "fpga usart", "meter hdr", "fpga rate",
-        "fpga scope bwlimit",   # sends the legacy 0x1E USART word when USART2 is up
+        # `btn <name>` injects a front-panel press into the input queue, i.e. it
+        # is scope_press without scope_press's gate (SAVE writes a screenshot,
+        # OK in the menu can write flash or reboot into DFU). The firmware
+        # refuses POWER; everything else stays at --level unsafe.
+        "btn",
         "fpga scope reinit", "fpga meter reinit", "fpga scope wake", "fpga scope acqmode",
         "fpga scope beat", "fpga scope entry", "fpga scope timing", "fpga scope trig",
         "meter autoscan", "meter auto", "meter probe-tail", "meter boot-sequence",
