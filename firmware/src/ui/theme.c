@@ -14,12 +14,11 @@ static theme_id_t current_theme_id;
 const uint16_t *theme_active_palette;
 
 /*
- * Every theme starts from THEME_UNSET in every role and then sets its own:
- * a role a theme forgets stays THEME_UNSET (an unlikely near-black), which
- * tests/test_theme.c refuses. Overriding a designated initializer is exactly
- * the point here, so that warning is off for this table only.
+ * Every theme starts from THEME_UNSET (theme.h) in every role and then sets
+ * its own: a role a theme forgets stays THEME_UNSET, which tests/test_theme.c
+ * refuses. Overriding a designated initializer is exactly the point here, so
+ * that warning is off for this table only.
  */
-#define THEME_UNSET 0x0821u
 #define THEME_UNSET_ROLE(r) .r = THEME_UNSET,
 #define THEME_ALL_UNSET THEME_ROLES(THEME_UNSET_ROLE)
 

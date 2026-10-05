@@ -31,8 +31,6 @@
 
 #include "theme.h"
 
-#define THEME_UNSET 0x0821u   /* must match theme.c */
-
 static int failures;
 static int checks;
 

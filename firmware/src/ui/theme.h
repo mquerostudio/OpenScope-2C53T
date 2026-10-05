@@ -91,6 +91,11 @@ typedef enum {
 
 #define THEME_PALETTE_SIZE 16
 
+/* Every role of every theme starts as this (theme.c) and is then set; a role
+ * a theme forgets stays THEME_UNSET, an unlikely near-black that
+ * tests/test_theme.c refuses. One definition for both. */
+#define THEME_UNSET 0x0821u
+
 typedef struct {
 #define THEME_ROLE_FIELD(r) uint16_t r;
     THEME_ROLES(THEME_ROLE_FIELD)
