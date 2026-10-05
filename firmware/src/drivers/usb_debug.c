@@ -63,6 +63,7 @@
 #include "../ui/scope_mask.h"
 #include "../ui/meter_voltage_wave.h"
 #include "../ui/menu_tree.h"
+#include "../ui/coupling_row.h"
 
 #include "fpga_cal_table.h"
 #include "FreeRTOS.h"
@@ -1541,7 +1542,7 @@ static const bench_pin_t BENCH_PINS[] = {
     { GPIOC,  6, "FPGA SPI enable (must be HIGH)" },
     { GPIOB,  6, "FPGA SPI3 chip select (idle HIGH)" },
     { GPIOD, 12, "CH1 AC/DC relay, HIGH = DC (bench 2026-08-15)" },
-    { GPIOD, 13, "CH2 AC/DC relay, HIGH = DC (stock decode, unmeasured)" },
+    { GPIOD, 13, "CH2 AC/DC relay, HIGH = DC (EXP-70 bench)" },
 };
 #define BENCH_PIN_COUNT (sizeof(BENCH_PINS) / sizeof(BENCH_PINS[0]))
 
@@ -2937,12 +2938,12 @@ static void cmd_fpga_scope_edge(const char *args)
 
 /* `fpga scope coupling` — READ-ONLY: each channel's coupling label beside the
  * relay pin it is supposed to describe (PD12 CH1 / PD13 CH2, HIGH = DC) and
- * the pin's GPIO mode. Change it with the buttons (`btn ch1` / `btn ch2`):
- * that is the path under test, and a second writer here would be a second
- * place for the label and the relay to disagree. */
-static void cmd_fpga_scope_coupling(const char *args)
+ * the pin's GPIO mode. In the UX key map coupling changes from Menu >
+ * Channel > Coupling; the bench changes it with `fpga scope coupling-set`
+ * (below), which goes through the same code as that row -- never a second
+ * writer of the pins. */
+static void print_coupling(void)
 {
-    (void)args;
     const scope_state_t *ss = scope_state_get();
     for (int ch = 0; ch < 2; ch++) {
         const channel_state_t *c = ch ? &ss->ch2 : &ss->ch1;
@@ -2956,6 +2957,63 @@ static void cmd_fpga_scope_coupling(const char *args)
                          ch + 1, coupling_labels[c->coupling], pin, mode, odt, relay,
                          agree ? "AGREE" : "DISAGREE");
     }
+}
+
+static void cmd_fpga_scope_coupling(const char *args)
+{
+    (void)args;
+    print_coupling();
+}
+
+/* `fpga scope coupling-set <1|2> dc|ac|gnd` — BENCH: the Coupling row of
+ * Menu > Channel without the key walk (scripts/coupling_bench.py; the UX key
+ * map has no coupling key, so upstream's `btn ch1` path does not exist here).
+ * It calls coupling_row_set(), the row's own setter: fpga_apply_coupling() is
+ * still the one writer of PD12/PD13, the label moves only when the relay
+ * readback agrees, and a refusal shows on the menu row as NOT SET. GND is
+ * accepted as a word so the bench can check that it is refused. */
+static void cmd_fpga_scope_coupling_set(const char *args)
+{
+    while (*args == ' ') args++;
+    const int ch = (*args == '1') ? 1 : (*args == '2') ? 2 : 0;
+    if (ch) args++;
+    while (*args == ' ') args++;
+    int v = -1;
+    if      (strncmp(args, "dc", 2) == 0)  v = COUPLING_DC;
+    else if (strncmp(args, "ac", 2) == 0)  v = COUPLING_AC;
+    else if (strncmp(args, "gnd", 3) == 0) v = COUPLING_GND;
+    if (!ch || v < 0) {
+        usb_send_str("usage: fpga scope coupling-set <1|2> dc|ac|gnd\r\n");
+        return;
+    }
+    const bool ok = coupling_row_set((uint8_t)(ch - 1), (uint8_t)v);
+    usb_debug_printf("CH%d %s: %s\r\n", ch, coupling_labels[v],
+                     ok ? "applied" : "REFUSED (label kept)");
+    print_coupling();
+}
+
+/* `fpga scope probe [<1|2> 1|10]` — BENCH: the Probe row of Menu > Channel
+ * (it only sets the channel's probe field; scope_cal_volts_per_count()
+ * applies the factor, once). Without arguments it prints both. */
+static void cmd_fpga_scope_probe(const char *args)
+{
+    while (*args == ' ') args++;
+    scope_state_t *ss = scope_state_get();
+    if (*args) {
+        const int ch = (*args == '1') ? 1 : (*args == '2') ? 2 : 0;
+        if (ch) args++;
+        while (*args == ' ') args++;
+        int p = -1;
+        if      (strncmp(args, "10", 2) == 0) p = PROBE_10X;
+        else if (strncmp(args, "1", 1) == 0)  p = PROBE_1X;
+        if (!ch || p < 0) {
+            usb_send_str("usage: fpga scope probe [<1|2> 1|10]\r\n");
+            return;
+        }
+        (ch == 1 ? &ss->ch1 : &ss->ch2)->probe = (probe_t)p;
+    }
+    usb_debug_printf("probe CH1 %s  CH2 %s\r\n", probe_labels[ss->ch1.probe],
+                     probe_labels[ss->ch2.probe]);
 }
 
 /* `fpga edgefilter [on|off]` — the MCU-side trigger edge filter. */
@@ -8497,6 +8555,10 @@ static const shell_cmd_t shell_cmds[] = {
           "fpga scope hpos [8..312]        Screen column of the trigger point (default 160)\r\n"),
     CMD_A("fpga scope coupling", cmd_fpga_scope_coupling, 0,
           "fpga scope coupling             Coupling label vs PD12/PD13 relay pins (read-only)\r\n"),
+    CMD_A("fpga scope coupling-set", cmd_fpga_scope_coupling_set, SC_NEEDARGS,
+          "fpga scope coupling-set <1|2> dc|ac  Bench: the menu's Coupling row (one relay writer)\r\n"),
+    CMD_A("fpga scope probe", cmd_fpga_scope_probe, 0,
+          "fpga scope probe [<1|2> 1|10]   Bench: the menu's Probe row (1X/10X)\r\n"),
     CMD_A("fpga scope edge", cmd_fpga_scope_edge, 0,
           "fpga scope edge [rising|falling] Trigger edge (display soft trigger + MCU edge filter)\r\n"),
     CMD_A("btn", cmd_btn, SC_NEEDARGS,

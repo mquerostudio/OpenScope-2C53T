@@ -1,10 +1,19 @@
 #!/usr/bin/env python3
-"""Bench acceptance for AC/DC coupling from the buttons (2026-10-03).
+"""Bench acceptance for AC/DC coupling and probe 1X/10X (2026-10-03).
 
 Until 2026-10-03 the CH1/CH2 coupling control was INERT: it cycled a DC/AC/GND
-label while the PD12/PD13 relays stayed DC from init. This drives coupling only
-through `btn ch1` / `btn ch2` (the real button handler, injected below the key
-scan) and measures what the input actually does.
+label while the PD12/PD13 relays stayed DC from init. Upstream drives coupling
+through `btn ch1` / `btn ch2` (its button handler cycles DC/AC).
+
+UX key map (branch ux/phase-1-merge2, 2026-10-05): there is no coupling key
+and no probe key. CH1/CH2 select the channel or open its submenu, SELECT opens
+Measurements; coupling and probe live in Menu > Channel. Upstream's presses
+would walk into the menu. So this drives them through the bench shell rows
+`fpga scope coupling-set <ch> dc|ac|gnd` and `fpga scope probe <ch> 1|10`,
+which call the menu rows' own setters (coupling_row.c; the probe field), and
+fpga_apply_coupling() stays the one writer of the relays. What it does NOT
+cover: the menu key walk to those rows (host-tested only: test-menu,
+test-coupling-row).
 
 Method: JDS sine 201.2 Hz, 0.5 Vpp on both channels, range 5. Step the DC
 offset 0 V -> +1.0 V and take the change in the committed record's mean
@@ -19,11 +28,11 @@ PASS CRITERIA, FIXED BEFORE THE RUN:
   restore   back to DC: |delta mean| >= 30 again            (each channel)
   isolation with CH1 in AC, CH2 (DC) still moves >= 30, and vice versa --
             each relay drives its own channel only
-  label     the popup path never shows GND (GND left the cycle)
-  probe     SELECT on CH1 (scope time view): `probe1=x10` reported; CH1 Vpp
+  label     GND is refused (`coupling-set <ch> gnd`) and the label is unchanged
+  probe     probe x10 on CH1 (scope time view): `probe1=x10` reported; CH1 Vpp
             reads 10x (+/-2%: Vpp is quantised to 1 count in ~100, seen as
             2.008 vs 2.028 V on consecutive frames) the 1X reading of the same input; the cal table
-            (`fpga scope cal`) is byte-identical; a second SELECT restores 1x
+            (`fpga scope cal`) is byte-identical; back to x1 restores 1x
             (until 2026-10-03 the 1X/10X setting scaled nothing)
 
 Sign: scope CH2 read -50 for the same +1 V command in runs 1-2. RESOLVED by a
@@ -58,13 +67,9 @@ def coupling(sc):
 
 
 def set_coupling(sc, ch, want):
-    """Press CHn until its label reads `want`; at most 3 presses."""
-    for _ in range(3):
-        c = coupling(sc)[ch]
-        if c["label"] == want:
-            return c
-        sc.cmd("btn ch%d" % ch)
-        time.sleep(0.3)
+    """The menu row's setter, through the bench shell (no key walk)."""
+    sc.cmd("fpga scope coupling-set %d %s" % (ch, want.lower()))
+    time.sleep(0.3)
     return coupling(sc)[ch]
 
 
@@ -122,7 +127,6 @@ def main():
         print("  %s  %-22s %s" % ("PASS" if cond else "FAIL", tag, msg))
         ok.append(cond)
 
-    labels_seen = set()
     for ch in (1, 2):
         c = set_coupling(sc, ch, "DC")
         check("ch%d readback DC" % ch, c["label"] == "DC" and c["agree"], str(c))
@@ -130,10 +134,8 @@ def main():
     check("DC both", abs(d1) >= 30 and abs(d2) >= 30, "d1 %+.1f d2 %+.1f counts" % (d1, d2))
 
     for ch, other in ((1, 2), (2, 1)):
-        sc.cmd("btn ch%d" % ch)                     # DC -> AC
-        time.sleep(0.3)
+        set_coupling(sc, ch, "AC")                  # DC -> AC
         c = coupling(sc)
-        labels_seen.add(c[ch]["label"])
         check("ch%d readback AC" % ch, c[ch]["label"] == "AC" and c[ch]["agree"]
               and c[ch]["relay"] == "AC", str(c[ch]))
         d = mean_shift(sc, sg)
@@ -141,15 +143,19 @@ def main():
         check("ch%d AC blocks DC" % ch, abs(dc_) <= 6, "delta %+.1f counts" % dc_)
         check("ch%d isolation" % other, abs(dothr) >= 30,
               "CH%d (DC) delta %+.1f while CH%d is AC" % (other, dothr, ch))
-        sc.cmd("btn ch%d" % ch)                     # AC -> DC (GND must not appear)
-        time.sleep(0.3)
+        set_coupling(sc, ch, "DC")                  # AC -> DC
         c = coupling(sc)
-        labels_seen.add(c[ch]["label"])
         check("ch%d restore readback" % ch, c[ch]["label"] == "DC" and c[ch]["agree"], str(c[ch]))
         d = mean_shift(sc, sg)
         check("ch%d restore DC" % ch, abs(d[ch - 1]) >= 30, "delta %+.1f counts" % d[ch - 1])
 
-    check("no GND in cycle", "GND" not in labels_seen, "labels seen %s" % sorted(labels_seen))
+    # GND has no hardware path (EXP-70): the row's setter must refuse it and
+    # leave both the label and the relay where they were.
+    r = sc.cmd("fpga scope coupling-set 1 gnd")
+    c = coupling(sc)[1]
+    check("GND refused", "REFUSED" in r and c["label"] == "DC" and c["agree"]
+          and c["relay"] == "DC", "%s / %s" % (r.strip().splitlines()[0] if r.strip() else "-", c))
+    set_coupling(sc, 1, "DC")      # a landing clears the row's "GND NOT SET"
 
     # -- probe 1X/10X, CH1 (needs JDS CH1 cabled to scope CH1) ------------
     import re
@@ -161,14 +167,13 @@ def main():
         return (float(np.median(v)) if v else None), (int(p.group(1)) if p else None)
 
     sg.offset(0.0, 1); sg.amp(2.0, 1); time.sleep(1.0)
-    for _ in range(2):                       # CH1 active, coupling back where it was
-        sc.cmd("btn ch1"); time.sleep(0.3)
+    sc.cmd("fpga scope probe 1 1"); time.sleep(0.5)
     cal0 = sc.cmd("fpga scope cal")
     v_1x, p_1x = vpp1(sc)
-    sc.cmd("btn select"); time.sleep(0.5)
+    sc.cmd("fpga scope probe 1 10"); time.sleep(0.5)
     v_10x, p_10x = vpp1(sc)
     cal1 = sc.cmd("fpga scope cal")
-    sc.cmd("btn select"); time.sleep(0.5)
+    sc.cmd("fpga scope probe 1 1"); time.sleep(0.5)
     v_back, p_back = vpp1(sc)
     ratio = (v_10x / v_1x) if v_1x and v_10x else 0.0
     check("probe x10", p_1x == 1 and p_10x == 10 and abs(ratio - 10.0) <= 0.2,

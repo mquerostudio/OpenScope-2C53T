@@ -235,6 +235,18 @@ scope_focus_step_t scope_focus_step(uint8_t focus, uint8_t cursor_mode,
     return r;
 }
 
+uint8_t scope_focus_effective(uint8_t focus, bool mask_exists)
+{
+    if (focus > SCOPE_FOCUS_MASK) return SCOPE_FOCUS_BASE;
+    if (focus == SCOPE_FOCUS_MASK && !mask_exists) return SCOPE_FOCUS_BASE;
+    return focus;
+}
+
+bool scope_row2_is_badges(uint8_t cursor_mode)
+{
+    return cursor_mode == CURSOR_OFF;
+}
+
 void scope_cursor_set_mode(cursor_mode_t mode)
 {
     cursor_state_t *c = &g_scope.cursor;

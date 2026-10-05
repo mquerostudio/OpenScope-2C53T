@@ -234,7 +234,14 @@ def main():
     msg.append("position: col %s->%s tol %s" % (x0, x1, s2["tol"]))
     sc.cmd("btn left")                               # put the column back
     sc.cmd("btn trigger")                            # arrows back to V/div
-    sc.cmd("btn move 4")                             # cursors T, V, Both -> Mask
+    # MOVE until the Mask stage, bounded. Not a fixed `btn move 4`: from V/div
+    # MOVE enters the cursors at whatever cursor mode is already set (MENU
+    # gives the arrows back with the cursors still on), so the number of
+    # presses to Mask is 2..4. MOVE never opens the menu.
+    for _ in range(6):
+        if status(sc)["focus"] == "mask":
+            break
+        sc.cmd("btn move")
     s = status(sc)
     sc.cmd("btn up 2"); sc.cmd("btn right")
     s2 = status(sc); x2 = hpos(sc)

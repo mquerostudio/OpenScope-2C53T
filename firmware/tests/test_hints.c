@@ -199,6 +199,24 @@ static void test_scope_other_views(void)
               width_px(h, &font_small));
         CHECK(!has(h, "OK:"), "spectrum hint spends no room on OK");
     }
+    /* A held mask failure (stop-on-fail) changes what OK does in these
+     * views too (input_handler.c releases the hold instead of RUN/STOP), so
+     * the strip must say so here -- without AUTO, which drives the FFT
+     * engine outside the time view -- and still leave the window name room. */
+    const uint8_t others[] = { HINT_VIEW_FFT, HINT_VIEW_SPLIT, HINT_VIEW_WATERFALL, HINT_VIEW_XY };
+    for (unsigned i = 0; i < 4; i++) {
+        c.view = others[i];
+        c.focus = HINT_FOCUS_BASE;
+        c.mask_hold = 1;
+        const char *h = hint_text(&c);
+        CHECK(has(h, "MASK") && has(h, "OK:Resume"), "view %u names the hold (\"%s\")",
+              others[i], h);
+        CHECK(!has(h, "AUTO:"), "view %u: AUTO is not the mask key here (\"%s\")", others[i], h);
+        CHECK(width_px(h, &font_small) <= HINT_SPECTRUM_MAX_PX,
+              "held hint in view %u is %u px, over the shared line", others[i],
+              width_px(h, &font_small));
+    }
+    c.mask_hold = 0;
     c.view = HINT_VIEW_XY;
     CHECK(has(hint_text(&c), "PRM:Disp"), "XY names PRM");
     /* XY shares its line with "STOP" while stopped (status_bar.c). */

@@ -712,10 +712,10 @@ static void vDisplayTask(void *pvParameters)
 #else
                 const bool time_view = true;
 #endif
-                if (me != g_mask_slot_epoch && time_view) {
-                    scope_ui_mask_slot_refresh();
+                /* Not drawn while cursors own badge row 2: the epoch stays
+                 * stale and catches up once they are off. */
+                if (me != g_mask_slot_epoch && time_view && scope_ui_mask_slot_refresh())
                     g_mask_slot_epoch = me;
-                }
             }
             if (ss_anim->running) {
                 /* ── Scope heartbeat / acquisition re-arm ───────────

@@ -16,7 +16,7 @@ enum {
     H_CUR_TIME, H_CUR_VOLTS,
     H_MASK, H_MASK_HOLD,
     /* scope, other views */
-    H_SPECTRUM, H_XY,
+    H_SPECTRUM, H_XY, H_MASK_HOLD_OTHER,
     /* menu list */
     H_M_OPEN_BACK, H_M_OPEN_CLOSE,
     H_M_ENUM_BACK, H_M_ENUM_CLOSE,
@@ -62,6 +62,12 @@ static const char *const k_hints[H_COUNT] = {
      * key, in every scope view) is not repeated here. */
     [H_SPECTRUM]   = "SEL:Window  L/R:Zoom  UP/DN:Ref lvl  PRM:Disp",
     [H_XY]         = "PRM:Disp  OK:Run/Stop  (arrows/SEL/MOVE: none)",
+    /* The same hold seen from the spectrum and X-Y views: OK resumes there
+     * too (input_handler.c), but AUTO drives the FFT engine, so the
+     * time view's "AUTO:Clear mask" would be false here. Without this the
+     * hold was invisible outside the time view while OK quietly stopped
+     * being RUN/STOP. Fits HINT_SPECTRUM_MAX_PX (shares the line). */
+    [H_MASK_HOLD_OTHER] = "MASK FAIL held  OK:Resume",
 
     [H_M_OPEN_BACK]  = "UP/DN:Select  OK:Open  MENU:Back",
     [H_M_OPEN_CLOSE] = "UP/DN:Select  OK:Open  MENU:Close",
@@ -83,6 +89,10 @@ static const char *const k_hints[H_COUNT] = {
 
 static const char *scope_hint(const hint_ctx_t *c)
 {
+    /* The hold changes what OK does in every view, so it wins over the
+     * view's own line too. */
+    if (c->mask_hold && c->view != HINT_VIEW_TIME)
+        return k_hints[H_MASK_HOLD_OTHER];
     if (c->view == HINT_VIEW_XY)
         return k_hints[H_XY];
     if (c->view != HINT_VIEW_TIME)

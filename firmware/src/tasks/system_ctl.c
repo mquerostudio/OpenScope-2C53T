@@ -24,6 +24,7 @@
 #include "watchdog.h"
 #include "power_off.h"
 #include "scope_state.h"
+#include "coupling_row.h"
 #include "at32f403a_407.h"
 
 #include "FreeRTOS.h"
@@ -166,8 +167,8 @@ void system_note_activity(void)
 static bool s_scope_hw_stale;
 
 /* The writes the buttons make (input_handler.c), for every scope setting a
- * reset can change. One attempt, like a button press. The relays are plain
- * GPIO and always land; the two FPGA registers need the acquisition task to
+ * reset can change. One attempt, like a button press. The relays (range and
+ * coupling) are plain GPIO and always land; the two FPGA registers need the acquisition task to
  * park, which can take up to 1 s to refuse — so when the timebase is refused
  * the trigger level is not tried, keeping a stuck acquisition task from
  * costing the input task 2 s (its health deadline). */
@@ -176,6 +177,16 @@ static void push_scope_hw(void)
     const scope_state_t *ss = scope_state_get();
     (void)fpga_apply_vdiv(1u, ss->ch1.vdiv_idx);
     (void)fpga_apply_vdiv(2u, ss->ch2.vdiv_idx);
+    /* The AC/DC relays too (upstream EXP-70: the label changes only when the
+     * relay did). The reset put the labels back to their defaults; without
+     * this a relay left on AC would sit under a DC label. Through the menu
+     * row's setter (coupling_row.c -> fpga_apply_coupling(), the one writer):
+     * a landing clears any stale NOT SET on the row, and a refusal (only on a
+     * build whose PD12/PD13 are not GPIO outputs) leaves the row reading
+     * "<label>  <asked> NOT SET" instead of claiming the relay moved.
+     * 0-based channel, unlike fpga_apply_vdiv. */
+    (void)coupling_row_set(0u, (uint8_t)ss->ch1.coupling);
+    (void)coupling_row_set(1u, (uint8_t)ss->ch2.coupling);
     if (fpga_apply_timebase(ss->timebase_idx)) {
         (void)fpga_apply_trigger_level(ss->trigger.level);
     }

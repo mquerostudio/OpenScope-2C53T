@@ -281,6 +281,18 @@ typedef struct {
 scope_focus_step_t scope_focus_step(uint8_t focus, uint8_t cursor_mode,
                                     scope_focus_key_t key, bool mask_exists);
 
+/* The arrow owner the screen should show: a MASK focus left behind by a mask
+ * cleared from outside the keys (`mask clear`) reads as BASE until the next
+ * key normalises the stored value (input_handler.c scope_time_key). The hint
+ * strip, the boxed state-line item and the boxed mask readout all use this,
+ * so they cannot disagree with the keys. */
+uint8_t scope_focus_effective(uint8_t focus, bool mask_exists);
+
+/* Who owns badge row 2 (scope_ui.c): the cursor readouts while cursors are
+ * on (cursors=Both draws dV at x=120 there), the measurement badges and the
+ * legend / mask readout otherwise. Every row-2 writer asks this first. */
+bool scope_row2_is_badges(uint8_t cursor_mode);
+
 /* Cursor operations */
 void scope_cursor_cycle_mode(void);
 /* Set the cursor mode directly (Menu > Measurements > Cursors, MOVE),

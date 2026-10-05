@@ -69,6 +69,11 @@ BENCH_SHELL = (
     # scope settings, through the same entry points the UI uses
     "fpga scope timebase", "fpga scope range", "fpga scope center", "fpga scope vdiv",
     "fpga scope coupling",   # read-only since upstream EXP-70: label vs PD12/PD13 relay pins
+    # the menu's Coupling and Probe rows without the key walk (UX key map: no
+    # coupling key). coupling-set goes through the row's setter and the one
+    # relay writer with readback, like `fpga scope range` moves the range
+    # relays through the UI's entry point; probe only sets the 1X/10X field
+    "fpga scope coupling-set", "fpga scope probe",
     "fpga scope trigmode", "fpga scope level", "fpga scope edge", "fpga scope hpos",
     "fpga scope softtrig", "fpga scope graticule", "trig", "trig2", "mode",
     # System settings in RAM, saved by the input task like a menu change; auto

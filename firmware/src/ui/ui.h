@@ -177,7 +177,7 @@ bool input_inject_button(button_id_t b);
 int16_t scope_ui_trig_x_actual(void);
 /* Repaint the mask pass/fail readout slot (badge row 2) -- main.c calls it
  * when scope_mask_epoch() moves. */
-void scope_ui_mask_slot_refresh(void);
+bool scope_ui_mask_slot_refresh(void);   /* false: row 2 is the cursors' now */
 uint8_t scope_ui_trig_anchor(void);
 extern fft_result_t     fft_result;
 #endif

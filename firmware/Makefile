@@ -43,6 +43,7 @@ C_SOURCES += src/ui/siggen_form.c
 C_SOURCES += src/ui/settings_ui.c
 C_SOURCES += src/ui/menu.c
 C_SOURCES += src/ui/menu_tree.c
+C_SOURCES += src/ui/coupling_row.c
 C_SOURCES += src/ui/hints.c
 C_SOURCES += src/ui/component_ui.c
 C_SOURCES += src/ui/resistor_calc_ui.c
@@ -708,6 +709,19 @@ $(BUILD_DIR)/test_menu: tests/test_menu.c src/ui/menu.c src/ui/menu.h src/ui/men
 # frozen window must both be caught. Own .PHONY line, as test-fw-loader explains.
 .PHONY: test-menu
 test-menu: $(BUILD_DIR)/test_menu
+	$<
+
+# The Coupling and 20M rows (Menu > Channel), linked against a stub relay
+# writer: only DC/AC offered, the label moves only when the writer says the
+# relay did, a refusal reads "DC  AC NOT SET" until the next landing, GND is
+# never passed to the writer, and the 20M row's reason and "n/a" are pinned.
+# Negative control: a setter that relabels before asking must be caught.
+$(BUILD_DIR)/test_coupling_row: tests/test_coupling_row.c src/ui/coupling_row.c src/ui/coupling_row.h \
+                                src/ui/scope_state.c src/ui/scope_state.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/ui $< src/ui/coupling_row.c src/ui/scope_state.c -o $@
+
+.PHONY: test-coupling-row
+test-coupling-row: $(BUILD_DIR)/test_coupling_row
 	$<
 
 $(BUILD_DIR)/test_hints: tests/test_hints.c src/ui/hints.c src/ui/hints.h src/fonts/font_small.c | $(BUILD_DIR)

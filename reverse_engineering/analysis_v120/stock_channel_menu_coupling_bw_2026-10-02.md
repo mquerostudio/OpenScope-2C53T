@@ -6,6 +6,13 @@ Desk work on `APP_2C53T_V1.2.0_251015.bin`, disassembled with
 State base `ms` = `0x200000F8`. Done for UX piece 18 (coupling and 20 MHz
 limit to the hardware); consumer: `firmware/src/drivers/scope_frontend_map.h`.
 
+> **2026-10-05:** that consumer no longer exists. In the merge of upstream
+> `9170a50` into the UX branch, `scope_frontend_map.c/.h` and their test were
+> removed in favour of upstream's `fpga_apply_coupling()` (EXP-70, bench
+> measured on both channels), the one writer of PD12/PD13. The 20M row
+> follows upstream too: greyed, "n/a" (`firmware/src/ui/coupling_row.h`).
+> The findings below are unchanged.
+
 ## 1. The channel menu has five rows
 
 Row labels, table at `0x08014198` (5 pointers per language, Chinese then English):

@@ -480,6 +480,12 @@ _Static_assert(SCOPE_CURSOR_SAMPLES_PER_PIXEL == 1.0f,
  */
 #define MASK_SLOT_X ((uint16_t)(2u + 2u * (BADGE_W + 2u)))
 
+/* Where draw_measurement_badges() last put the legend (it follows the last
+ * shown badge of row 2, so it moves when Display > Measurements hides some).
+ * The mask readout's own refresh repaints the legend THERE when a mask is
+ * cleared outside the keys (`mask clear` sends no full repaint). */
+static uint16_t s_legend_x = MASK_SLOT_X;
+
 static const char *mask_skip_short(mask_pf_reason_t r)
 {
     switch (r) {
@@ -544,15 +550,33 @@ static void draw_mask_slot(const theme_t *th)
         c = (m.last.verdict == MASK_PF_V_FAIL) ? th->warning : th->success;
     }
     lcd_fill_rect(x, y, (uint16_t)(LCD_WIDTH - x), BADGE_H, th->background);
-    font_draw_string(x, y + 1, b, c, th->background, &font_small);
+    /* Boxed while MOVE's Mask stage owns the arrows (principle 1.2: the
+     * state lives where you look) -- the same inverted marker the state line
+     * uses for the other owners. Every key that changes the focus sends a
+     * full repaint, which redraws this slot. */
+    const scope_state_t *ss = scope_state_get();
+    if (scope_focus_effective(ss->focus, m.state != MASK_PF_EMPTY) == SCOPE_FOCUS_MASK) {
+        const uint16_t w = font_string_width(b, &font_small);
+        lcd_fill_rect(x, y, (uint16_t)(w + 4u), BADGE_H, c);
+        font_draw_string((uint16_t)(x + 2u), y + 1, b, th->background, c, &font_small);
+    } else {
+        font_draw_string(x, y + 1, b, c, th->background, &font_small);
+    }
 }
 
-void scope_ui_mask_slot_refresh(void)
+bool scope_ui_mask_slot_refresh(void)
 {
+    /* Row 2 is the cursor readouts' while cursors are on (cursors=Both puts
+     * dV at x=120..220, across MASK_SLOT_X): the full repaint draws no badge
+     * row then, and neither may this. Not drawn = the caller keeps its epoch
+     * stale, and the repaint that turns the cursors off draws the slot. */
+    if (!scope_row2_is_badges((uint8_t)scope_state_get()->cursor.mode))
+        return false;
     if (scope_mask_state() == MASK_PF_EMPTY)
-        draw_legend_slot(theme_get(), MASK_SLOT_X);   /* mask just cleared */
+        draw_legend_slot(theme_get(), s_legend_x);    /* mask just cleared */
     else
         draw_mask_slot(theme_get());
+    return true;
 }
 
 /*
@@ -783,6 +807,7 @@ static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
     /* The legend takes the rest of row 2, after the last shown badge there
      * (all of row 2 when four or fewer badges are shown). */
     x = (bc.cell <= 4u) ? 2u : (uint16_t)(2 + (bc.cell - 4u) * (BADGE_W + 2));
+    s_legend_x = x;
 
     /*
      * The legend is what makes the "--" and the "cnt" suffix readable
@@ -2419,7 +2444,7 @@ void draw_scope_screen(uint32_t frame)
 
     /* Layer 10: the badge rows carry the cursor readouts while cursors are
      * on, the measurement badges otherwise. */
-    if (ss->cursor.mode != CURSOR_OFF)
+    if (!scope_row2_is_badges((uint8_t)ss->cursor.mode))
         draw_cursor_readouts();
     else
         draw_measurement_badges(ss, th);

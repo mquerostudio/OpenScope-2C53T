@@ -152,7 +152,9 @@ const char *ui_hint_now(void)
     if (current_mode == MODE_OSCILLOSCOPE) {
         const scope_state_t *ss = scope_state_get();
         c.view        = current_view();
-        c.focus       = ss->focus;
+        /* A Mask focus whose mask was cleared from the shell reads as base
+         * (the keys normalise it on the next press, input_handler.c). */
+        c.focus       = scope_focus_effective(ss->focus, scope_mask_state() != MASK_PF_EMPTY);
         c.running     = ss->running ? 1u : 0u;
         c.cursor_mode = (uint8_t)ss->cursor.mode;
         c.cursor_sel  = (uint8_t)ss->cursor.active;
@@ -195,7 +197,10 @@ static void draw_scope_time_bar(const theme_t *th)
 
     lcd_fill_rect(0, SCOPE_BAR_TOP, LCD_WIDTH, LCD_HEIGHT - SCOPE_BAR_TOP, ib);
 
-    const bool base = (ss->focus == SCOPE_FOCUS_BASE);
+    /* Mask focus boxes the mask readout instead (scope_ui.c draw_mask_slot):
+     * that is where the tolerances and stop-on-fail it adjusts are shown. */
+    const uint8_t focus = scope_focus_effective(ss->focus, scope_mask_state() != MASK_PF_EMPTY);
+    const bool base = (focus == SCOPE_FOCUS_BASE);
     uint16_t x = 0;
 
     /*
@@ -227,7 +232,7 @@ static void draw_scope_time_bar(const theme_t *th)
      * Boxed while TRIGGER owns the arrows. */
     snprintf(buf, sizeof(buf), "%s %c", trigger_mode_labels[ss->trigger.mode],
              (ss->trigger.edge == TRIG_FALLING) ? 'v' : '^');
-    x = bar_item(x, buf, th->trigger, ss->focus == SCOPE_FOCUS_TRIGGER, th);
+    x = bar_item(x, buf, th->trigger, focus == SCOPE_FOCUS_TRIGGER, th);
 
     /* Timebase, DERIVED from the measured sample rate and the renderer's 32
      * samples per division (scope_timebase.h); "--" with no measured rate.

@@ -260,8 +260,46 @@ static void test_negative_control(void)
           "negative control: the old MENU arm (cursors kept the arrows) must be caught");
 }
 
+/* The screen's view of the arrow owner, and who owns badge row 2, along
+ * MOVE's whole cycle while a mask exists (2026-10-05 review: the mask
+ * readout's own refresh painted over the cursors=Both dV readout, and a mask
+ * cleared from the shell left the strip on the Mask sentence). */
+static void test_effective_focus_and_row2(void)
+{
+    CHECK(scope_focus_effective(SCOPE_FOCUS_MASK, false) == SCOPE_FOCUS_BASE,
+          "Mask focus with no mask reads as base");
+    CHECK(scope_focus_effective(SCOPE_FOCUS_MASK, true) == SCOPE_FOCUS_MASK,
+          "Mask focus with a mask stays Mask");
+    for (uint8_t f = SCOPE_FOCUS_BASE; f < SCOPE_FOCUS_MASK; f++)
+        CHECK(scope_focus_effective(f, false) == f && scope_focus_effective(f, true) == f,
+              "focus %u passes through", (unsigned)f);
+    CHECK(scope_focus_effective(42, true) == SCOPE_FOCUS_BASE, "garbage reads as base");
+
+    /* MOVE from base with a mask: Time, Volts, Both own row 2 for the
+     * cursor readouts; Mask (cursors off) gives it back to the badges and
+     * the mask readout. */
+    uint8_t focus = SCOPE_FOCUS_BASE, mode = CURSOR_OFF;
+    int cursor_stages = 0, mask_stage = 0;
+    for (int i = 0; i < 4; i++) {
+        scope_focus_step_t r = scope_focus_step(focus, mode, SCOPE_FKEY_MOVE, true);
+        focus = r.focus; mode = r.cursor_mode;
+        if (focus == SCOPE_FOCUS_CURSOR) {
+            cursor_stages++;
+            CHECK(!scope_row2_is_badges(mode), "cursor stage %d (mode %u) owns row 2", i,
+                  (unsigned)mode);
+        } else if (focus == SCOPE_FOCUS_MASK) {
+            mask_stage++;
+            CHECK(scope_row2_is_badges(mode), "Mask stage: row 2 is the badges' again");
+        }
+    }
+    CHECK(cursor_stages == 3 && mask_stage == 1, "MOVE x4 = Time, Volts, Both, Mask (%d, %d)",
+          cursor_stages, mask_stage);
+    CHECK(!scope_row2_is_badges(CURSOR_BOTH), "Both is never the badges' row");
+}
+
 int main(void)
 {
+    test_effective_focus_and_row2();
     test_trigger();
     test_move();
     test_menu_and_channel();
