@@ -51,6 +51,10 @@ static uint8_t    g_screen;        /* ui_menu_screen_t                      */
 static uint8_t    g_return_mode;   /* device_mode_t the menu closes into    */
 static uint8_t    g_opened_from;   /* device_mode_t it was opened from      */
 static bool       g_level_ok = true;  /* last menu write of reg 0x08 landed */
+/* Per channel: the last menu coupling change the relay refused (the value
+ * asked for + 1; 0 = none). fpga_apply_coupling() verifies by readback and
+ * the label only moves when the relay did, so the row says NOT SET instead. */
+static uint8_t    g_coup_refused[2];
 /* Why the last key was refused, shown in the footer until the next key. A
  * refused OPTION (a value of an otherwise usable row) has no other place to
  * say why: the footer shows the row's note, and that is not the reason. */
@@ -215,7 +219,9 @@ static uint8_t ops_count(uint8_t id)
     case R_MODE:                             return 3u;
     case R_CH1_EN: case R_CH2_EN:            return 2u;
     case R_CH1_PROBE: case R_CH2_PROBE:      return PROBE_COUNT;
-    case R_CH1_COUP: case R_CH2_COUP:        return COUPLING_COUNT;
+    /* DC and AC only: the relay is two-state and no ground path for the
+     * input is known (upstream EXP-70), so GND is not offered. */
+    case R_CH1_COUP: case R_CH2_COUP:        return 2u;
     case R_CH1_BW: case R_CH2_BW:            return 2u;
     case R_TRIG_MODE:                        return TRIG_COUNT;
     case R_TRIG_EDGE:                        return TRIG_EDGE_COUNT;
@@ -274,12 +280,20 @@ static const char *option_label(uint8_t id, uint8_t v, char *buf, size_t n)
 {
     switch (id) {
     case R_MODE:                         return (v < 3u) ? mode_labels[v] : "?";
+    case R_CH1_BW: case R_CH2_BW:        return "n/a";   /* greyed: ops_disabled */
     case R_CH1_EN: case R_CH2_EN:
-    case R_CH1_BW: case R_CH2_BW:
     case R_PERSIST:                      return off_on[v ? 1 : 0];
     case R_SCALE:                        return (v < 2u) ? scale_labels[v] : "?";
     case R_CH1_PROBE: case R_CH2_PROBE:  return (v < PROBE_COUNT) ? probe_labels[v] : "?";
-    case R_CH1_COUP: case R_CH2_COUP:    return (v < COUPLING_COUNT) ? coupling_labels[v] : "?";
+    case R_CH1_COUP: case R_CH2_COUP: {
+        const uint8_t ci = (id == R_CH2_COUP) ? 1u : 0u;
+        const char *now = (v < COUPLING_COUNT) ? coupling_labels[v] : "?";
+        if (g_coup_refused[ci] == 0u) return now;
+        /* Report the relay, not the intent: the label kept its value. */
+        snprintf(buf, n, "%s  %s NOT SET", now,
+                 coupling_labels[(g_coup_refused[ci] - 1u) % COUPLING_COUNT]);
+        return buf;
+    }
     case R_TRIG_MODE:                    return (v < TRIG_COUNT) ? trigger_mode_labels[v] : "?";
     case R_TRIG_EDGE:                    return (v < TRIG_EDGE_COUNT) ? trigger_edge_labels[v] : "?";
     case R_TRIG_SRC:                     return (v < TRIG_SRC_COUNT) ? trigger_source_labels[v] : "?";
@@ -319,12 +333,12 @@ static const char *option_label(uint8_t id, uint8_t v, char *buf, size_t n)
 static const char *ops_disabled(uint8_t id)
 {
     switch (id) {
-    /* Coupling and the 20 MHz limit are stored and drawn but reach no relay
-     * yet (UI map section 5: "decorative"); AC/DC is believed to be PD12/PD13
-     * (fpga.c, frontend notes) and is unverified. Piece 18 wires them. */
-    case R_CH1_COUP: case R_CH2_COUP:
+    /* 20 MHz limit: no hardware path is known (upstream EXP-70: its only
+     * consumer was an unobeyed USART bit; stock's own row writes nothing
+     * recoverable), so the row is greyed and reads "n/a". Coupling is live:
+     * the PD12/PD13 relays through fpga_apply_coupling() (apply_value). */
     case R_CH1_BW:   case R_CH2_BW:
-        return "Pending hardware: not wired yet";
+        return "No hardware path known (EXP-70)";
     /* trigger-modes.md D2/D4: the renderer's software trigger reads the
      * source, but no path sets it in the FPGA. Not offered as a trigger
      * control until one exists. */
@@ -451,9 +465,13 @@ const char *ui_menu_row_note(const menu_row_t *r)
     case R_CH1_EN: case R_CH2_EN:
         return "Hides the trace; its badges read \"off\"";
     case R_CH1_PROBE: case R_CH2_PROBE:
-        /* Stored, persisted, not yet applied to any number (UI map 5,
-         * audit P1.1). The scaling is piece 5. */
-        return "x10 does not scale readings yet";
+        /* Applied once, in scope_cal_volts_per_count() (upstream EXP-70):
+         * V/div labels, badges and cursors read at the probe tip; the
+         * `fpga scope cal` table stays at the BNC. x10 assumes a 10:1 probe
+         * into the input impedance it was designed for (not measured here). */
+        return "Volts read at the probe tip";
+    case R_CH1_COUP: case R_CH2_COUP:
+        return "AC/DC relay, verified by readback";
     case R_TRIG_EDGE:
         return "Software edge filter (FPGA fires on both)";
     case R_TRIG_LEVEL:
@@ -570,6 +588,18 @@ static uint8_t apply_value(uint8_t id, uint8_t v)
         break;
     case R_CH1_EN: case R_CH2_EN:       chan_of(id)->enabled  = (v != 0u);            break;
     case R_CH1_PROBE: case R_CH2_PROBE: chan_of(id)->probe    = (probe_t)v;           break;
+    case R_CH1_COUP: case R_CH2_COUP: {
+        /* Through the ONE writer of PD12/PD13 (fpga_apply_coupling, 0-based,
+         * readback-verified): the label moves only when the relay did. */
+        const uint8_t ci = (id == R_CH2_COUP) ? 1u : 0u;
+        if (fpga_apply_coupling(ci, v)) {
+            chan_of(id)->coupling = (coupling_t)v;
+            g_coup_refused[ci] = 0u;
+        } else {
+            g_coup_refused[ci] = (uint8_t)(v + 1u);
+        }
+        break;
+    }
     case R_TRIG_MODE:                   ss->trigger.mode      = (trigger_mode_t)v;    break;
     case R_TRIG_EDGE:                   ss->trigger.edge      = (trigger_edge_t)v;    break;
     case R_TRIG_LEVEL:

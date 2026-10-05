@@ -204,11 +204,11 @@ static void draw_scope_time_bar(const theme_t *th)
      * table; "--" where uncalibrated, "~" where provisional. The ACTIVE
      * channel — the one UP/DN change in the base state — is boxed.
      *
-     * Coupling is NOT printed, deliberately (it was, as "DC"/"AC"/"GND"): no
-     * control reaches the coupling relays yet (Menu > Channel > Coupling is
-     * "pending hardware"), so the stored value is only what an older build
-     * last cycled it to. A label the hardware is not known to follow would be
-     * a claim; it comes back when the coupling is wired (piece 18).
+     * Coupling is NOT printed here. Since the upstream EXP-70 merge it is
+     * real (Menu > Channel > Coupling drives the PD12/PD13 relay through
+     * fpga_apply_coupling and shows the result), but this line has no room
+     * for it: the worst case measured below is already 3 px short. Where it
+     * goes on the bar is the binding's decision (open item).
      */
     for (uint8_t ch = 1; ch <= 2; ch++) {
         const channel_state_t *cs = (ch == 1) ? &ss->ch1 : &ss->ch2;
