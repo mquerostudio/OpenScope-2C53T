@@ -145,6 +145,14 @@ extern volatile float         fuse_scan_threshold_mv; /* Pass/fail threshold in 
 extern volatile uint8_t       ui_modal_active;
 void ui_modal_take(void);
 void ui_modal_release(void);
+/* A still screen for a reader that is not the display task (`screen
+ * dumpbin`): take a modal reference only if nobody holds one (false = left
+ * alone, the caller reads the live screen), then wait until the display task
+ * has finished the frame it was drawing (bounded). Release with
+ * ui_freeze_end(), which also queues one full repaint if a display command
+ * was dropped while the screen was held. */
+bool ui_freeze_begin(void);
+void ui_freeze_end(void);
 
 /* Scope feature toggles (defined in main.c) */
 extern volatile bool          math_enabled;
@@ -223,6 +231,12 @@ uint16_t scope_ui_soft_trigger_offset(const volatile uint8_t *src_buf);
  * it is up and the band restores itself once the countdown ends. Only the
  * incremental path needs this; the full path's draw_popup() does both jobs. */
 void scope_popup_overlay_tick(void);
+/* The badge rows on the incremental path: cursor readouts (when their text
+ * changed) or, with cursors off and `badges_due`, the measurement badges.
+ * True = badges painted (main.c restarts their cadence). */
+bool scope_ui_live_furniture(bool badges_due);
+/* draw_popup() for the spectrum / split / waterfall / X-Y views. */
+void scope_ui_draw_view_popup(void);
 #ifdef FEATURE_FFT
 void draw_fft_screen(void);
 void draw_split_screen(uint32_t frame);

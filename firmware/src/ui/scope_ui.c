@@ -28,6 +28,10 @@
 #include "scope_trigger.h"
 #include "trig_edge.h"
 #include "scope_mask.h"
+#include "scope_plot.h"
+#include "scope_probe.h"
+#include "scope_why.h"
+#include "scope_readout.h"
 #ifdef FEATURE_FFT
 #include "fft_live.h"
 #include "fft_test_signals.h"
@@ -38,56 +42,17 @@
 #include <string.h>
 
 /* ═══════════════════════════════════════════════════════════════════
- * Layout constants
+ * Layout constants: scope_plot.h (SCOPE_TOP/BOT/H/MID_Y, the badge rows,
+ * SCOPE_PLOT_BOT = the visible plot bottom, TRIG_MARK_BOT), shared with the
+ * host tests.
  * ═══════════════════════════════════════════════════════════════════ */
 
-#define SCOPE_TOP       18      /* Below status bar */
-#define SCOPE_BOT       (LCD_HEIGHT - 16)  /* Above info bar */
-#define SCOPE_H         (SCOPE_BOT - SCOPE_TOP)
-#define SCOPE_MID_Y     (SCOPE_TOP + SCOPE_H / 2)
-#ifdef SCOPE_DEBUG_OVERLAY
-#define SCOPE_DBG_Y     (LCD_HEIGHT - 60)  /* top of the debug strip */
-#endif
-
-/* Measurement badge layout */
-#define BADGE_W         76
-#define BADGE_H         14
-#define BADGE_PAD       2
-/* Badge rows.
- *
- * BENCH 2026-08-14: with SCOPE_DEBUG_OVERLAY the badges were INVISIBLE, and had
- * been in every build — `-DSCOPE_DEBUG_OVERLAY` is unconditional in the
- * Makefile's C_DEFS, so there was no configuration in which they showed. The
- * overlay's four lines start at SCOPE_DBG_Y (=180) and run to ~219, painting
- * straight over rows that sat at 193 and 208.
- *
- * Debug builds therefore stack the badges ABOVE the debug strip. That costs
- * waveform height, which is the right trade: an overlay build is a bench build,
- * and a measurement you cannot see is worth less than the pixels it hides. */
-#ifdef SCOPE_DEBUG_OVERLAY
-#define BADGE_ROW_Y     (SCOPE_DBG_Y - BADGE_H - 2)
-#define BADGE_ROW2_Y    (BADGE_ROW_Y - BADGE_H - 1)
-#else
-/* Directly above the two-line bottom bar (ui.h SCOPE_BAR_TOP). Until
- * 2026-10-02 row 1 sat at SCOPE_BOT - BADGE_H - 2 = 208 over a one-line bar;
- * the hint strip needed one more text line, taken here from the bottom of
- * the trace band (9 px), not from the plot geometry. */
-#define BADGE_ROW_Y     (SCOPE_BAR_TOP - BADGE_H)
-#define BADGE_ROW2_Y    (BADGE_ROW_Y - BADGE_H - 1)
-#endif
 _Static_assert(BADGE_ROW_Y + BADGE_H <= SCOPE_BAR_TOP,
                "badge row 1 must end above the bottom bar");
-
-/* The VISIBLE plot band ends where the upper badge row starts: the trace
- * transform still spans SCOPE_TOP..SCOPE_BOT (the V/div geometry is asserted
- * on it), but rows BADGE_ROW2_Y.. are always covered by the badges and the
- * bar, and the live compositor stops there. Anything the user steers — the
- * trigger-level marker, the volts cursors — is pinned inside the visible
- * band, so it cannot vanish while its readout keeps changing (review
- * 2026-10-02: H2 at y=187, the level line below the badges). */
-#define TRIG_MARK_BOT   (BADGE_ROW2_Y - 3)   /* the marker's arrow is 5 rows tall */
+_Static_assert(TRIG_MARK_BOT + 2 < SCOPE_PLOT_BOT,
+               "the trigger marker's arrow must end inside the visible plot");
 #ifndef SCOPE_DEBUG_OVERLAY
-_Static_assert(CURSOR_SCOPE_BOT == BADGE_ROW2_Y - 1,
+_Static_assert(CURSOR_SCOPE_BOT == SCOPE_PLOT_BOT - 1,
                "volts cursors must clamp to the last visible plot row (scope_state.h)");
 #endif
 
@@ -148,11 +113,11 @@ void draw_scope_grid(void)
 
     /* Vertical grid lines (dotted) */
     for (x = 0; x < LCD_WIDTH; x += 32) {
-        for (y = SCOPE_TOP; y < SCOPE_BOT; y += 2)
+        for (y = SCOPE_TOP; y < SCOPE_PLOT_BOT; y += 2)
             lcd_set_pixel(x, y, th->grid);
     }
     /* Horizontal grid lines (dotted) */
-    for (y = SCOPE_TOP; y < SCOPE_BOT; y += 26) {
+    for (y = SCOPE_TOP; y < SCOPE_PLOT_BOT; y += 26) {
         for (x = 0; x < LCD_WIDTH; x += 2)
             lcd_set_pixel(x, y, th->grid);
     }
@@ -160,7 +125,7 @@ void draw_scope_grid(void)
     /* Center crosshair (solid) */
     for (x = 0; x < LCD_WIDTH; x++)
         lcd_set_pixel(x, SCOPE_MID_Y, th->grid_center);
-    for (y = SCOPE_TOP; y < SCOPE_BOT; y++)
+    for (y = SCOPE_TOP; y < SCOPE_PLOT_BOT; y++)
         lcd_set_pixel(LCD_WIDTH / 2, y, th->grid_center);
 }
 
@@ -224,7 +189,7 @@ static void draw_ground_markers(const scope_state_t *ss, const theme_t *th)
     /* CH1 ground marker — small right-pointing arrow with "1" */
     if (ss->ch1.enabled) {
         int16_t ch1_y = SCOPE_MID_Y - ss->ch1.position;
-        if (ch1_y >= SCOPE_TOP + 2 && ch1_y <= SCOPE_BOT - 3) {
+        if (ch1_y >= SCOPE_TOP + 2 && ch1_y <= SCOPE_PLOT_BOT - 3) {
             lcd_set_pixel(0, (uint16_t)ch1_y, th->ch1);
             lcd_set_pixel(1, (uint16_t)ch1_y, th->ch1);
             lcd_set_pixel(2, (uint16_t)ch1_y, th->ch1);
@@ -241,7 +206,7 @@ static void draw_ground_markers(const scope_state_t *ss, const theme_t *th)
     /* CH2 ground marker */
     if (ss->ch2.enabled) {
         int16_t ch2_y = SCOPE_MID_Y - ss->ch2.position;
-        if (ch2_y >= SCOPE_TOP + 2 && ch2_y <= SCOPE_BOT - 3) {
+        if (ch2_y >= SCOPE_TOP + 2 && ch2_y <= SCOPE_PLOT_BOT - 3) {
             lcd_set_pixel(0, (uint16_t)ch2_y, th->ch2);
             lcd_set_pixel(1, (uint16_t)ch2_y, th->ch2);
             lcd_set_pixel(2, (uint16_t)ch2_y, th->ch2);
@@ -308,22 +273,6 @@ static void draw_run_stop(const scope_state_t *ss, const theme_t *th)
  * Measurement badges
  * ═══════════════════════════════════════════════════════════════════ */
 
-static void draw_one_badge(uint16_t x, uint16_t y, const char *label,
-                           const char *value, uint16_t color, const theme_t *th)
-{
-    /* Semi-transparent background (just use dim background) */
-    lcd_fill_rect(x, y, BADGE_W, BADGE_H, th->background);
-
-    /* Label in dim color, value in bright channel color */
-    font_draw_string(x + BADGE_PAD, y + 1, label,
-                     th->text_secondary, th->background, &font_small);
-    font_draw_string_right(x + BADGE_W - BADGE_PAD, y + 1, value,
-                           color, th->background, &font_small);
-}
-
-/* Shown wherever the instrument cannot measure the quantity today. */
-#define MEAS_NA  "--"
-
 /*
  * Measure one channel's live capture record.
  *
@@ -333,9 +282,10 @@ static void draw_one_badge(uint16_t x, uint16_t y, const char *label,
  * disagree about whether what is on screen is real.
  */
 static bool measure_live_channel(const volatile uint8_t *buf,
-                                 scope_measure_t *m)
+                                 scope_measure_t *m, bool *clipped)
 {
     memset(m, 0, sizeof(*m));
+    *clipped = false;
     if (!fpga_data_ready() || buf == NULL)
         return false;
 
@@ -350,6 +300,9 @@ static bool measure_live_channel(const volatile uint8_t *buf,
     for (int attempt = 0; attempt < 3; attempt++) {
         uint32_t g0 = fpga_acq_frame_generation();
         scope_measure_record((const uint8_t *)buf, FPGA_ADC_BUF_SIZE, m);
+        /* Inside the same window, so it describes the record the numbers
+         * came from: a railed record's swing is a lower bound. */
+        *clipped = scope_why_record_clipped((const uint8_t *)buf, FPGA_ADC_BUF_SIZE);
         if ((g0 & 1u) == 0u && fpga_acq_frame_generation() == g0)
             break;
     }
@@ -358,12 +311,8 @@ static bool measure_live_channel(const volatile uint8_t *buf,
 
 /* No float formatting: the firmware links newlib-nano without
  * -u _printf_float, so "%f" prints nothing. Tenths are assembled by hand
- * here, and in scope_cursor.c for the cursor readout. */
-static void fmt_counts(char *b, size_t n, unsigned v)
-{
-    snprintf(b, n, "%ucnt", v);
-}
-
+ * here; Hz and seconds in scope_readout.c, volts in scope_probe.c, the cursor
+ * readout in scope_cursor.c. */
 static void fmt_tenths(char *b, size_t n, float v, const char *unit)
 {
     if (v < 0.0f) v = 0.0f;
@@ -372,57 +321,44 @@ static void fmt_tenths(char *b, size_t n, float v, const char *unit)
 }
 
 /*
- * Frequency with automatic Hz/kHz/MHz ranging, integer math only.
- * Same constraint as fmt_volts: newlib-nano's "%f" prints nothing.
+ * Opaque text that can be repainted IN PLACE without a flash.
+ *
+ * font_draw_char() writes a glyph's cell but not the gap to the next glyph
+ * (advance - width), so redrawing a changed value used to need a fill of the
+ * whole box first: a blank frame the panel can catch. This writes every
+ * column of [x, x_end) exactly once with its final colour — glyph cells by
+ * font_draw_char(), the gaps and the tail by fills — over rows
+ * [y, y + f->height). The live path repaints the badge rows and the cursor
+ * readouts this way. Returns the x after the text.
  */
-__attribute__((unused))
-static void fmt_hz(char *b, size_t n, float hz)
+static uint16_t text_inplace(uint16_t x, uint16_t y, const char *s, uint16_t fg,
+                             uint16_t bg, const font_t *f, uint16_t x_end)
 {
-    if (hz < 0.0f) hz = 0.0f;
-    if (hz < 1000.0f) {
-        const unsigned tenths = (unsigned)(hz * 10.0f + 0.5f);
-        snprintf(b, n, "%u.%uHz", tenths / 10u, tenths % 10u);
-    } else if (hz < 1000000.0f) {
-        const unsigned hundredths = (unsigned)(hz / 10.0f + 0.5f);
-        snprintf(b, n, "%u.%02ukHz", hundredths / 100u, hundredths % 100u);
-    } else {
-        const unsigned hundredths = (unsigned)(hz / 10000.0f + 0.5f);
-        snprintf(b, n, "%u.%02uMHz", hundredths / 100u, hundredths % 100u);
+    if (x_end > LCD_WIDTH) x_end = LCD_WIDTH;
+    for (; *s != '\0' && x < x_end; s++) {
+        const uint8_t code = (uint8_t)*s;
+        const uint8_t idx = (code < f->first_char || code > f->last_char)
+                            ? 0xFFu : f->charmap[code - f->first_char];
+        uint16_t adv = (uint16_t)(f->height / 3u), gw = 0u;
+        if (idx != 0xFFu && idx < f->num_glyphs) {
+            adv = f->advances[idx];
+            gw  = f->widths[idx];
+            if (x + gw > x_end) gw = 0u;              /* never past the slot */
+            else (void)font_draw_char(x, y, (char)code, fg, bg, f);
+        }
+        if (gw < adv) {
+            uint16_t gx = (uint16_t)(x + gw);
+            uint16_t gwid = (uint16_t)(adv - gw);
+            if (gx < x_end) {
+                if (gx + gwid > x_end) gwid = (uint16_t)(x_end - gx);
+                lcd_fill_rect(gx, y, gwid, f->height, bg);
+            }
+        }
+        x = (uint16_t)(x + adv);
     }
-}
-
-/*
- * A duration in seconds, ranged us/ms/s. Integer math, as above.
- */
-static void fmt_seconds(char *b, size_t n, float s)
-{
-    if (s < 0.0f) s = 0.0f;
-    if (s < 1e-3f) {
-        snprintf(b, n, "%uus", (unsigned)(s * 1e6f + 0.5f));
-    } else if (s < 1.0f) {
-        const unsigned hundredths_ms = (unsigned)(s * 1e5f + 0.5f);
-        snprintf(b, n, "%u.%02ums", hundredths_ms / 100u, hundredths_ms % 100u);
-    } else {
-        const unsigned hundredths = (unsigned)(s * 100.0f + 0.5f);
-        snprintf(b, n, "%u.%02us", hundredths / 100u, hundredths % 100u);
-    }
-}
-
-/*
- * Format a voltage with automatic mV/V ranging, integer math only (same
- * reason as fmt_tenths: newlib-nano's "%f" prints nothing). Sub-volt values
- * read as whole millivolts ("154mV"); at/above 1 V, two decimals ("1.66V").
- * Rounding is done once, in millivolts, so 0.9995 V shows "1.00V" rather than
- * the nonsense "1000mV".
- */
-static void fmt_volts(char *b, size_t n, float v)
-{
-    if (v < 0.0f) v = 0.0f;
-    unsigned mv = (unsigned)(v * 1000.0f + 0.5f);   /* millivolts, rounded */
-    if (mv < 1000u)
-        snprintf(b, n, "%umV", mv);
-    else
-        snprintf(b, n, "%u.%02uV", mv / 1000u, (mv % 1000u) / 10u);
+    if (x < x_end)
+        lcd_fill_rect(x, y, (uint16_t)(x_end - x), f->height, bg);
+    return x;
 }
 
 /*
@@ -500,22 +436,49 @@ static const char *mask_skip_short(mask_pf_reason_t r)
     }
 }
 
+/* The legend's "why not?" (UX item 10): the first blank badge in layout
+ * order and its cause, as draw_measurement_badges() last found them; -1 =
+ * none. Kept so the mask readout's refresh can put the same legend back. */
+static int8_t  s_why_badge = -1;
+static uint8_t s_why_cause;
+
+static uint16_t small_w(const char *s)
+{
+    return font_string_width(s, &font_small);
+}
+
 /* Real or DEMO is a property of the CAPTURE, not of whether a channel
  * produced a badge: with both channels off there are no badges, but the
  * capture is still live and no demo trace is drawn -- the legend used to
  * claim "DEMO trace" there. draw_demo_waveform() keys on the same latch
  * (scope_acquisition_ready). x: the legend follows the last shown badge of
  * row 2 (all of row 2 when four or fewer badges are shown); MASK_SLOT_X is
- * where it sits with every badge shown. */
+ * where it sits with every badge shown.
+ *
+ * With a live capture it explains the FIRST blank badge ("--", "~", ">",
+ * "cnt", "smp"): "Freq: < 4 periods", "Vpp: cal provisional". With nothing
+ * blank it keeps the old key to the marks. Painted in place (no blank), so
+ * the live badge refresh can repaint it every time. */
 static void draw_legend_slot(const theme_t *th, uint16_t x)
 {
     const uint16_t y = BADGE_ROW2_Y;
     const bool live = scope_acquisition_ready();
-    const char *note = live ? "cnt=ADC raw  --=no tb/cal" : "DEMO trace - no capture";
-    lcd_fill_rect(x, y, (uint16_t)(LCD_WIDTH - x), BADGE_H, th->background);
-    if (font_string_width(note, &font_small) > LCD_WIDTH - x)
-        note = live ? "--=no tb/cal" : "DEMO trace";
-    font_draw_string(x, y + 1, note, th->text_secondary, th->background, &font_small);
+    char note[48];
+    note[0] = '\0';
+    if (live && s_why_badge >= 0 && s_why_badge < (int8_t)SCOPE_BADGE_COUNT)
+        scope_rd_legend(scope_rd_badges[s_why_badge].label, (scope_why_t)s_why_cause,
+                        (uint16_t)(LCD_WIDTH - x), small_w, note, sizeof note);
+    if (note[0] == '\0') {
+        const char *k = live ? "cnt=ADC raw  --=no tb/cal" : "DEMO trace - no capture";
+        if (small_w(k) > LCD_WIDTH - x)
+            k = live ? "--=no tb/cal" : "DEMO trace";
+        snprintf(note, sizeof note, "%s", k);
+    }
+    lcd_fill_rect(x, y, (uint16_t)(LCD_WIDTH - x), 1, th->background);
+    lcd_fill_rect(x, (uint16_t)(y + 13), (uint16_t)(LCD_WIDTH - x), (uint16_t)(BADGE_H - 13),
+                  th->background);
+    (void)text_inplace(x, (uint16_t)(y + 1), note, th->text_secondary, th->background,
+                       &font_small, LCD_WIDTH);
 }
 
 static void draw_mask_slot(const theme_t *th)
@@ -549,18 +512,29 @@ static void draw_mask_slot(const theme_t *th)
                  (unsigned long)m.failed);
         c = (m.last.verdict == MASK_PF_V_FAIL) ? th->warning : th->success;
     }
-    lcd_fill_rect(x, y, (uint16_t)(LCD_WIDTH - x), BADGE_H, th->background);
     /* Boxed while MOVE's Mask stage owns the arrows (principle 1.2: the
      * state lives where you look) -- the same inverted marker the state line
      * uses for the other owners. Every key that changes the focus sends a
-     * full repaint, which redraws this slot. */
+     * full repaint, which redraws this slot. Painted in place (no clear
+     * first): the live badge refresh repaints it several times a second. */
     const scope_state_t *ss = scope_state_get();
+    const uint16_t bg = th->background;
+    const uint16_t tail = (uint16_t)(LCD_WIDTH - x);
     if (scope_focus_effective(ss->focus, m.state != MASK_PF_EMPTY) == SCOPE_FOCUS_MASK) {
-        const uint16_t w = font_string_width(b, &font_small);
-        lcd_fill_rect(x, y, (uint16_t)(w + 4u), BADGE_H, c);
-        font_draw_string((uint16_t)(x + 2u), y + 1, b, th->background, c, &font_small);
+        const uint16_t w = (uint16_t)(font_string_width(b, &font_small) + 4u);
+        lcd_fill_rect(x, y, w, 1, c);
+        lcd_fill_rect((uint16_t)(x + w), y, (uint16_t)(tail - w), 1, bg);
+        lcd_fill_rect(x, (uint16_t)(y + 13), w, (uint16_t)(BADGE_H - 13), c);
+        lcd_fill_rect((uint16_t)(x + w), (uint16_t)(y + 13), (uint16_t)(tail - w),
+                      (uint16_t)(BADGE_H - 13), bg);
+        lcd_fill_rect(x, (uint16_t)(y + 1), 2, 12, c);
+        (void)text_inplace((uint16_t)(x + 2u), (uint16_t)(y + 1), b, bg, c, &font_small,
+                           (uint16_t)(x + w));
+        lcd_fill_rect((uint16_t)(x + w), (uint16_t)(y + 1), (uint16_t)(tail - w), 12, bg);
     } else {
-        font_draw_string(x, y + 1, b, c, th->background, &font_small);
+        lcd_fill_rect(x, y, tail, 1, bg);
+        lcd_fill_rect(x, (uint16_t)(y + 13), tail, (uint16_t)(BADGE_H - 13), bg);
+        (void)text_inplace(x, (uint16_t)(y + 1), b, c, bg, &font_small, LCD_WIDTH);
     }
 }
 
@@ -571,6 +545,11 @@ bool scope_ui_mask_slot_refresh(void)
      * row then, and neither may this. Not drawn = the caller keeps its epoch
      * stale, and the repaint that turns the cursors off draws the slot. */
     if (!scope_row2_is_badges((uint8_t)scope_state_get()->cursor.mode))
+        return false;
+    /* The big counter owns the whole band when no mask exists: no slot to
+     * paint (a mask switches the counter off, so its readout has room). */
+    if (scope_mask_state() == MASK_PF_EMPTY &&
+        scope_rd_counter_mode(scope_state_get()->badge_hide))
         return false;
     if (scope_mask_state() == MASK_PF_EMPTY)
         draw_legend_slot(theme_get(), s_legend_x);    /* mask just cleared */
@@ -613,46 +592,104 @@ bool scope_ui_mask_slot_refresh(void)
  * quantities raw for the bench, from the same sources, so what EXP-19
  * validates is what the screen shows.
  */
-/* Badge cells, filled in order and PACKED: Menu > Measurements can hide any
- * badge, and a hidden one leaves no hole — the next shown badge takes its
- * cell. Cells 0-3 are row 1 (lower), 4-7 row 2; what is left of row 2 after
- * the last badge holds the legend. */
+/* One badge, computed before anything is painted. */
 typedef struct {
-    uint8_t  cell;
-} badge_cursor_t;
+    char     value[16];
+    uint16_t color;
+    uint8_t  cause;          /* scope_why_t */
+} badge_cell_t;
 
-static bool badge_place(badge_cursor_t *bc, uint8_t hide, uint8_t bit,
-                        uint16_t *x, uint16_t *y)
+/* Cell c of the 8 (packed: Menu > Measurements can hide any badge, and a
+ * hidden one leaves no hole). Row 1 = cells 0-3 (lower), row 2 = 4-7. */
+static void badge_cell_xy(uint8_t c, uint16_t *x, uint16_t *y)
 {
-    if (hide & bit) return false;
-    const uint8_t c = bc->cell++;
     *x = (uint16_t)(2 + (c & 3u) * (BADGE_W + 2));
     *y = (c < 4u) ? BADGE_ROW_Y : BADGE_ROW2_Y;
-    return true;
 }
 
+/* One badge, flash-free: label (dim, left), value (bright, right). The long
+ * label when it fits beside the value, else the short one, so the value is
+ * never cut and never overprints the label (scope_readout.h). */
+static void paint_badge(uint16_t x, uint16_t y, const scope_rd_badge_t *d,
+                        const badge_cell_t *v, const theme_t *th)
+{
+    const uint16_t bg = th->background;
+    const uint16_t wv = small_w(v->value);
+    const char *label = scope_rd_badge_long_fits(small_w(d->label), wv)
+                        ? d->label : d->short_label;
+    const uint16_t vx = (uint16_t)(x + BADGE_W - BADGE_PAD - wv);
+    lcd_fill_rect(x, y, BADGE_W, 1, bg);
+    lcd_fill_rect(x, (uint16_t)(y + 13), BADGE_W, (uint16_t)(BADGE_H - 13), bg);
+    lcd_fill_rect(x, (uint16_t)(y + 1), BADGE_PAD, 12, bg);
+    (void)text_inplace((uint16_t)(x + BADGE_PAD), (uint16_t)(y + 1), label,
+                       th->text_secondary, bg, &font_small, vx);
+    (void)text_inplace(vx, (uint16_t)(y + 1), v->value, v->color, bg, &font_small,
+                       (uint16_t)(x + BADGE_W));
+}
+
+/*
+ * The big frequency counter (UX piece 7, no new View entry): Measurements
+ * shows Frequency and hides everything else, so the badge band -- the same
+ * 29 rows, the trace is not touched -- carries the one reading in font_large
+ * with its tier ('~' on a provisional rate, "--" when refused). Beside it,
+ * small: the period (1/Freq, same estimate) when there is a reading, else
+ * the reason there is none. font_large (24 px) is the largest face that fits
+ * the band; the proposal's 39 px would need plot rows. Painted in place.
+ */
+static void paint_freq_counter(const badge_cell_t *v, const char *note, const theme_t *th)
+{
+    const uint16_t bg  = th->background;
+    const uint16_t top = BADGE_ROW2_Y;
+    const uint16_t bot = (uint16_t)(BADGE_ROW_Y + BADGE_H);       /* exclusive */
+    const uint16_t vy  = (uint16_t)(top + 3);                      /* font_large rows */
+    const uint16_t sy  = (uint16_t)(vy + 10);                      /* font_small rows */
+    const uint16_t lh  = font_large.height, sh = font_small.height;
+    _Static_assert(BADGE_ROW_Y + BADGE_H - BADGE_ROW2_Y >= 3 + 24 + 1,
+                   "the badge band no longer holds a font_large line");
+    const scope_rd_counter_layout_t l =
+        scope_rd_counter_layout(LCD_WIDTH, small_w("Freq"),
+                                font_string_width(v->value, &font_large),
+                                note ? small_w(note) : 0u);
+    const uint16_t v_end = l.show_note ? l.x_note : LCD_WIDTH;
+
+    lcd_fill_rect(0, top, LCD_WIDTH, (uint16_t)(vy - top), bg);
+    lcd_fill_rect(0, (uint16_t)(vy + lh), LCD_WIDTH, (uint16_t)(bot - vy - lh), bg);
+    /* left column: the small label, with the rows above/below it */
+    lcd_fill_rect(0, vy, l.x_value, (uint16_t)(sy - vy), bg);
+    lcd_fill_rect(0, (uint16_t)(sy + sh), l.x_value, (uint16_t)(vy + lh - sy - sh), bg);
+    lcd_fill_rect(0, sy, l.x_label, sh, bg);
+    (void)text_inplace(l.x_label, sy, "Freq", th->text_secondary, bg, &font_small, l.x_value);
+    (void)text_inplace(l.x_value, vy, v->value, v->color, bg, &font_large, v_end);
+    if (l.show_note) {
+        lcd_fill_rect(l.x_note, vy, (uint16_t)(LCD_WIDTH - l.x_note), (uint16_t)(sy - vy), bg);
+        lcd_fill_rect(l.x_note, (uint16_t)(sy + sh), (uint16_t)(LCD_WIDTH - l.x_note),
+                      (uint16_t)(vy + lh - sy - sh), bg);
+        (void)text_inplace(l.x_note, sy, note, th->text_secondary, bg, &font_small, LCD_WIDTH);
+    }
+}
+
+/*
+ * Both paths call this: the full repaint (layer 10) and, since 2026-10-05,
+ * the live path every SCOPE_LIVE_BADGE_FRAMES (main.c, piece 11). Neither
+ * clears the rows first: every pixel of the two badge rows is written once
+ * with its final colour (cells and legend in place, gaps by fills), so a
+ * refresh never shows a blank row. The full path no longer clears these rows
+ * either (draw_scope_screen stops at SCOPE_PLOT_BOT).
+ */
 static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
 {
-    char buf[16];
     scope_measure_t m1, m2;
+    bool clip1 = false, clip2 = false;
+    badge_cell_t cell[SCOPE_BADGE_COUNT];
 
     const bool have1 = ss->ch1.enabled &&
-                       measure_live_channel(fpga_get_ch1_buf(), &m1);
+                       measure_live_channel(fpga_get_ch1_buf(), &m1, &clip1);
     const bool have2 = ss->ch2.enabled &&
-                       measure_live_channel(fpga_get_ch2_buf(), &m2);
+                       measure_live_channel(fpga_get_ch2_buf(), &m2, &clip2);
+    if (!ss->ch1.enabled) memset(&m1, 0, sizeof m1);
+    if (!ss->ch2.enabled) memset(&m2, 0, sizeof m2);
     const uint16_t na = th->text_secondary;   /* dim: nothing to report */
-    /* A channel switched off in the menu reads "off", not "--": the legend
-     * explains "--" as missing timebase/calibration, which is not why. */
-    const char *const na1 = ss->ch1.enabled ? MEAS_NA : "off";
-    const char *const na2 = ss->ch2.enabled ? MEAS_NA : "off";
     const uint8_t hide = ss->badge_hide;
-    badge_cursor_t bc = { 0u };
-    uint16_t x = 2, y = BADGE_ROW_Y;
-
-    /* The badge rows are fixed furniture: clear both so a badge hidden since
-     * the last paint does not linger. */
-    lcd_fill_rect(0, BADGE_ROW2_Y, LCD_WIDTH, (uint16_t)(BADGE_ROW_Y + BADGE_H - BADGE_ROW2_Y),
-                  th->background);
 
     /*
      * Freq — spectral, not edge-counted, and it declines rather than guess.
@@ -677,14 +714,25 @@ static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
      * strobe at the tearing rate; after FREQ_HOLD_FRAMES consecutive refusals
      * it blanks, because a stale number with no expiry is just a wrong number
      * that used to be right.
+     *
+     * Hz only from the code IN FORCE (2026-10-05, as the FFT does in
+     * fft_live_rate_in_force, scope-logic.md "found on the way" 1): when a
+     * timebase write fails, ss->timebase_idx has moved and the FPGA has not,
+     * and Hz from the shown rate is a 2-2.5x error per step. Then Freq reads
+     * "--" and the legend says the timebase was not applied. '~' marks a
+     * PROVISIONAL rate, as the H= label does.
      */
     static float    freq_hz;
     static uint16_t freq_stale;
+    static uint8_t  freq_why;      /* why there is no Hz, kept across the hold */
+    const uint8_t code = ss->timebase_idx;
+    const uint8_t code_fpga = fpga_acq_rate_idx_get();
+    const bool rate_ok = (code == code_fpga);
+    const bool tilde = (scope_timebase_get_tier(code) == SCOPE_TB_PROVISIONAL);
     {
-        /* timebase_idx IS the reg-0x01 code — fpga_stock_timebase_byte()
-         * returns it unchanged, and status_bar.c reads it the same way. */
-        const float fs = scope_timebase_sample_rate(ss->timebase_idx);
+        const float fs = rate_ok ? scope_timebase_sample_rate(code) : 0.0f;
         scope_freq_t fr;
+        memset(&fr, 0, sizeof fr);
 
         /* The acquisition buffer is `volatile` because the acq task fills it;
          * the estimator only reads, and its coherence gate refuses torn
@@ -695,11 +743,12 @@ static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
         _Static_assert(FPGA_ADC_BUF_SIZE == SCOPE_FREQ_MAX_N,
                        "estimator window must match the capture buffer");
 
-        bool fe = false;
+        bool fe = false, ran = false;
         /* Per is 1/Freq, so the estimate runs while either badge is shown. */
         const bool want_hz = (hide & (SCOPE_BADGE_FREQ | SCOPE_BADGE_PERIOD))
                              != (SCOPE_BADGE_FREQ | SCOPE_BADGE_PERIOD);
-        if (have1 && want_hz) {
+        if (have1 && want_hz && fs > 0.0f) {
+            ran = true;
             for (int attempt = 0; attempt < 3; attempt++) {
                 uint32_t g0 = fpga_acq_frame_generation();
                 fe = scope_freq_estimate((const uint8_t *)fpga_get_ch1_buf(),
@@ -721,99 +770,159 @@ static void draw_measurement_badges(const scope_state_t *ss, const theme_t *th)
         } else {
             freq_hz = 0.0f;
         }
+        if (want_hz)
+            freq_why = (uint8_t)scope_why_freq(have1, ss->ch1.enabled, code, code_fpga,
+                                               fe, ran ? &fr : NULL);
+    }
+    /* No held reading of an off channel, nor across a timebase not applied. */
+    const float hz = (rate_ok && ss->ch1.enabled) ? freq_hz : 0.0f;
 
-        if (badge_place(&bc, hide, SCOPE_BADGE_FREQ, &x, &y)) {
-            if (freq_hz > 0.0f && ss->ch1.enabled) {   /* no held reading of an off channel */
-                fmt_hz(buf, sizeof(buf), freq_hz);
-                draw_one_badge(x, y, "Freq", buf, th->ch1, th);
-            } else {
-                draw_one_badge(x, y, "Freq", na1, na, th);
-            }
+    for (uint8_t b = 0; b < SCOPE_BADGE_COUNT; b++) {
+        badge_cell_t *c = &cell[b];
+        const uint8_t bit = scope_rd_badges[b].bit;
+        const bool on2 = (bit == SCOPE_BADGE_CH2PP);
+        const channel_state_t *cs = on2 ? &ss->ch2 : &ss->ch1;
+        const bool have = on2 ? have2 : have1;
+        const scope_measure_t *m = on2 ? &m2 : &m1;
+        c->color = on2 ? th->ch2 : th->ch1;
+        c->cause = (uint8_t)SCOPE_WHY_OK;
+
+        /* A channel switched off in the menu reads "off", not "--": the
+         * word explains itself. */
+        if (!cs->enabled) {
+            snprintf(c->value, sizeof c->value, "off");
+            c->color = na;
+            c->cause = (uint8_t)SCOPE_WHY_CH_OFF;
+            continue;
         }
+        switch (bit) {
+        case SCOPE_BADGE_FREQ:
+            if (hz > 0.0f) {
+                scope_rd_format_hz(hz, tilde, c->value, sizeof c->value);
+                if (tilde) c->cause = (uint8_t)SCOPE_WHY_RATE_PROVISIONAL;
+            } else {
+                snprintf(c->value, sizeof c->value, "--");
+                c->cause = freq_why;
+            }
+            break;
+        case SCOPE_BADGE_PERIOD:
+            /*
+             * SECONDS, derived as 1/Freq from the SPECTRAL estimate above — the
+             * one estimator this project trusts (S3: held-out fixture, never
+             * wrong on 72 bench records). NOT from period_samples: the
+             * mid-level-crossing period is 5-50% out (EXP-13), which is why it
+             * was never dressed in real units. Same hold/expiry as the Freq
+             * badge, so the two can never disagree on the screen. Without Hz,
+             * the crossing count in honest SAMPLES, never converted.
+             */
+            if (hz > 0.0f) {
+                scope_rd_format_seconds(1.0f / hz, tilde, c->value, sizeof c->value);
+                if (tilde) c->cause = (uint8_t)SCOPE_WHY_RATE_PROVISIONAL;
+            } else {
+                if (have && m->period_valid)
+                    snprintf(c->value, sizeof c->value, "%usmp",
+                             (unsigned)(m->period_samples + 0.5f));
+                else
+                    snprintf(c->value, sizeof c->value, "--");
+                c->cause = (uint8_t)scope_why_period(have, true, false,
+                                                     (scope_why_t)freq_why, m);
+            }
+            break;
+        case SCOPE_BADGE_DUTY:
+            /* Flat/near-flat record: the mid-level threshold would be sitting
+             * inside the noise, so a duty figure would be measuring dither. */
+            if (have && m->level_valid)
+                fmt_tenths(c->value, sizeof c->value, m->duty_pct, "%");
+            else
+                snprintf(c->value, sizeof c->value, "--");
+            c->cause = (uint8_t)scope_why_duty(have, true, m);
+            break;
+        default: {   /* Vpp, Vrms, CH2pp */
+            const uint8_t ch = on2 ? 2u : 1u;
+            const bool clip = on2 ? clip2 : clip1;
+            if (have) {
+                /* pp_robust, not pp: raw max-min is noise-inflated by +4..+10%
+                 * of the commanded amplitude (EXP-19) — see scope_measure.h.
+                 * Volts at the probe tip (scope_probe.h), '~' on a provisional
+                 * range, raw "Ncnt" where the range has no gain, and '>' first
+                 * when the record sat on an ADC rail: the swing is then a
+                 * lower bound, and a plain number would read as the amplitude
+                 * (scope-logic.md "found on the way" 2). */
+                const float counts = (bit == SCOPE_BADGE_VRMS) ? m->ac_rms : (float)m->pp_robust;
+                char v[14];
+                scope_probe_format_counts(ch, cs->vdiv_idx, cs->probe, counts, v, sizeof v);
+                scope_rd_clip_mark(v, clip, c->value, sizeof c->value);
+            } else {
+                snprintf(c->value, sizeof c->value, "--");
+            }
+            c->cause = (uint8_t)scope_why_amplitude(have, true, ch, cs->vdiv_idx,
+                                                    cs->probe, clip);
+            break;
+        }
+        }
+        if (c->value[0] == '-' && c->value[1] == '-')
+            c->color = na;
     }
 
-    /* Calibrated ranges show volts; all others fall back to ADC counts. */
-    const float k1 = scope_cal_volts_per_count(1u, ss->ch1.vdiv_idx);
-
-    if (!badge_place(&bc, hide, SCOPE_BADGE_VPP, &x, &y)) {
-        /* hidden */
-    } else if (have1) {
-        /* pp_robust, not pp: raw max-min is noise-inflated by +4..+10% of
-         * the commanded amplitude (EXP-19) — see scope_measure.h. */
-        if (k1 > 0.0f) fmt_volts(buf, sizeof(buf), (float)m1.pp_robust * k1);
-        else           fmt_counts(buf, sizeof(buf), m1.pp_robust);
-        draw_one_badge(x, y, "Vpp", buf, th->ch1, th);
-    } else {
-        draw_one_badge(x, y, "Vpp", na1, na, th);
+    /* The first blank badge in layout order, for the legend. */
+    s_why_badge = -1;
+    for (uint8_t b = 0; b < SCOPE_BADGE_COUNT; b++) {
+        if (hide & scope_rd_badges[b].bit) continue;
+        if (!scope_rd_value_blank(cell[b].value)) continue;
+        s_why_badge = (int8_t)b;
+        s_why_cause = cell[b].cause;
+        break;
     }
 
-    if (!badge_place(&bc, hide, SCOPE_BADGE_VRMS, &x, &y)) {
-        /* hidden */
-    } else if (have1) {
-        if (k1 > 0.0f) fmt_volts(buf, sizeof(buf), m1.ac_rms * k1);
-        else           fmt_counts(buf, sizeof(buf), (unsigned)(m1.ac_rms + 0.5f));
-        draw_one_badge(x, y, "Vrms", buf, th->ch1, th);
-    } else {
-        draw_one_badge(x, y, "Vrms", na1, na, th);
+    /* The counter needs the whole band; a mask readout needs its slot, so a
+     * mask keeps the normal badge layout. */
+    if (scope_rd_counter_mode(hide) && scope_mask_state() == MASK_PF_EMPTY) {
+        char note[40];
+        const char *n = NULL;
+        if (hz > 0.0f) {
+            char per[16];
+            scope_rd_format_seconds(1.0f / hz, tilde, per, sizeof per);
+            snprintf(note, sizeof note, "T=%s", per);
+            n = note;
+        } else if (cell[0].value[0] == '-') {
+            n = scope_rd_why_short((scope_why_t)cell[0].cause);
+        }
+        paint_freq_counter(&cell[0], n, th);
+        return;
     }
 
-    if (!badge_place(&bc, hide, SCOPE_BADGE_DUTY, &x, &y)) {
-        /* hidden */
-    } else if (have1 && m1.level_valid) {
-        fmt_tenths(buf, sizeof(buf), m1.duty_pct, "%");
-        draw_one_badge(x, y, "Duty", buf, th->ch1, th);
-    } else {
-        /* Flat/near-flat record: the mid-level threshold would be sitting
-         * inside the noise, so a duty figure would be measuring dither. */
-        draw_one_badge(x, y, "Duty", na1, na, th);
-    }
+    /* The one row between the two badge rows holds nothing (the counter
+     * paints its digits through it, so only here). */
+    lcd_fill_rect(0, (uint16_t)(BADGE_ROW2_Y + BADGE_H), LCD_WIDTH,
+                  (uint16_t)(BADGE_ROW_Y - BADGE_ROW2_Y - BADGE_H), th->background);
 
-    /* ── Period, CH2, and the legend ─────────────────────────────── */
-    if (!badge_place(&bc, hide, SCOPE_BADGE_PERIOD, &x, &y)) {
-        /* hidden */
-    } else if (freq_hz > 0.0f && ss->ch1.enabled) {
-        /*
-         * SECONDS, derived as 1/Freq from the SPECTRAL estimate above — the
-         * one estimator this project trusts (S3: held-out fixture, never
-         * wrong on 72 bench records). NOT from period_samples: the
-         * mid-level-crossing period is 5-50% out (EXP-13), which is why it
-         * was never dressed in real units. Same hold/expiry as the Freq
-         * badge, so the two can never disagree on the screen.
-         */
-        fmt_seconds(buf, sizeof(buf), 1.0f / freq_hz);
-        draw_one_badge(x, y, "Per", buf, th->ch1, th);
-    } else if (have1 && m1.period_valid) {
-        /* No trustworthy Hz (unmeasured code, or the estimator declined and
-         * the hold expired): fall back to the crossing count in honest
-         * SAMPLES, never converted (EXP-13). */
-        snprintf(buf, sizeof(buf), "%usmp",
-                 (unsigned)(m1.period_samples + 0.5f));
-        draw_one_badge(x, y, "Per", buf, th->ch1, th);
-    } else {
-        draw_one_badge(x, y, "Per", na1, na, th);
+    uint8_t used = 0u;
+    for (uint8_t b = 0; b < SCOPE_BADGE_COUNT; b++) {
+        if (hide & scope_rd_badges[b].bit) continue;
+        uint16_t x, y;
+        badge_cell_xy(used++, &x, &y);
+        paint_badge(x, y, &scope_rd_badges[b], &cell[b], th);
     }
-
-    if (!badge_place(&bc, hide, SCOPE_BADGE_CH2PP, &x, &y)) {
-        /* hidden */
-    } else if (have2) {
-        const float k2 = scope_cal_volts_per_count(2u, ss->ch2.vdiv_idx);
-        if (k2 > 0.0f) fmt_volts(buf, sizeof(buf), (float)m2.pp_robust * k2);
-        else           fmt_counts(buf, sizeof(buf), m2.pp_robust);
-        draw_one_badge(x, y, "CH2pp", buf, th->ch2, th);
-    } else {
-        draw_one_badge(x, y, "CH2pp", na2, na, th);
+    for (uint8_t c = used; c < 4u; c++) {         /* empty cells of row 1 */
+        uint16_t x, y;
+        badge_cell_xy(c, &x, &y);
+        lcd_fill_rect(x, y, BADGE_W, BADGE_H, th->background);
     }
+    /* The 2-px gutters left of and between the cells, and row 1's tail. */
+    for (uint8_t c = 0; c < 4u; c++) {
+        const uint16_t gx = (uint16_t)(c * (BADGE_W + 2));
+        lcd_fill_rect(gx, BADGE_ROW_Y, 2, BADGE_H, th->background);
+        if (c + 4u <= used || c == 0u)   /* up to the legend */
+            lcd_fill_rect(gx, BADGE_ROW2_Y, 2, BADGE_H, th->background);
+    }
+    lcd_fill_rect((uint16_t)(4u * (BADGE_W + 2)), BADGE_ROW_Y,
+                  (uint16_t)(LCD_WIDTH - 4u * (BADGE_W + 2)), BADGE_H, th->background);
 
     /* The legend takes the rest of row 2, after the last shown badge there
-     * (all of row 2 when four or fewer badges are shown). */
-    x = (bc.cell <= 4u) ? 2u : (uint16_t)(2 + (bc.cell - 4u) * (BADGE_W + 2));
+     * (all of row 2 when four or fewer badges are shown). It is what makes
+     * the "--" and the "cnt" suffix readable without the source. */
+    const uint16_t x = (used <= 4u) ? 2u : (uint16_t)(2 + (used - 4u) * (BADGE_W + 2));
     s_legend_x = x;
-
-    /*
-     * The legend is what makes the "--" and the "cnt" suffix readable
-     * without the source: it says, on the instrument itself, whether the
-     * trace is real and why the missing values are missing.
-     */
     if (scope_mask_state() != MASK_PF_EMPTY)
         draw_mask_slot(th);        /* the mask readout takes the legend's slot */
     else
@@ -902,25 +1011,14 @@ void scope_popup_overlay_tick(void)
  * Two copies of a transform that are supposed to agree will not stay agreeing.
  * One copy, two callers.
  */
-typedef struct {
-    bool    on;
-    int16_t y_top, y_bot;
-    int     h, span;
-    uint8_t mn;
-    /* TRUE SCALE (scope_state.h true_scale): draw_channel_fixed()'s transform,
-     * a fixed SCOPE_H/256 px per count about `center`, instead of autofit.
-     * Lives here so the live compositor and the trigger marker honour the
-     * Display > Scale row too — until 2026-10-02 only the full path did, so
-     * a true-scale trace flipped back to autofit on every live frame. */
-    bool    fixed;
-    uint8_t center;
-} autofit_t;
+/* autofit_t and the transform itself live in scope_plot.h (host-tested). */
 
 /* mask_ch: the channel this band draws (0/1), or -1. When a finished mask
  * covers it, the fit also spans the mask's extent, so the bounds drawn over
  * the trace stay on the glass instead of clamping to the band edge. Every
  * caller passes the channel it draws -- trace, compositor, trigger marker --
- * so all three keep agreeing on the scale. */
+ * so all three keep agreeing on the scale. The fit stops at SCOPE_PLOT_BOT
+ * (scope_plot_autofit_prep), the visible bottom. */
 static void autofit_prep(autofit_t *a, const volatile uint8_t *buf,
                          int16_t y_top, int16_t y_bot, int8_t mask_ch)
 {
@@ -936,47 +1034,43 @@ static void autofit_prep(autofit_t *a, const volatile uint8_t *buf,
         if (elo < mn) mn = elo;
         if (ehi > mx) mx = ehi;
     }
-    int span = (int)mx - (int)mn;
-    if (span < 8) span = 8;                 /* don't zoom pure noise to full band */
-    int h = (int)(y_bot - y_top) - 3;       /* usable height, small margin */
-    if (h < 4) h = 4;
-
-    a->on    = true;
-    a->y_top = y_top;
-    a->y_bot = y_bot;
-    a->h     = h;
-    a->span  = span;
-    a->mn    = mn;
-    a->fixed = false;
-    a->center = 128u;
+    scope_plot_autofit_prep(a, mn, mx, y_top, y_bot);
 }
 
-/* The true-scale variant: exactly draw_channel_fixed()'s mapping and clamp.
- * h/span are set so autofit_counts_per_pixel() returns its 256/SCOPE_H. */
+/* The true-scale variant (scope_plot_fixed_prep): centre and slope from the
+ * geometric band, drawing clipped at SCOPE_PLOT_BOT. */
 static void autofit_fixed_prep(autofit_t *a, int16_t y_top, int16_t y_bot,
                                uint8_t center)
 {
-    a->on     = true;
-    a->y_top  = y_top;
-    a->y_bot  = y_bot;
-    a->h      = SCOPE_H;
-    a->span   = 256;
-    a->mn     = 0;
-    a->fixed  = true;
-    a->center = center;
+    scope_plot_fixed_prep(a, y_top, y_bot, center);
 }
 
 static inline int16_t autofit_y(const autofit_t *a, uint8_t v)
 {
-    int yy;
-    if (a->fixed)
-        yy = (int)(int16_t)((a->y_top + a->y_bot) / 2)
-             - ((int)v - (int)a->center) * SCOPE_H / 256;
-    else
-        yy = (int)(a->y_bot - 2) - ((int)((int)v - a->mn) * a->h) / a->span;
-    if (yy < a->y_top) yy = a->y_top;
-    if (yy >= a->y_bot) yy = a->y_bot - 1;
-    return (int16_t)yy;
+    return scope_plot_y(a, v);
+}
+
+/* Min/max of the drawn window, for the true-scale off-band chevron. */
+static uint8_t record_offband(const autofit_t *a, const volatile uint8_t *buf)
+{
+    if (!a->on || !a->fixed) return 0u;
+    uint8_t mn = 255, mx = 0;
+    for (uint16_t x = 0; x < LCD_WIDTH; x++) {
+        uint8_t sv = buf[x];
+        if (sv < mn) mn = sv;
+        if (sv > mx) mx = sv;
+    }
+    return scope_plot_offband(a, mn, mx);
+}
+
+/* Full-path chevron (the compositor composites the same pixels). */
+static void draw_offband_marker(const autofit_t *a, uint8_t flags, uint16_t color)
+{
+    if (flags == 0u) return;
+    for (int y = a->y_top; y < a->y_clip; y++)
+        for (int x = 0; x < SCOPE_OFFBAND_W; x++)
+            if (scope_plot_offband_px(a, flags, x, y))
+                lcd_set_pixel((uint16_t)x, (uint16_t)y, color);
 }
 
 /*
@@ -1074,7 +1168,7 @@ static int16_t trigger_marker_y_full(const scope_state_t *ss)
     const bool c1 = ss->ch1.enabled, c2 = ss->ch2.enabled;
     const volatile uint8_t *src = src2 ? b2 : b1;
     uint16_t toff = scope_soft_trigger_offset(ss, src);
-    autofit_t a = { false, 0, 0, 0, 8, 0, false, 128 };
+    autofit_t a = AUTOFIT_OFF;
     const bool fx = ss->true_scale &&
                     scope_cal_true_scale_ok(src2 ? 2u : 1u,
                                             src2 ? ss->ch2.vdiv_idx : ss->ch1.vdiv_idx);
@@ -1225,36 +1319,37 @@ static float draw_channel_fixed(const volatile uint8_t *buf, uint16_t color,
                                 int8_t mask_ch)
 {
     uint16_t n = (LCD_WIDTH < 512u) ? (uint16_t)LCD_WIDTH : 512u;
-    int16_t  y_mid = (int16_t)((y_top + y_bot) / 2);
     const uint16_t fail_c = theme_get()->warning;
+    /* The SAME transform the compositor and the trigger marker use
+     * (scope_plot.h): until 2026-10-05 this function carried its own copy of
+     * the fixed mapping and clamped at y_bot (224), under the badge rows,
+     * while the compositor stopped at 184. Centre and slope still come from
+     * the geometric band; the trace is clipped at the visible bottom and the
+     * clip is flagged with a chevron, never drawn as a plausible flat line. */
+    autofit_t a;
+    autofit_fixed_prep(&a, y_top, y_bot, center);
 
     int16_t prev_y = -1;
     for (uint16_t x = 0; x < n; x++) {
-        int yy = (int)y_mid - ((int)buf[x] - (int)center) * SCOPE_H / 256;
-        if (yy < y_top)   yy = y_top;
-        if (yy >= y_bot)  yy = y_bot - 1;
-        int16_t y = (int16_t)yy;
+        int16_t y = autofit_y(&a, buf[x]);
         uint16_t cc = mask_px_fail(mask_ch, x) ? fail_c : color;
         uint8_t blo, bhi;
         if (g_mask_bounds_on && mask_ch >= 0 && MASK_BOUND_DOT(x) &&
             scope_mask_bound_at((uint8_t)mask_ch, x, g_trig_x_actual, &blo, &bhi)) {
-            for (int k = 0; k < 2; k++) {          /* same transform as the trace */
-                int by = (int)y_mid - ((int)(k ? bhi : blo) - (int)center) * SCOPE_H / 256;
-                if (by < y_top)  by = y_top;
-                if (by >= y_bot) by = y_bot - 1;
-                lcd_set_pixel(x, (uint16_t)by, theme_get()->text_secondary);
-            }
+            lcd_set_pixel(x, (uint16_t)autofit_y(&a, blo), theme_get()->text_secondary);
+            lcd_set_pixel(x, (uint16_t)autofit_y(&a, bhi), theme_get()->text_secondary);
         }
         if (prev_y >= 0) {
-            int16_t a = prev_y < y ? prev_y : y;
-            int16_t b = prev_y < y ? y : prev_y;
-            for (int16_t v = a; v <= b; v++)
+            int16_t lo = prev_y < y ? prev_y : y;
+            int16_t hi = prev_y < y ? y : prev_y;
+            for (int16_t v = lo; v <= hi; v++)
                 lcd_set_pixel(x, (uint16_t)v, cc);
         } else {
             lcd_set_pixel(x, (uint16_t)y, cc);
         }
         prev_y = y;
     }
+    draw_offband_marker(&a, record_offband(&a, buf), color);
 
     /* The inverse of the slope above, and the one the status bar's volts/div
      * already assumes. Returned rather than recomputed at the call site so
@@ -1467,15 +1562,15 @@ void draw_demo_waveform(uint32_t frame)
             vband_note(0u, 1u, ss->ch1.vdiv_idx, SCOPE_TOP, SCOPE_MID_Y - 1,
                        fx1 ? draw_channel_fixed(b1, th->ch1, SCOPE_TOP, SCOPE_MID_Y - 1, 128u, 0)
                            : draw_channel_autofit(b1, th->ch1, SCOPE_TOP, SCOPE_MID_Y - 1, 0));
-            vband_note(1u, 2u, ss->ch2.vdiv_idx, SCOPE_MID_Y + 1, SCOPE_BOT,
+            vband_note(1u, 2u, ss->ch2.vdiv_idx, SCOPE_MID_Y + 1, SCOPE_PLOT_BOT,
                        fx2 ? draw_channel_fixed(b2, th->ch2, SCOPE_MID_Y + 1, SCOPE_BOT, 128u, 1)
                            : draw_channel_autofit(b2, th->ch2, SCOPE_MID_Y + 1, SCOPE_BOT, 1));
         } else if (c1) {
-            vband_note(0u, 1u, ss->ch1.vdiv_idx, SCOPE_TOP, SCOPE_BOT,
+            vband_note(0u, 1u, ss->ch1.vdiv_idx, SCOPE_TOP, SCOPE_PLOT_BOT,
                        fx1 ? draw_channel_fixed(b1, th->ch1, SCOPE_TOP, SCOPE_BOT, 128u, 0)
                            : draw_channel_autofit(b1, th->ch1, SCOPE_TOP, SCOPE_BOT, 0));
         } else if (c2) {
-            vband_note(0u, 2u, ss->ch2.vdiv_idx, SCOPE_TOP, SCOPE_BOT,
+            vband_note(0u, 2u, ss->ch2.vdiv_idx, SCOPE_TOP, SCOPE_PLOT_BOT,
                        fx2 ? draw_channel_fixed(b2, th->ch2, SCOPE_TOP, SCOPE_BOT, 128u, 1)
                            : draw_channel_autofit(b2, th->ch2, SCOPE_TOP, SCOPE_BOT, 1));
         }
@@ -1518,9 +1613,9 @@ void draw_demo_waveform(uint32_t frame)
         for (uint16_t x = 0; x < LCD_WIDTH; x++) {
             uint8_t idx = (uint8_t)((x * 4 + draw_frame) & 0x3F);
             int16_t y = ch1_center - (sin_lut[idx] * amplitude / 100);
-            if (y >= SCOPE_TOP && y < SCOPE_BOT) {
+            if (y >= SCOPE_TOP && y < SCOPE_PLOT_BOT) {
                 lcd_set_pixel(x, (uint16_t)y, th->ch1);
-                if (y + 1 < SCOPE_BOT)
+                if (y + 1 < SCOPE_PLOT_BOT)
                     lcd_set_pixel(x, (uint16_t)(y + 1), th->ch1);
             }
         }
@@ -1533,7 +1628,7 @@ void draw_demo_waveform(uint32_t frame)
         for (uint16_t x = 0; x < LCD_WIDTH; x++) {
             uint8_t phase = (uint8_t)((x * 4 + draw_frame) & 0x3F);
             int16_t y = ch2_center + (phase < 32 ? -25 : 25);
-            if (y >= SCOPE_TOP && y < SCOPE_BOT)
+            if (y >= SCOPE_TOP && y < SCOPE_PLOT_BOT)
                 lcd_set_pixel(x, (uint16_t)y, th->ch2);
 
             /* Vertical edges */
@@ -1543,7 +1638,7 @@ void draw_demo_waveform(uint32_t frame)
                     int16_t y1 = ch2_center - 25;
                     int16_t y2 = ch2_center + 25;
                     for (int16_t yy = y1; yy <= y2; yy++) {
-                        if (yy >= SCOPE_TOP && yy < SCOPE_BOT)
+                        if (yy >= SCOPE_TOP && yy < SCOPE_PLOT_BOT)
                             lcd_set_pixel(x, (uint16_t)yy, th->ch2);
                     }
                 }
@@ -1556,69 +1651,36 @@ void draw_demo_waveform(uint32_t frame)
  * Cursor measurement drawing
  * ═══════════════════════════════════════════════════════════════════ */
 
-static void draw_vline_dashed(uint16_t x, uint16_t y_top, uint16_t y_bot,
-                              uint16_t color, bool is_active)
+/* The cursor layer's inputs, read once per frame (scope_plot.h). */
+static void cursor_px_ctx(const scope_state_t *ss, const theme_t *th, scope_cursor_px_t *c)
 {
-    for (uint16_t y = y_top; y <= y_bot; y++) {
-        if (is_active || ((y & 7) < 4))
-            lcd_set_pixel(x, y, color);
-    }
+    c->mode       = (uint8_t)ss->cursor.mode;
+    c->active     = (uint8_t)ss->cursor.active;
+    c->v1_x       = ss->cursor.v1_x;
+    c->v2_x       = ss->cursor.v2_x;
+    c->h1_y       = ss->cursor.h1_y;
+    c->h2_y       = ss->cursor.h2_y;
+    c->c_active   = th->highlight;
+    c->c_inactive = th->text_secondary;
+    c->font       = &font_small;
 }
 
-static void draw_hline_dashed(uint16_t y, uint16_t x_left, uint16_t x_right,
-                              uint16_t color, bool is_active)
-{
-    for (uint16_t x = x_left; x <= x_right; x++) {
-        if (is_active || ((x & 7) < 4))
-            lcd_set_pixel(x, y, color);
-    }
-}
-
+/* Full-path cursor layer: the same per-pixel decision the compositor makes
+ * (scope_cursor_px), plotted over what is already drawn. Lines and labels end
+ * at SCOPE_PLOT_BOT - 1; they used to run to SCOPE_BOT, under the badges. */
 static void draw_cursors(void)
 {
     const scope_state_t *ss = scope_state_get();
-    const cursor_state_t *c = &ss->cursor;
-    const theme_t *th = theme_get();
-
-    if (c->mode == CURSOR_OFF) return;
-
-    uint16_t color_active   = th->highlight;
-    uint16_t color_inactive = th->text_secondary;
-
-    if (c->mode == CURSOR_VERTICAL || c->mode == CURSOR_BOTH) {
-        bool v1_active = (c->active == CURSOR_SEL_V1);
-        bool v2_active = (c->active == CURSOR_SEL_V2);
-
-        draw_vline_dashed(c->v1_x, SCOPE_TOP, SCOPE_BOT,
-                          v1_active ? color_active : color_inactive, v1_active);
-        draw_vline_dashed(c->v2_x, SCOPE_TOP, SCOPE_BOT,
-                          v2_active ? color_active : color_inactive, v2_active);
-
-        font_draw_string(c->v1_x > 12 ? c->v1_x - 10 : 0, SCOPE_TOP,
-                         "V1", v1_active ? color_active : color_inactive,
-                         v1_active ? color_active : color_inactive, &font_small);
-        font_draw_string(c->v2_x > 12 ? c->v2_x - 10 : 0, SCOPE_TOP,
-                         "V2", v2_active ? color_active : color_inactive,
-                         v2_active ? color_active : color_inactive, &font_small);
-    }
-
-    if (c->mode == CURSOR_HORIZONTAL || c->mode == CURSOR_BOTH) {
-        bool h1_active = (c->active == CURSOR_SEL_H1);
-        bool h2_active = (c->active == CURSOR_SEL_H2);
-
-        draw_hline_dashed(c->h1_y, 0, LCD_WIDTH - 1,
-                          h1_active ? color_active : color_inactive, h1_active);
-        draw_hline_dashed(c->h2_y, 0, LCD_WIDTH - 1,
-                          h2_active ? color_active : color_inactive, h2_active);
-
-        font_draw_string_right(LCD_WIDTH - 1,
-                               c->h1_y > SCOPE_TOP + 2 ? c->h1_y - 13 : c->h1_y + 2,
-                               "H1", h1_active ? color_active : color_inactive,
-                               h1_active ? color_active : color_inactive, &font_small);
-        font_draw_string_right(LCD_WIDTH - 1,
-                               c->h2_y > SCOPE_TOP + 2 ? c->h2_y - 13 : c->h2_y + 2,
-                               "H2", h2_active ? color_active : color_inactive,
-                               h2_active ? color_active : color_inactive, &font_small);
+    if (ss->cursor.mode == CURSOR_OFF) return;
+    scope_cursor_px_t cur;
+    cursor_px_ctx(ss, theme_get(), &cur);
+    for (int x = 0; x < LCD_WIDTH; x++) {
+        if (!scope_cursor_col(&cur, x)) continue;
+        for (int y = SCOPE_TOP; y < SCOPE_PLOT_BOT; y++) {
+            uint16_t c;
+            if (scope_cursor_px(&cur, x, y, &c))
+                lcd_set_pixel((uint16_t)x, (uint16_t)y, c);
+        }
     }
 }
 
@@ -1626,17 +1688,25 @@ static void draw_cursors(void)
  * of draw_scope_screen picks either these or the measurement badges). They
  * used to sit at SCOPE_BOT-28 / -13, underneath the badges drawn after them,
  * i.e. invisible; the badge rows are the one band no layer paints over. The
- * mode tag is boxed while the cursors own the arrows (scope_state.h focus). */
-static void draw_cursor_readouts(void)
+ * mode tag is boxed while the cursors own the arrows (scope_state.h focus).
+ *
+ * Since 2026-10-05 (F1) they are computed first and painted IN PLACE (every
+ * pixel of the two rows written once with its final colour, no blank), and
+ * the live path repaints them only when the printed text moves: hashing the
+ * strings, not the scale, because an autofit span jitters every frame while
+ * the rounded readout mostly does not. */
+typedef struct {
+    char     dt[32], inv[32], dv[32], tag[16];
+    uint16_t dv_x;          /* 4 (volts only) or 120 (both) */
+    bool     boxed;
+} cursor_readout_t;
+
+static void cursor_readout_compute(const scope_state_t *ss, cursor_readout_t *r)
 {
-    const scope_state_t *ss = scope_state_get();
     const cursor_state_t *c = &ss->cursor;
-    const theme_t *th = theme_get();
-
-    if (c->mode == CURSOR_OFF) return;
-
-    lcd_fill_rect(0, BADGE_ROW2_Y, LCD_WIDTH,
-                  (uint16_t)(BADGE_ROW_Y + BADGE_H - BADGE_ROW2_Y), th->background);
+    char buf[24];
+    memset(r, 0, sizeof *r);
+    r->dv_x = 4;
 
     /*
      * Delta readout.
@@ -1667,11 +1737,6 @@ static void draw_cursor_readouts(void)
      * but left it disconnected from the tables that had just been measured.
      * The floats are gone; there is no second copy of either constant now.
      */
-    uint16_t badge_y = BADGE_ROW2_Y + 1;     /* row 2: dt, dV  */
-    uint16_t badge_x = 4;                    /* row 1: 1/dt, mode tag */
-    char buf[24];
-    char label[40];
-
     if (c->mode == CURSOR_VERTICAL || c->mode == CURSOR_BOTH) {
         const int32_t dx = (int32_t)c->v2_x - (int32_t)c->v1_x;
 
@@ -1680,17 +1745,11 @@ static void draw_cursor_readouts(void)
          * disagree about what rate is in force. */
         scope_cursor_reading_t dt = scope_cursor_delta_t(ss->timebase_idx, dx);
         scope_cursor_format(&dt, buf, sizeof(buf));
-        snprintf(label, sizeof(label), "dt=%s", buf);
-        lcd_fill_rect(badge_x, badge_y, 100, 13, th->background);
-        font_draw_string(badge_x, badge_y, label,
-                         th->highlight, th->highlight, &font_small);
+        snprintf(r->dt, sizeof(r->dt), "dt=%s", buf);
 
         scope_cursor_reading_t f = scope_cursor_one_over_dt(ss->timebase_idx, dx);
         scope_cursor_format(&f, buf, sizeof(buf));
-        snprintf(label, sizeof(label), "1/dt=%s", buf);
-        lcd_fill_rect(badge_x, BADGE_ROW_Y + 1, 100, 13, th->background);
-        font_draw_string(badge_x, BADGE_ROW_Y + 1, label,
-                         th->highlight, th->highlight, &font_small);
+        snprintf(r->inv, sizeof(r->inv), "1/dt=%s", buf);
     }
 
     if (c->mode == CURSOR_HORIZONTAL || c->mode == CURSOR_BOTH) {
@@ -1724,40 +1783,92 @@ static void draw_cursor_readouts(void)
          * two ranges, "dV=1.20V" alone does not say which frontend measured
          * it. */
         if (dv.unit == SCOPE_CURSOR_UNIT_VOLTS)
-            snprintf(label, sizeof(label), "dV%u=%s", vm.channel, buf);
+            snprintf(r->dv, sizeof(r->dv), "dV%u=%s", vm.channel, buf);
         else
-            snprintf(label, sizeof(label), "dV=%s", buf);
-
-        uint16_t vbadge_x = (c->mode == CURSOR_BOTH) ? 120 : badge_x;
-        lcd_fill_rect(vbadge_x, badge_y, 100, 13, th->background);
-        font_draw_string(vbadge_x, badge_y, label,
-                         th->highlight, th->highlight, &font_small);
+            snprintf(r->dv, sizeof(r->dv), "dV=%s", buf);
+        r->dv_x = (c->mode == CURSOR_BOTH) ? 120u : 4u;
     }
 
     /* Cursor mode and the cursor the arrows move ("CUR:TV H1"), boxed while
      * the cursors own the arrows — the same marker the bottom bar uses. */
-    {
-        static const char *const sel_names[] = { "V1", "V2", "H1", "H2" };
-        const char *mode_str;
-        switch (c->mode) {
-        case CURSOR_VERTICAL:    mode_str = "CUR:T"; break;
-        case CURSOR_HORIZONTAL:  mode_str = "CUR:V"; break;
-        case CURSOR_BOTH:        mode_str = "CUR:TV"; break;
-        default:                 mode_str = ""; break;
-        }
-        snprintf(label, sizeof(label), "%s %s", mode_str,
-                 (c->active <= CURSOR_SEL_H2) ? sel_names[c->active] : "?");
-        const uint16_t w = font_string_width(label, &font_small);
-        const uint16_t tx = (uint16_t)(LCD_WIDTH - w - 8);
-        if (ss->focus == SCOPE_FOCUS_CURSOR) {
-            lcd_fill_rect(tx, BADGE_ROW_Y, (uint16_t)(w + 6), BADGE_H, th->highlight);
-            font_draw_string((uint16_t)(tx + 3), BADGE_ROW_Y + 1, label,
-                             th->background, th->highlight, &font_small);
-        } else {
-            font_draw_string((uint16_t)(tx + 3), BADGE_ROW_Y + 1, label,
-                             th->highlight, th->background, &font_small);
-        }
+    static const char *const sel_names[] = { "V1", "V2", "H1", "H2" };
+    const char *mode_str;
+    switch (c->mode) {
+    case CURSOR_VERTICAL:    mode_str = "CUR:T"; break;
+    case CURSOR_HORIZONTAL:  mode_str = "CUR:V"; break;
+    case CURSOR_BOTH:        mode_str = "CUR:TV"; break;
+    default:                 mode_str = ""; break;
     }
+    snprintf(r->tag, sizeof(r->tag), "%s %s", mode_str,
+             (c->active <= CURSOR_SEL_H2) ? sel_names[c->active] : "?");
+    r->boxed = (ss->focus == SCOPE_FOCUS_CURSOR);
+}
+
+static uint32_t cursor_readout_hash(const cursor_readout_t *r)
+{
+    uint32_t h = 2166136261u;
+    const uint8_t *p = (const uint8_t *)r;
+    for (size_t i = 0; i < sizeof *r; i++) { h ^= p[i]; h *= 16777619u; }
+    return h;
+}
+
+/* What the live path last painted (0 = nothing, repaint on the next call). */
+static uint32_t s_readout_hash;
+
+static void cursor_readout_paint(const cursor_readout_t *r, const theme_t *th)
+{
+    const uint16_t bg = th->background, fg = th->highlight;
+    const uint16_t y2 = BADGE_ROW2_Y, y1 = BADGE_ROW_Y;
+    const uint16_t rows_end = (uint16_t)(BADGE_ROW_Y + BADGE_H);
+    _Static_assert(BADGE_ROW2_Y + 1 + 12 <= BADGE_ROW_Y + 1,
+                   "the two readout text lines must not overlap");
+
+    /* The rows between and around the two text lines hold nothing. */
+    lcd_fill_rect(0, y2, LCD_WIDTH, 1, bg);
+    lcd_fill_rect(0, (uint16_t)(y2 + 13), LCD_WIDTH, (uint16_t)(y1 + 1 - (y2 + 13)), bg);
+    lcd_fill_rect(0, (uint16_t)(y1 + 13), LCD_WIDTH, (uint16_t)(rows_end - (y1 + 13)), bg);
+
+    /* Row 2: dt at x=4, dV at dv_x (or alone at 4). */
+    lcd_fill_rect(0, (uint16_t)(y2 + 1), 4, 12, bg);
+    if (r->dv[0] != '\0' && r->dv_x == 4u) {
+        (void)text_inplace(4, (uint16_t)(y2 + 1), r->dv, fg, bg, &font_small, LCD_WIDTH);
+    } else {
+        uint16_t end = r->dv[0] ? r->dv_x : (uint16_t)LCD_WIDTH;
+        (void)text_inplace(4, (uint16_t)(y2 + 1), r->dt, fg, bg, &font_small, end);
+        if (r->dv[0])
+            (void)text_inplace(r->dv_x, (uint16_t)(y2 + 1), r->dv, fg, bg, &font_small, LCD_WIDTH);
+    }
+
+    /* Row 1: 1/dt at x=4, the mode tag right-aligned (boxed when it owns the
+     * arrows: the box is the tag's background, so no fill-then-text). */
+    const uint16_t w  = font_string_width(r->tag, &font_small);
+    const uint16_t tx = (uint16_t)(LCD_WIDTH - w - 8);
+    lcd_fill_rect(0, (uint16_t)(y1 + 1), 4, 12, bg);
+    (void)text_inplace(4, (uint16_t)(y1 + 1), r->inv, fg, bg, &font_small, tx);
+    if (r->boxed) {
+        lcd_fill_rect(tx, y1, (uint16_t)(w + 6), 1, fg);
+        lcd_fill_rect(tx, (uint16_t)(y1 + 13), (uint16_t)(w + 6), 1, fg);
+        lcd_fill_rect(tx, (uint16_t)(y1 + 1), 3, 12, fg);
+        (void)text_inplace((uint16_t)(tx + 3), (uint16_t)(y1 + 1), r->tag, bg, fg,
+                           &font_small, (uint16_t)(tx + w + 6));
+        lcd_fill_rect((uint16_t)(tx + w + 6), (uint16_t)(y1 + 1),
+                      (uint16_t)(LCD_WIDTH - (tx + w + 6)), 12, bg);
+    } else {
+        lcd_fill_rect(tx, (uint16_t)(y1 + 1), 3, 12, bg);
+        (void)text_inplace((uint16_t)(tx + 3), (uint16_t)(y1 + 1), r->tag, fg, bg,
+                           &font_small, LCD_WIDTH);
+    }
+}
+
+/* Full path: always paint. */
+static void draw_cursor_readouts(void)
+{
+    const scope_state_t *ss = scope_state_get();
+    if (ss->cursor.mode == CURSOR_OFF) return;
+    cursor_readout_t r;
+    cursor_readout_compute(ss, &r);
+    cursor_readout_paint(&r, theme_get());
+    s_readout_hash = cursor_readout_hash(&r) | 1u;
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -1810,7 +1921,7 @@ static void draw_persistence_overlay(uint32_t frame)
     const uint8_t *buf = persist_get_buffer();
     if (!buf) return;
 
-    for (uint16_t y = 0; y < PERSIST_HEIGHT; y++) {
+    for (uint16_t y = 0; y < PERSIST_HEIGHT && y + SCOPE_TOP < SCOPE_PLOT_BOT; y++) {
         for (uint16_t x = 0; x < PERSIST_WIDTH; x++) {
             uint8_t intensity = buf[y * PERSIST_WIDTH + x];
             if (intensity > 0) {
@@ -1855,7 +1966,7 @@ static void draw_math_waveform(uint32_t frame)
     uint16_t y_center = SCOPE_MID_Y;
     for (uint16_t x = 0; x < LCD_WIDTH; x++) {
         int16_t y = (int16_t)(y_center - result[x] / 100);
-        if (y >= SCOPE_TOP && y < SCOPE_BOT)
+        if (y >= SCOPE_TOP && y < SCOPE_PLOT_BOT)
             lcd_set_pixel(x, (uint16_t)y, th->warning);
     }
 
@@ -2395,8 +2506,18 @@ void draw_scope_screen(uint32_t frame)
     const theme_t *th = theme_get();
     const scope_state_t *ss = scope_state_get();
 
-    /* Clear waveform area */
+    /* Clear the VISIBLE plot only (F2/F1, 2026-10-05). Rows SCOPE_PLOT_BOT..
+     * belong to the badge / cursor-readout painters (layer 10 fills its own
+     * rows) and from SCOPE_BAR_TOP to the bottom bar (draw_info_bar, after
+     * this returns). Clearing them here blanked the badges and the state line
+     * for the length of every repaint, and a USB dump caught that blank.
+     * Nothing below draws a plot pixel at or past SCOPE_PLOT_BOT. Debug
+     * overlay builds keep the full clear: their strip sits in those rows. */
+#ifdef SCOPE_DEBUG_OVERLAY
     lcd_fill_rect(0, SCOPE_TOP, LCD_WIDTH, SCOPE_H, th->background);
+#else
+    lcd_fill_rect(0, SCOPE_TOP, LCD_WIDTH, SCOPE_PLOT_BOT - SCOPE_TOP, th->background);
+#endif
 
     /* Layer 1: Persistence overlay (under everything) */
     draw_persistence_overlay(frame);
@@ -2504,10 +2625,12 @@ void draw_scope_screen(uint32_t frame)
  * (~13 us) per column + streamed pixel writes ≈ 6-8 ms per frame — 20 fps
  * capable, vs the full path's blank-flash at any rate.
  *
- * Decorations (badges, ground markers, cursors, popups, trigger arrow) are
- * NOT drawn here. main.c falls back to draw_scope_screen whenever a popup
- * is active or cursors are on, and button DCMDs still force full redraws,
- * so those layers refresh exactly when they can change.
+ * Cursors (lines and labels) and the true-scale off-band chevrons ARE
+ * composited here, per pixel (scope_plot.h), since 2026-10-05 (F1): cursor
+ * mode used to force the full clear-and-repaint at 5 Hz. The popup is a hole
+ * this path steps around. Ground markers, the trigger arrow and the top-row
+ * labels are not drawn here; button DCMDs that change them repaint fully.
+ * The badge rows below the band are main.c's scope_ui_live_furniture().
  * ═══════════════════════════════════════════════════════════════════ */
 void draw_scope_live_frame(void)
 {
@@ -2548,11 +2671,12 @@ void draw_scope_live_frame(void)
 
 
     /* Autofit exactly as the full path does, including its band split, so a
-     * change of renderer never moves the trace. The transform runs against
-     * SCOPE_BOT even though this function only PAINTS down to band_bot: the
-     * full path draws the trace over that strip and then paints the badges on
-     * top, so matching its geometry means matching its y_bot, not its visible
-     * extent.
+     * change of renderer never moves the trace. The bands are passed with
+     * their geometric bottom (SCOPE_BOT); scope_plot.h fits autofit to the
+     * visible rows (y_bot clamped to SCOPE_PLOT_BOT == band_bot) and clips
+     * true scale there, the same for both renderers. Until 2026-10-05 the
+     * autofit was anchored at SCOPE_BOT, so its lowest 40 rows sat behind the
+     * badges and this path cut the trace at band_bot without a word (F2).
      *
      * The channel position offset is deliberately NOT applied. The full path
      * ignores it, and against an autoscaled trace it has no meaning — keeping
@@ -2560,8 +2684,8 @@ void draw_scope_live_frame(void)
     const bool en1 = ss->ch1.enabled;
     const bool en2 = ss->ch2.enabled;
 
-    autofit_t a1 = { false, 0, 0, 0, 8, 0, false, 128 };
-    autofit_t a2 = { false, 0, 0, 0, 8, 0, false, 128 };
+    autofit_t a1 = AUTOFIT_OFF;
+    autofit_t a2 = AUTOFIT_OFF;
     /* True scale exactly where the full path uses it (draw_demo_waveform):
      * only on ranges scope_cal calls usable; a NONE range always autofits. */
     const bool fx1 = ss->true_scale && scope_cal_true_scale_ok(1u, ss->ch1.vdiv_idx);
@@ -2578,6 +2702,29 @@ void draw_scope_live_frame(void)
         if (fx2) autofit_fixed_prep(&a2, SCOPE_TOP, SCOPE_BOT, 128u);
         else     autofit_prep(&a2, b2, SCOPE_TOP, SCOPE_BOT, 1);
     }
+
+    /* The scale each band was drawn with, for the cursor dV readout -- the
+     * same slots and bands draw_demo_waveform() notes. Until 2026-10-05 only
+     * the full path noted them, which is one reason cursors forced it: on
+     * this path dV would have read pixels, or a stale frame's scale. */
+    vband_clear();
+    if (en1 && en2) {
+        vband_note(0u, 1u, ss->ch1.vdiv_idx, SCOPE_TOP, SCOPE_MID_Y - 1, autofit_counts_per_pixel(&a1));
+        vband_note(1u, 2u, ss->ch2.vdiv_idx, SCOPE_MID_Y + 1, SCOPE_PLOT_BOT, autofit_counts_per_pixel(&a2));
+    } else if (en1) {
+        vband_note(0u, 1u, ss->ch1.vdiv_idx, SCOPE_TOP, SCOPE_PLOT_BOT, autofit_counts_per_pixel(&a1));
+    } else if (en2) {
+        vband_note(0u, 2u, ss->ch2.vdiv_idx, SCOPE_TOP, SCOPE_PLOT_BOT, autofit_counts_per_pixel(&a2));
+    }
+
+    /* True scale: which way each trace leaves the visible band (chevrons). */
+    const uint8_t ob1 = record_offband(&a1, b1);
+    const uint8_t ob2 = record_offband(&a2, b2);
+
+    /* Cursors (F1): a term of the per-pixel decision, not a layer on top, so
+     * cursor mode no longer needs the clear-and-repaint path. */
+    scope_cursor_px_t cur;
+    cursor_px_ctx(ss, th, &cur);
 
     /* Trigger dotted line, placed exactly as the full path places it: on the
      * trigger source's autofit, at the record code where the hardware fires. */
@@ -2650,17 +2797,27 @@ void draw_scope_live_frame(void)
             nseg = 2;
         }
 
+        const bool ccol = scope_cursor_col(&cur, (int)x);
+        const bool ocol = (x < SCOPE_OFFBAND_W) && (ob1 | ob2);
+
         for (uint8_t sg = 0; sg < nseg; sg++) {
         if (seg_bot[sg] <= seg_top[sg]) continue;
         lcd_set_window(x, seg_top[sg], 1, (uint16_t)(seg_bot[sg] - seg_top[sg]));
         for (uint16_t y = seg_top[sg]; y < seg_bot[sg]; y++) {
             uint16_t c;
-            /* Z-order matches the full path: CH2 painted after CH1 there,
-             * so CH2 wins here; trace over trigger line over grid. */
+            /* Z-order matches the full path: cursors (layer 7) over the
+             * trigger-position marker and the traces; CH2 painted after CH1
+             * there, so CH2 wins here; trace over trigger line over grid. */
             int mr = (int)y - (int)SCOPE_TOP;          /* trigger-position marker */
             int mdx = (int)x - (int)g_trig_x_actual; if (mdx < 0) mdx = -mdx;
-            if (g_trig_x_actual >= 0 && mr >= 0 && mr < 4 && mdx <= 3 - mr)
+            if (ccol && scope_cursor_px(&cur, (int)x, (int)y, &c))
+                ;   /* c set */
+            else if (g_trig_x_actual >= 0 && mr >= 0 && mr < 4 && mdx <= 3 - mr)
                 c = th->trigger;
+            else if (ocol && scope_plot_offband_px(&a2, ob2, (int)x, (int)y))
+                c = th->ch2;
+            else if (ocol && scope_plot_offband_px(&a1, ob1, (int)x, (int)y))
+                c = th->ch1;
             else if (mstrip && y >= band_bot - MASK_STRIP_H &&
                      (!mdot || ((x + y) & 1u) == 0u))
                 c = mstrip;
@@ -2686,7 +2843,7 @@ void draw_scope_live_frame(void)
     }
 
     /* ⚠ Measurement badges are NOT refreshed here — REVERTED 2026-08-14.
-     * DO NOT REINSTATE WITHOUT READING THIS.
+     * DO NOT CALL draw_measurement_badges() FROM THIS FUNCTION.
      *
      * Calling draw_measurement_badges() from this function KILLED ACQUISITION
      * on the bench: OK: reached exactly 20 and stopped, TO: climbed forever,
@@ -2695,23 +2852,65 @@ void draw_scope_live_frame(void)
      * settings-persistence work. Before the edit, OK: ran past 191,000.
      *
      * Why: the measurement passes read 1024 samples from BOTH channel buffers,
-     * three times each, from the DISPLAY task — while the acquisition task is
-     * writing those same buffers over SPI3.
+     * three times each, from the DISPLAY task — at the capture rate, while the
+     * acquisition task was writing those same buffers over SPI3.
      *
-     * The badges do need refreshing (they otherwise latch "--" from scope
-     * entry, where fpga.c has just cleared data_ready, and B2's redraw gating
-     * means no further full repaint is triggered). But the fix belongs on the
-     * other side: give the redraw epoch a measurement-generation term so a
-     * full repaint happens when new samples land, instead of doing 6 KB of
-     * analysis inline on the capture-rate path.
-     *
-     * Cost of leaving it out: stale badges — a display bug. The version that
-     * was here was a data-loss bug. Prefer the display bug. */
+     * What changed since (2026-10-05, UX piece 11, live badges): the badges are
+     * refreshed from main.c's incremental branch (scope_ui_live_furniture),
+     * NOT from here, and at most every SCOPE_LIVE_BADGE_FRAMES ticks (5 Hz):
+     *   - since 2026-08-20 (audit P0.2) fpga.c stages each capture and commits
+     *     it in a ~10 us window bracketed by the frame generation, so a reader
+     *     no longer shares the SPI3 destination with the writer;
+     *   - the full path has run exactly these passes at up to 5 Hz whenever
+     *     cursors were on (gate arm 4, SCOPE_FULL_MIN_FRAMES) and on every key
+     *     since then, so 5 Hz is the rate the bench has already lived with.
+     * Not measured on hardware for the live cadence itself: the bench check
+     * is OK: still climbing with badges live for minutes (report, 2026-10-05). */
 
 #ifdef SCOPE_DEBUG_OVERLAY
     /* Keep the counters moving; opaque fixed-width lines, no strip refill. */
     draw_scope_debug(th);
 #endif
+}
+
+/*
+ * The badge rows on the incremental path (F1 + piece 11): one dispatcher, so
+ * the rows have one painter at a time. Cursors on: the cursor readouts,
+ * repainted only when their printed text changes. Cursors off: the
+ * measurement badges, when main.c says their cadence is due. Called after
+ * draw_scope_live_frame(), which has just noted the bands' scales. Returns
+ * whether the badges were painted (main.c restarts the cadence).
+ */
+bool scope_ui_live_furniture(bool badges_due)
+{
+    const scope_state_t *ss = scope_state_get();
+    const theme_t *th = theme_get();
+    if (!scope_row2_is_badges((uint8_t)ss->cursor.mode)) {
+        cursor_readout_t r;
+        cursor_readout_compute(ss, &r);
+        const uint32_t h = cursor_readout_hash(&r) | 1u;
+        if (h != s_readout_hash) {
+            cursor_readout_paint(&r, th);
+            s_readout_hash = h;
+        }
+        return false;
+    }
+    s_readout_hash = 0u;          /* the readouts' next appearance repaints */
+    if (!badges_due) return false;
+    draw_measurement_badges(ss, th);
+    return true;
+}
+
+/* The popup in the spectrum, split, waterfall and X-Y views (UX §7: popups
+ * in every view). scope_render() returns before draw_scope_screen() for them,
+ * so a popup raised there was never drawn -- and, since only draw_popup()
+ * counts it down, never expired either: main.c forces a full repaint every
+ * tick while a popup is up and the compositor is unavailable, so the view
+ * repainted at 20 Hz for good. Each of those views repaints its whole band
+ * every frame, which erases the box once the countdown ends. */
+void scope_ui_draw_view_popup(void)
+{
+    draw_popup(theme_get());
 }
 
 /* ═══════════════════════════════════════════════════════════════════

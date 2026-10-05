@@ -212,6 +212,51 @@ static TaskHandle_t  xInputTaskHandle   = NULL;
 static QueueHandle_t xDisplayQueue      = NULL;
 static QueueHandle_t xInputQueue        = NULL;
 
+/* Display loop iterations that found a modal held (the loop is then parked:
+ * nothing it draws is in flight), and display commands it dropped meanwhile
+ * (the 1 s status-bar tick excepted: the next one repaints it anyway). */
+static volatile uint8_t s_modal_parked;
+static volatile uint8_t s_modal_drops;
+static uint8_t          s_freeze_drops0;
+
+/* `screen dumpbin` (finding F1): the USB task streams the LCD shadow row by
+ * row over ~0.7 s while the display task keeps painting, so a dump was a
+ * top-to-bottom scan across several frames, not one ("torn"). Holding a modal
+ * reference stops the display task drawing; waiting for one parked loop
+ * makes sure the frame that was being drawn has finished. Only when nobody
+ * else holds the screen: the POWER overlay and a SAVE own it outright, and a
+ * reference taken under them could swallow the REDRAW_ALL they end with. */
+bool ui_freeze_begin(void)
+{
+    bool took = false;
+    taskENTER_CRITICAL();
+    if (ui_modal_active == 0u) {
+        ui_modal_active = 1u;
+        s_freeze_drops0 = s_modal_drops;
+        took = true;
+    }
+    taskEXIT_CRITICAL();
+    if (!took) return false;
+    const uint8_t p0 = s_modal_parked;
+    for (int i = 0; i < 50 && s_modal_parked == p0; i++)   /* <= 500 ms */
+        vTaskDelay(pdMS_TO_TICKS(10));
+    return true;
+}
+
+void ui_freeze_end(void)
+{
+    ui_modal_release();
+    /* A key press (or any sender) whose repaint was dropped during the dump
+     * would otherwise leave a stale screen: hand the screen back with one
+     * full repaint, the way every other modal owner ends. Only then: a
+     * routine dump costs nothing. */
+    if (ui_modal_active == 0u && s_modal_drops != s_freeze_drops0) {
+        uint8_t cmd = DCMD_REDRAW_ALL;
+        (void)xQueueSend(xDisplayQueue, &cmd, 0);
+    }
+}
+
+
 /* Health monitor slots (assigned in main, used in task loops) */
 static int health_slot_display = -1;
 static int health_slot_input   = -1;
@@ -322,10 +367,15 @@ static uint32_t info_bar_epoch(void)
         /* State line: which channel is boxed, who owns the arrows, STOP. */
         h = redraw_epoch_mix(h, (uint32_t)active_channel | ((uint32_t)s->focus << 8)
                                 | ((uint32_t)s->running << 16));
+        /* Probe too: the state line's V/div is at the probe tip (scope_cal's
+         * registered probe source), and `fpga scope probe` changes it from
+         * the shell with nothing else moving. */
         h = redraw_epoch_mix(h, (uint32_t)s->ch1.enabled | ((uint32_t)s->ch1.vdiv_idx << 1)
-                                | ((uint32_t)s->ch1.coupling << 8));
+                                | ((uint32_t)s->ch1.coupling << 8)
+                                | ((uint32_t)s->ch1.probe << 12));
         h = redraw_epoch_mix(h, (uint32_t)s->ch2.enabled | ((uint32_t)s->ch2.vdiv_idx << 1)
-                                | ((uint32_t)s->ch2.coupling << 8));
+                                | ((uint32_t)s->ch2.coupling << 8)
+                                | ((uint32_t)s->ch2.probe << 12));
 #ifdef FEATURE_FFT
         const fft_config_t *cfg = fft_get_config();
         if (cfg)
@@ -372,10 +422,13 @@ static uint32_t scope_ui_epoch(const scope_state_t *s)
                             | ((uint32_t)s->trigger.source << 8));
     h = redraw_epoch_mix(h, (uint32_t)(uint16_t)s->trigger.level);
 
+    /* Cursor mode and selection only. The POSITIONS are not here since
+     * 2026-10-05 (F1): the compositor draws the lines per pixel and the
+     * readouts repaint on their own text hash (scope_ui_live_furniture), so
+     * a moved cursor needs no full repaint. DCMD_DRAW_SCOPE serves an arrow
+     * press incrementally when only they changed. */
     h = redraw_epoch_mix(h, (uint32_t)s->cursor.mode
                             | ((uint32_t)s->cursor.active << 4));
-    h = redraw_epoch_mix(h, ((uint32_t)s->cursor.v1_x << 16) | s->cursor.v2_x);
-    h = redraw_epoch_mix(h, ((uint32_t)s->cursor.h1_y << 16) | s->cursor.h2_y);
 
     h = redraw_epoch_mix(h, (uint32_t)math_enabled
                             | ((uint32_t)math_op         << 1)
@@ -432,22 +485,32 @@ static uint32_t siggen_ui_epoch(void)
  * layered on top (popup, cursors) forces the full path. */
 static bool scope_incremental_available(const scope_state_t *s)
 {
-#ifdef EMULATOR_BUILD
     (void)s;
+#ifdef EMULATOR_BUILD
     return false;   /* draw_scope_live_frame reads FPGA buffers */
 #else
-#ifdef FEATURE_FFT
-    if (scope_view != SCOPE_VIEW_TIME) return false;
-#endif
     /* A popup no longer disqualifies the compositor. It used to, and that is
      * what made every timebase change blank the whole screen ten times over:
      * the popup pinned the renderer to the full clear-then-redraw for its
      * entire life. draw_scope_live_frame() now steps around the popup box.
-     * Cursors still force the full path — only it draws them. */
-    return scope_acquisition_ready()
-           && s->cursor.mode == CURSOR_OFF;
+     * Cursors no longer do either (F1, 2026-10-05): the compositor draws them
+     * per pixel. The predicate itself is redraw_gate.h scope_live_ok(),
+     * host-tested. */
+#ifdef FEATURE_FFT
+    const bool time_view = (scope_view == SCOPE_VIEW_TIME);
+#else
+    const bool time_view = true;
+#endif
+    return scope_live_ok(time_view, scope_acquisition_ready());
 #endif
 }
+
+/* Live badges (UX piece 11): the incremental path repaints the measurement
+ * badges at most this often, in display ticks (4 = 200 ms = 5 Hz) — the rate
+ * the full path has always run the same measurement passes at with cursors on
+ * (SCOPE_FULL_MIN_FRAMES). See the 2026-08-14 note in draw_scope_live_frame. */
+#define SCOPE_LIVE_BADGE_FRAMES SCOPE_FULL_MIN_FRAMES
+static uint32_t s_badge_frame;
 
 /* Single scope render entry point, shared by the queue commands and the
  * periodic path so both always pick the same renderer for a given view. */
@@ -456,24 +519,32 @@ static void scope_render(uint32_t frame, redraw_action_t action)
     (void)action;
 
 #ifdef FEATURE_FFT
-    if (scope_view == SCOPE_VIEW_FFT)       { ui_scope_full_draws++;
-                                              draw_fft_screen();        return; }
-    if (scope_view == SCOPE_VIEW_SPLIT)     { ui_scope_full_draws++;
-                                              draw_split_screen(frame); return; }
-    if (scope_view == SCOPE_VIEW_WATERFALL) { ui_scope_full_draws++;
-                                              draw_waterfall_screen();  return; }
-    if (scope_view == SCOPE_VIEW_XY)        { ui_scope_full_draws++;
-                                              draw_xy_screen();         return; }
+    /* Every view draws the popup last (UX §7), the time view inside
+     * draw_scope_screen(). */
+    if (scope_view != SCOPE_VIEW_TIME) {
+        ui_scope_full_draws++;
+        if (scope_view == SCOPE_VIEW_FFT)            draw_fft_screen();
+        else if (scope_view == SCOPE_VIEW_SPLIT)     draw_split_screen(frame);
+        else if (scope_view == SCOPE_VIEW_WATERFALL) draw_waterfall_screen();
+        else                                         draw_xy_screen();
+        scope_ui_draw_view_popup();
+        return;
+    }
 #endif
 #ifndef EMULATOR_BUILD
     if (action == REDRAW_INCREMENTAL) {
         ui_scope_live_draws++;
         draw_scope_live_frame();
+        /* The badge rows: cursor readouts on their text epoch, or the
+         * measurement badges on their cadence (one dispatcher, one painter). */
+        if (scope_ui_live_furniture((frame - s_badge_frame) >= SCOPE_LIVE_BADGE_FRAMES))
+            s_badge_frame = frame;
         scope_popup_overlay_tick();
         return;
     }
 #endif
     ui_scope_full_draws++;
+    s_badge_frame = frame;          /* the full path paints the badge rows */
     draw_scope_screen(frame);
     /* The time view's bottom bar starts above SCOPE_BOT (ui.h SCOPE_BAR_TOP),
      * so the full repaint just painted grid and trace over its state line.
@@ -586,6 +657,8 @@ static void vDisplayTask(void *pvParameters)
          * everything a dropped command would have. */
         if (xQueueReceive(xDisplayQueue, &cmd, pdMS_TO_TICKS(50)) == pdTRUE) {
             if (ui_modal_active) {
+                if (cmd != DCMD_DRAW_STATUS_BAR)
+                    s_modal_drops = (uint8_t)(s_modal_drops + 1u);
                 /* A dropped SAVE must not stay claimed (the next press would
                  * read "Busy" forever) and must not vanish silently: the
                  * popup shows once the screen is handed back. */
@@ -613,12 +686,24 @@ static void vDisplayTask(void *pvParameters)
             case DCMD_DRAW_SCOPE:
                 /* Always honoured: the sender changed scope state or
                  * raised a popup. Marking the gate stops the periodic
-                 * path from immediately repeating the same paint. */
+                 * path from immediately repeating the same paint.
+                 *
+                 * Incremental when nothing the full path alone draws has
+                 * changed (F1, 2026-10-05): the epoch no longer holds the
+                 * cursor POSITIONS, so a cursor arrow press (and its
+                 * auto-repeat) or a bare popup is served by the compositor
+                 * instead of one band clear per press. Anything else in the
+                 * epoch (mode, V/div, trigger, run state, focus...) still
+                 * takes the full repaint. */
                 if (current_mode == MODE_OSCILLOSCOPE) {
-                    scope_render(frame, REDRAW_FULL);
-                    redraw_gate_mark(&scope_gate,
-                                     scope_ui_epoch(scope_state_get()),
-                                     frame, REDRAW_FULL);
+                    const scope_state_t *ssd = scope_state_get();
+                    const uint32_t ep = scope_ui_epoch(ssd);
+                    const redraw_action_t act =
+                        (scope_gate.primed && ep == scope_gate.drawn_epoch &&
+                         scope_incremental_available(ssd))
+                        ? REDRAW_INCREMENTAL : REDRAW_FULL;
+                    scope_render(frame, act);
+                    redraw_gate_mark(&scope_gate, ep, frame, act);
                 }
                 break;
             case DCMD_DRAW_METER:
@@ -645,9 +730,10 @@ static void vDisplayTask(void *pvParameters)
                 break;
 #ifdef FEATURE_FFT
             case DCMD_DRAW_FFT:
+                /* Through scope_render(), so whichever scope view is
+                 * current is drawn with its popup. (No sender today.) */
                 if (current_mode == MODE_OSCILLOSCOPE) {
-                    ui_scope_full_draws++;
-                    draw_fft_screen();
+                    scope_render(frame, REDRAW_FULL);
                     redraw_gate_mark(&scope_gate,
                                      scope_ui_epoch(scope_state_get()),
                                      frame, REDRAW_FULL);
@@ -702,6 +788,7 @@ static void vDisplayTask(void *pvParameters)
          * three seconds of paused re-arm is harmless and resumes on the
          * DCMD_REDRAW_ALL that ends every modal. */
         if (ui_modal_active) {
+            s_modal_parked = (uint8_t)(s_modal_parked + 1u);   /* ui_freeze_begin */
             frame++;
             continue;
         }
