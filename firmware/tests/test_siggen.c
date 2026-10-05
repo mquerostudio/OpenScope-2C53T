@@ -589,19 +589,15 @@ static void test_text_fits(void)
     unsigned on_px = font_px(siggen_ui_output_note(), &font_small);
     CHECK(off_px <= 150u && on_px <= 150u, "output note %u / %u px", off_px, on_px);
 
-    /* Hints at x = 4: 316 px, in both key maps and on every row. */
+    /* Hints at x = 4: SIGGEN_HINT_MAX_PX, on every row. */
     unsigned hint_max = 0;
-    siggen_ui_use_form_keys(false);
-    hint_max = font_px(siggen_ui_hint(), &font_small);
-    siggen_ui_use_form_keys(true);
     siggen_set_waveform(SIGGEN_SQUARE);            /* exposes the Duty row */
     for (int r = 0; r < SIGGEN_ROW_COUNT; r++) {
         unsigned px = font_px(siggen_ui_hint(), &font_small);
         if (px > hint_max) hint_max = px;
         siggen_ui_row_step(+1);
     }
-    siggen_ui_use_form_keys(false);
-    CHECK(hint_max <= 316u, "widest hint %u px", hint_max);
+    CHECK(hint_max <= SIGGEN_HINT_MAX_PX, "widest hint %u px", hint_max);
     printf("  widest hint %u px, output note %u/%u px (OFF/ON)\n", hint_max, off_px, on_px);
 }
 
@@ -734,7 +730,6 @@ static void test_form_rows_and_duty(void)
 {
     printf("[form] rows, duty row only with a duty cycle\n");
     init_like_main();
-    siggen_ui_use_form_keys(true);
     while (siggen_ui_row() != SIGGEN_ROW_WAVE) siggen_ui_row_step(+1);
     siggen_row_t seen[8];
     for (int i = 0; i < 5; i++) { seen[i] = siggen_ui_row(); siggen_ui_row_step(+1); }
@@ -758,7 +753,6 @@ static void test_form_digit_edit(void)
 {
     printf("[form] digit-wise frequency edit\n");
     init_like_main();
-    siggen_ui_use_form_keys(true);
     while (siggen_ui_row() != SIGGEN_ROW_FREQ) siggen_ui_row_step(+1);
     CHECK(siggen_ui_digit() == 3, "default digit is 1 kHz");
     siggen_ui_adjust(+1);
@@ -790,17 +784,243 @@ static void test_form_presets_and_toggle(void)
     CHECK(!siggen_get_config()->output_enabled && fake_dac.stops >= 1, "OK must stop the DAC");
 }
 
+/* ═══════════════════════════════════════════════════════════════════
+ * Key map (siggen_key_plan / siggen_ui_key) and its hint
+ * ═══════════════════════════════════════════════════════════════════ */
+
+typedef siggen_key_plan_t (*plan_fn_t)(button_id_t, siggen_row_t, uint8_t);
+
+static const button_id_t ALL_KEYS[] = {
+    BTN_CH1, BTN_CH2, BTN_MOVE, BTN_SELECT, BTN_TRIGGER, BTN_PRM, BTN_AUTO, BTN_SAVE,
+    BTN_MENU, BTN_UP, BTN_DOWN, BTN_LEFT, BTN_RIGHT, BTN_OK, BTN_POWER,
+};
+#define N_KEYS (sizeof ALL_KEYS / sizeof ALL_KEYS[0])
+
+static int acts(siggen_key_plan_t p)
+{
+    return p.what != SIGGEN_DO_NONE && p.what != SIGGEN_DO_REFUSE;
+}
+
+/*
+ * The checker, parameterised so the negative controls below can feed it a
+ * broken map or a broken hint and watch it object. Returns the number of
+ * problems found (0 = the map and the hint agree), printing each when `loud`.
+ *   1. Every "KEY:" token of a row's hint names a key that acts on that row.
+ *   2. L/R, UP/DN and OK are named on every row; SEL is named exactly where
+ *      it acts.
+ *   3. UP/DOWN accelerate only on Freq, Ampl and Offset; the other keys never
+ *      scale with the hold.
+ *   4. A refusal always carries a popup that fits the popup box.
+ */
+static int check_map(plan_fn_t fn, const char *(*hint)(siggen_row_t), int loud)
+{
+    int bad = 0;
+#define BAD(...) do { bad++; if (loud) { printf("  map: "); printf(__VA_ARGS__); printf("\n"); } } while (0)
+    for (int r = 0; r < SIGGEN_ROW_COUNT; r++) {
+        const siggen_row_t row = (siggen_row_t)r;
+        const char *h = hint(row);
+        static const struct { const char *tok; button_id_t a, b; } toks[] = {
+            { "L/R:", BTN_LEFT, BTN_RIGHT }, { "UP/DN:", BTN_UP, BTN_DOWN },
+            { "SEL:", BTN_SELECT, BTN_SELECT }, { "OK:", BTN_OK, BTN_OK },
+            { "PRM:", BTN_PRM, BTN_PRM }, { "MENU:", BTN_MENU, BTN_MENU },
+            { "TRIG:", BTN_TRIGGER, BTN_TRIGGER }, { "MOVE:", BTN_MOVE, BTN_MOVE },
+            { "AUTO:", BTN_AUTO, BTN_AUTO }, { "SAVE:", BTN_SAVE, BTN_SAVE },
+            { "CH1:", BTN_CH1, BTN_CH1 }, { "CH2:", BTN_CH2, BTN_CH2 },
+        };
+        for (unsigned t = 0; t < sizeof toks / sizeof toks[0]; t++) {
+            const int named = strstr(h, toks[t].tok) != NULL;
+            const int act = acts(fn(toks[t].a, row, 1)) && acts(fn(toks[t].b, row, 1));
+            if (named && !act)
+                BAD("row %d: hint names %s but the map refuses it (\"%s\")", r, toks[t].tok, h);
+        }
+        if (!strstr(h, "L/R:") || !strstr(h, "UP/DN:") || !strstr(h, "OK:"))
+            BAD("row %d: hint must name L/R, UP/DN and OK (\"%s\")", r, h);
+        if (acts(fn(BTN_SELECT, row, 1)) != (strstr(h, "SEL:") != NULL))
+            BAD("row %d: SEL named %d, acts %d", r, strstr(h, "SEL:") != NULL,
+                acts(fn(BTN_SELECT, row, 1)));
+        /* A hint token every unknown "XX:" would slip past the table above:
+         * count colons and tokens. */
+        int colons = 0, known = 0;
+        for (const char *c = h; *c; c++) if (*c == ':') colons++;
+        for (unsigned t = 0; t < sizeof toks / sizeof toks[0]; t++)
+            if (strstr(h, toks[t].tok)) known++;
+        if (colons != known) BAD("row %d: hint has a key token the checker does not know (\"%s\")", r, h);
+
+        static const uint8_t accels[] = { 0, 1, 2, 5, 10 };
+        for (unsigned a = 0; a < sizeof accels; a++) {
+            const int k = accels[a] ? accels[a] : 1;
+            for (unsigned i = 0; i < N_KEYS; i++) {
+                siggen_key_plan_t p = fn(ALL_KEYS[i], row, accels[a]);
+                siggen_key_plan_t p1 = fn(ALL_KEYS[i], row, 1);
+                const int vert = (ALL_KEYS[i] == BTN_UP || ALL_KEYS[i] == BTN_DOWN);
+                if (vert) {
+                    const int dir = (ALL_KEYS[i] == BTN_UP) ? 1 : -1;
+                    const int want = siggen_row_accelerates(row) ? dir * k : dir;
+                    if (p.what != SIGGEN_DO_ADJUST || p.delta != want)
+                        BAD("row %d accel %d key %d: what %u delta %d, want ADJUST %d", r,
+                            accels[a], (int)ALL_KEYS[i], p.what, p.delta, want);
+                } else if (p.what != p1.what || p.delta != p1.delta) {
+                    BAD("row %d key %d scales with the hold", r, (int)ALL_KEYS[i]);
+                }
+                if (p.what == SIGGEN_DO_REFUSE &&
+                    (p.why == NULL || p.why[0] == '\0' || font_px(p.why, &font_medium) > 192u))
+                    BAD("row %d key %d: refusal without a popup that fits", r, (int)ALL_KEYS[i]);
+            }
+        }
+    }
+#undef BAD
+    return bad;
+}
+
+static const char *real_hint(siggen_row_t row)
+{
+    siggen_set_waveform(SIGGEN_SQUARE);            /* every row exists */
+    for (int i = 0; i < SIGGEN_ROW_COUNT && siggen_ui_row() != row; i++) siggen_ui_row_step(+1);
+    return siggen_ui_hint();
+}
+
+/* Negative controls: each must make the checker object. */
+static siggen_key_plan_t broken_accel_wave(button_id_t b, siggen_row_t row, uint8_t accel)
+{
+    siggen_key_plan_t p = siggen_key_plan(b, row, accel);
+    if (row == SIGGEN_ROW_WAVE && p.what == SIGGEN_DO_ADJUST) p.delta = (int8_t)(p.delta * (accel ? accel : 1));
+    return p;
+}
+static siggen_key_plan_t broken_no_accel(button_id_t b, siggen_row_t row, uint8_t accel)
+{
+    (void)accel;
+    return siggen_key_plan(b, row, 1);
+}
+static siggen_key_plan_t broken_swapped(button_id_t b, siggen_row_t row, uint8_t accel)
+{
+    /* The menu-grammar map (UP/DN row, L/R value) against this hint. */
+    button_id_t m = b == BTN_UP ? BTN_LEFT : b == BTN_DOWN ? BTN_RIGHT :
+                    b == BTN_LEFT ? BTN_DOWN : b == BTN_RIGHT ? BTN_UP : b;
+    return siggen_key_plan(m, row, accel);
+}
+static siggen_key_plan_t broken_silent_refusal(button_id_t b, siggen_row_t row, uint8_t accel)
+{
+    siggen_key_plan_t p = siggen_key_plan(b, row, accel);
+    if (b == BTN_MOVE) p.why = NULL;
+    return p;
+}
+static const char *broken_hint_sel(siggen_row_t row)
+{
+    (void)row;
+    return "L/R:Field  UP/DN:Wave  SEL:Next digit  OK:Output";   /* SEL on every row */
+}
+static const char *broken_hint_unknown(siggen_row_t row)
+{
+    (void)row;
+    return "L/R:Field  UP/DN:Wave  HOLD:Fast  OK:Output";
+}
+
+static void test_key_map(void)
+{
+    printf("[keys] L/R field, UP/DN value (accelerated where it should), hint agrees\n");
+    init_like_main();
+    CHECK(check_map(siggen_key_plan, real_hint, 1) == 0, "the shipped map and hint disagree");
+
+    init_like_main();
+    CHECK(check_map(broken_accel_wave, real_hint, 0) > 0, "NEG: an accelerated Wave rung passed");
+    CHECK(check_map(broken_no_accel, real_hint, 0) > 0, "NEG: a map without acceleration passed");
+    CHECK(check_map(broken_swapped, real_hint, 0) > 0, "NEG: the swapped map passed");
+    CHECK(check_map(broken_silent_refusal, real_hint, 0) > 0, "NEG: a silent refusal passed");
+    CHECK(check_map(siggen_key_plan, broken_hint_sel, 0) > 0, "NEG: SEL named where it refuses passed");
+    CHECK(check_map(siggen_key_plan, broken_hint_unknown, 0) > 0, "NEG: an unknown token passed");
+
+    /* POWER is never the generator's: the general switch keeps it. */
+    CHECK(siggen_key_plan(BTN_POWER, SIGGEN_ROW_FREQ, 1).what == SIGGEN_DO_NONE, "POWER taken");
+    CHECK(siggen_key_plan(BTN_MENU, SIGGEN_ROW_AMPL, 1).what == SIGGEN_DO_MENU, "MENU");
+    CHECK(siggen_key_plan(BTN_OK, SIGGEN_ROW_WAVE, 1).what == SIGGEN_DO_OUTPUT, "OK");
+    CHECK(siggen_key_plan(BTN_PRM, SIGGEN_ROW_WAVE, 1).what == SIGGEN_DO_PRESET, "PRM");
+}
+
+/* siggen_ui_key() drives the model the way the input task does. */
+static void test_ui_key_effects(void)
+{
+    printf("[keys] siggen_ui_key effects on the model and the DAC\n");
+    const char *pop = "x";
+    init_like_main();
+    while (siggen_ui_row() != SIGGEN_ROW_FREQ) siggen_ui_row_step(+1);
+
+    /* RIGHT: next field, nothing else moves. */
+    uint32_t f0 = siggen_get_freq_dhz();
+    uint32_t e0 = siggen_ui_view_epoch();
+    CHECK(siggen_ui_key(BTN_RIGHT, 10, &pop) == SIGGEN_KEY_DRAW && pop == NULL, "RIGHT draws");
+    CHECK(siggen_ui_row() == SIGGEN_ROW_AMPL, "RIGHT from Freq -> Ampl, at %d", siggen_ui_row());
+    CHECK(siggen_get_freq_dhz() == f0, "RIGHT changed the frequency");
+    CHECK(siggen_ui_view_epoch() != e0, "a field move must move the view epoch");
+    CHECK(siggen_ui_key(BTN_LEFT, 1, &pop) == SIGGEN_KEY_DRAW && siggen_ui_row() == SIGGEN_ROW_FREQ,
+          "LEFT back to Freq");
+
+    /* UP on the kHz digit: x1 then held x5. */
+    siggen_ui_key(BTN_UP, 1, &pop);
+    CHECK(siggen_get_freq_dhz() == 20000u, "UP x1: 2 kHz, got %u dHz", (unsigned)siggen_get_freq_dhz());
+    siggen_ui_key(BTN_UP, 5, &pop);
+    CHECK(siggen_get_freq_dhz() == 70000u, "UP x5: 7 kHz, got %u dHz", (unsigned)siggen_get_freq_dhz());
+    siggen_ui_key(BTN_UP, 10, &pop);
+    CHECK(siggen_get_freq_dhz() == 170000u, "UP x10 carries: 17 kHz, got %u", (unsigned)siggen_get_freq_dhz());
+    siggen_ui_key(BTN_UP, 10, &pop);
+    CHECK(siggen_get_freq_dhz() == 250000u, "saturates at 25 kHz, got %u", (unsigned)siggen_get_freq_dhz());
+    siggen_ui_key(BTN_DOWN, 1, &pop);
+    CHECK(siggen_get_freq_dhz() == 240000u, "DOWN x1: 24 kHz, got %u", (unsigned)siggen_get_freq_dhz());
+
+    /* Ampl: -0.1 V x1, -0.5 V held x5. */
+    siggen_ui_key(BTN_RIGHT, 1, &pop);
+    siggen_ui_key(BTN_DOWN, 1, &pop);
+    CHECK(fabsf(siggen_get_config()->amplitude_vpp - 3.2f) < 1e-4f, "Ampl DOWN x1: %.3f",
+          (double)siggen_get_config()->amplitude_vpp);
+    siggen_ui_key(BTN_DOWN, 5, &pop);
+    CHECK(fabsf(siggen_get_config()->amplitude_vpp - 2.7f) < 1e-4f, "Ampl DOWN x5: %.3f",
+          (double)siggen_get_config()->amplitude_vpp);
+
+    /* Offset: +0.05 V x1, +0.5 V held x10. */
+    siggen_ui_key(BTN_RIGHT, 1, &pop);
+    CHECK(siggen_ui_row() == SIGGEN_ROW_OFFSET, "Offset row");
+    siggen_ui_key(BTN_UP, 1, &pop);
+    siggen_ui_key(BTN_UP, 10, &pop);
+    CHECK(fabsf(siggen_get_config()->offset_v - 0.55f) < 1e-4f, "Offset +0.05 +0.5: %.3f",
+          (double)siggen_get_config()->offset_v);
+
+    /* Sine: no Duty row, RIGHT wraps to Wave; a held UP there moves one rung. */
+    siggen_ui_key(BTN_RIGHT, 1, &pop);
+    CHECK(siggen_ui_row() == SIGGEN_ROW_WAVE, "sine: RIGHT from Offset wraps to Wave");
+    siggen_ui_key(BTN_UP, 10, &pop);
+    CHECK(siggen_get_config()->waveform == SIGGEN_SQUARE, "held UP on Wave: one rung, got %d",
+          (int)siggen_get_config()->waveform);
+    siggen_ui_key(BTN_LEFT, 1, &pop);
+    CHECK(siggen_ui_row() == SIGGEN_ROW_DUTY, "square: LEFT from Wave wraps to Duty");
+    siggen_ui_key(BTN_UP, 10, &pop);
+    CHECK(siggen_get_config()->duty_cycle_pct == 60, "held UP on Duty: one rung, got %u",
+          (unsigned)siggen_get_config()->duty_cycle_pct);
+
+    /* OK really starts and stops the DAC, with the parameters now set. */
+    unsigned starts = fake_dac.starts;
+    CHECK(siggen_ui_key(BTN_OK, 1, &pop) == SIGGEN_KEY_DRAW, "OK draws");
+    CHECK(siggen_get_config()->output_enabled && fake_dac.starts == starts + 1, "OK must start the DAC");
+    siggen_ui_key(BTN_UP, 1, &pop);                  /* Duty 70 % while ON */
+    CHECK(fake_dac.starts == starts + 2, "a change while ON must restart the DAC");
+    siggen_ui_key(BTN_OK, 1, &pop);
+    CHECK(!siggen_get_config()->output_enabled, "OK must stop the DAC");
+
+    /* A refused key changes nothing and says why. */
+    uint32_t e1 = siggen_ui_view_epoch(), s1 = siggen_summary_epoch();
+    CHECK(siggen_ui_key(BTN_TRIGGER, 1, &pop) == SIGGEN_KEY_POPUP && pop && pop[0], "TRIGGER refuses");
+    CHECK(siggen_ui_view_epoch() == e1 && siggen_summary_epoch() == s1, "a refusal changed something");
+    CHECK(siggen_ui_key(BTN_SELECT, 1, &pop) == SIGGEN_KEY_POPUP && pop, "SEL off the Freq row refuses");
+    CHECK(siggen_ui_key(BTN_MENU, 1, &pop) == SIGGEN_KEY_MENU, "MENU opens the menu");
+    CHECK(siggen_ui_key(BTN_POWER, 1, &pop) == SIGGEN_KEY_NOT_MINE, "POWER is not the generator's");
+}
+
 static void test_form_hints(void)
 {
-    printf("[form] hint describes the active key map\n");
+    printf("[form] hint follows the focused field\n");
     init_like_main();
-    siggen_ui_use_form_keys(false);
-    CHECK(strstr(siggen_ui_hint(), "UP/DN amp") != NULL, "legacy hint: %s", siggen_ui_hint());
-    CHECK(strstr(siggen_ui_hint(), "OK out") != NULL, "legacy hint OK: %s", siggen_ui_hint());
-    siggen_ui_use_form_keys(true);
     while (siggen_ui_row() != SIGGEN_ROW_FREQ) siggen_ui_row_step(+1);
-    CHECK(strstr(siggen_ui_hint(), "digit") != NULL, "freq hint: %s", siggen_ui_hint());
-    siggen_ui_use_form_keys(false);
+    CHECK(strstr(siggen_ui_hint(), "SEL:Next digit") != NULL, "freq hint: %s", siggen_ui_hint());
+    siggen_ui_row_step(+1);
+    CHECK(strstr(siggen_ui_hint(), "SEL:") == NULL, "ampl hint offers SEL: %s", siggen_ui_hint());
 }
 
 int main(void)
@@ -832,6 +1052,8 @@ int main(void)
     test_form_digit_edit();
     test_form_presets_and_toggle();
     test_form_hints();
+    test_key_map();
+    test_ui_key_effects();
     printf("=== %d checks, %d failed ===\n", checks, tests_failed);
     return tests_failed ? 1 : 0;
 }

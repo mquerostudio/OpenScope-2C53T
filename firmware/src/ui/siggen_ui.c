@@ -74,15 +74,15 @@ static void draw_preview(const theme_t *th, uint16_t n)
 
 static void draw_label(const theme_t *th, siggen_row_t r, const char *text)
 {
-    bool focus = siggen_ui_form_keys() && siggen_ui_row() == r;
+    bool focus = siggen_ui_row() == r;
     uint16_t y = (uint16_t)(row_y(r) + 2u);
     if (focus) font_draw_string(2, y, ">", th->highlight, th->background, &font_small);
     font_draw_string(LABEL_X, y, text, focus ? th->highlight : th->text_secondary,
                      th->background, &font_small);
 }
 
-/* "01000.0 Hz" with dim leading zeros and, in form mode, the edited digit
- * underlined. Digit positions are fixed so the cursor never jumps. */
+/* "01000.0 Hz" with dim leading zeros and, with the focus on Freq, the
+ * digit UP/DOWN change underlined. Digit positions are fixed so the cursor never jumps. */
 static void draw_freq_value(const theme_t *th)
 {
     uint32_t dhz = siggen_get_freq_dhz();
@@ -91,7 +91,7 @@ static void draw_freq_value(const theme_t *th)
     for (int i = 5; i >= 0; i--) { digits[i] = (char)('0' + v % 10u); v /= 10u; }
     digits[6] = '\0';
 
-    bool cursor = siggen_ui_form_keys() && siggen_ui_row() == SIGGEN_ROW_FREQ;
+    bool cursor = siggen_ui_row() == SIGGEN_ROW_FREQ;
     int sel = 4 - siggen_ui_digit();             /* exp10 4 -> index 0 ... -1 -> 5 */
     uint16_t x = VALUE_X, y = row_y(SIGGEN_ROW_FREQ);
     bool leading = true;

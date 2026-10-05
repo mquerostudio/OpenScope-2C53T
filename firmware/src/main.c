@@ -50,6 +50,8 @@ extern void system_clock_config(void);
 #include "fault.h"
 #include "safe_mode.h"
 #include "redraw_gate.h"
+#include "siggen_ui.h"
+#include "mode_popup.h"
 #include "scope_mask.h"
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -288,6 +290,8 @@ volatile uint32_t ui_siggen_skipped    = 0;
 
 static redraw_gate_t scope_gate  = { 0, 0, 0, false, false };
 static redraw_gate_t siggen_gate = { 0, 0, 0, false, false };
+/* A popup is up over the generator or the meter (mode_popup.h). */
+static bool mode_popup_shown;
 
 /* Hash of everything draw_scope_screen()/draw_fft_screen()/
  * draw_waterfall_screen() read out of program state. Sample data is NOT
@@ -329,7 +333,14 @@ static uint32_t info_bar_epoch(void)
                                     | ((uint32_t)cfg->max_hold << 24));
 #endif
     } else if (current_mode == MODE_MULTIMETER) {
+        /* The meter's hint (layout, fuse page) rides in ui_hint_now() above. */
         h = redraw_epoch_mix(h, (uint32_t)meter_submode);
+    } else if (current_mode == MODE_SIGNAL_GEN) {
+        /* The generator summary (siggen_format_summary): waveform, ACTUAL
+         * frequency, amplitude, ON/OFF read through the driver. Without it
+         * the bar kept "OFF" after OK and the old frequency after a change
+         * (docs/ux-phase-1/siggen.md section 5). */
+        h = redraw_epoch_mix(h, siggen_summary_epoch());
     }
     return h;
 }
@@ -410,6 +421,9 @@ static uint32_t siggen_ui_epoch(void)
     h = redraw_epoch_mix_f(h, c->frequency_hz);
     h = redraw_epoch_mix_f(h, c->amplitude_vpp);
     h = redraw_epoch_mix_f(h, c->offset_v);
+    /* Focus field and frequency digit (siggen_form.c): not in the config, so
+     * without this a field or digit move was gated out as "nothing changed". */
+    h = redraw_epoch_mix(h, siggen_ui_view_epoch());
     return h;
 }
 
@@ -793,10 +807,25 @@ static void vDisplayTask(void *pvParameters)
                     scope_render(frame, act);
             }
         } else if (current_mode == MODE_SIGNAL_GEN) {
-            /* Siggen UI is static: no animation, no live data. It is
-             * drawn only from queue commands, and those are gated on the
-             * siggen epoch above, so a settled generator screen costs
-             * zero LCD writes per tick. */
+            /* Siggen UI is static: no animation, no live data. A settled
+             * generator screen costs zero LCD writes per tick: the panel is
+             * repainted only when its epoch moves, from a key's
+             * DCMD_DRAW_SIGGEN or, here, from a change made elsewhere (the
+             * `siggen` shell command, which has no display queue). A popup
+             * (UX piece 17, mode_popup.h) is ticked here, and the panel is
+             * repainted once when it ends; a key that repaints the panel
+             * meanwhile takes the box down early, like dismissing it. */
+            const mode_popup_step_t ps = mode_popup_step(scope_popup_active(),
+                                                         &mode_popup_shown);
+            if (ps == MODE_POPUP_TICK) {
+                scope_popup_overlay_tick();
+            } else if (ps == MODE_POPUP_ERASE ||
+                       (siggen_gate.primed && siggen_ui_epoch() != siggen_gate.drawn_epoch)) {
+                ui_siggen_full_draws++;
+                draw_siggen_screen(frame);
+                redraw_gate_mark(&siggen_gate, siggen_ui_epoch(),
+                                 frame, REDRAW_FULL);
+            }
         } else if (current_mode == MODE_MULTIMETER) {
             /* Redraw the meter when the visible reading changes, when the
              * submode changes, or when a debug/animated panel explicitly
@@ -805,13 +834,27 @@ static void vDisplayTask(void *pvParameters)
             static uint32_t last_meter_update = 0xFFFFFFFFu;
             static uint32_t last_meter_frame  = 0;
             static uint8_t  last_meter_submode = 0xFFu;
+            /* A popup (UX piece 17, mode_popup.h): tick it, hold the reading
+             * still under it (a meter draw clears the rows the box sits on),
+             * and repaint the whole content area once when it ends. */
+            const mode_popup_step_t ps = mode_popup_step(scope_popup_active(),
+                                                         &mode_popup_shown);
+            if (ps == MODE_POPUP_TICK) {
+                scope_popup_overlay_tick();
+            } else if (ps == MODE_POPUP_ERASE) {
+                meter_screen_invalidate();
+                draw_meter_screen();
+                last_meter_update = meter_screen_last_reading_display_update;
+                last_meter_frame  = frame;
+                last_meter_submode = meter_submode;
+            }
             uint32_t uc = meter_reading.display_update_count;
             bool auto_select_running = meter_autoselect_is_running();
             bool submode_changed = (meter_submode != last_meter_submode);
             bool enough_time = (frame - last_meter_frame) >= 5;  /* 20Hz loop -> max 4Hz redraw */
             bool periodic_due = meter_screen_needs_periodic_redraw() &&
                                 ((frame - last_meter_frame) >= 20);
-            if (!auto_select_running &&
+            if (!auto_select_running && ps == MODE_POPUP_IDLE &&
                 (submode_changed || ((uc != last_meter_update) && enough_time) ||
                  periodic_due)) {
                 draw_meter_screen();

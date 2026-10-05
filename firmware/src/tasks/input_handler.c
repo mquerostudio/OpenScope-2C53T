@@ -13,7 +13,10 @@
  *      proposal 2026-10-02, section 2 (arrows = V/div and time/div unless a
  *      function key borrowed them; the bottom bar and the hint strip say who
  *      has them).
- *   4. Everything else (spectrum/XY views, meter, generator): the switch.
+ *   4. The signal generator and the meter: siggen_key() / meter_key() below,
+ *      which run the pure key maps of siggen_form.c and meter_keys.c. Keys
+ *      they do not own (POWER; AUTO and SAVE in the meter) fall through.
+ *   5. Everything else (spectrum/XY views): the switch.
  */
 
 #include "../ui/scope_mask.h"
@@ -25,6 +28,9 @@
 #include "scope_cal.h"
 #include "../ui/scope_timebase.h"
 #include "signal_gen.h"
+#include "siggen_ui.h"
+#include "meter_ui.h"
+#include "meter_keys.h"
 #include "theme.h"
 #include "math_channel.h"
 #include "component_test.h"
@@ -490,6 +496,107 @@ static uint8_t scope_time_key(button_id_t b, scope_state_t *ss)
 }
 
 /* ═══════════════════════════════════════════════════════════════════
+ * Signal generator and meter key maps (UX phase 1 binding)
+ * ═══════════════════════════════════════════════════════════════════ */
+
+/* What siggen_key() / meter_key() return besides a display command. */
+#define KEY_NOT_MINE   0xFEu   /* route to the general switch (POWER; the
+                                * meter's AUTO and SAVE)                     */
+#define KEY_NO_REDRAW  0xFFu   /* handled; nothing to repaint: a popup, which
+                                * the display task ticks (mode_popup.h)      */
+
+/* The generator: siggen_form.c's map. LEFT/RIGHT field, UP/DOWN value (held:
+ * x2/x5/x10 on Freq, Ampl, Offset), SELECT frequency digit, OK output,
+ * PRM frequency preset, MENU menu; every other key says why it does nothing. */
+static uint8_t siggen_key(button_id_t b)
+{
+    /* The hold multiplier, read first: nothing between the dequeue and here
+     * can block, so the latch still holds this event's ordinal
+     * (button_scan.h). A remote/injected press reads 0, i.e. x1. */
+    const uint8_t k = button_accel_step(button_event_repeats(b));
+    const char *popup = NULL;
+
+    switch (siggen_ui_key(b, k, &popup)) {
+    case SIGGEN_KEY_MENU:
+        open_menu_at(UI_MENU_AT_TOP);
+        return DCMD_REDRAW_ALL;
+    case SIGGEN_KEY_DRAW:
+        /* DCMD_DRAW_SIGGEN, not DCMD_REDRAW_ALL: the panel owns rows
+         * 16..223 and repaints them itself, and the display task gates it on
+         * the settings (and the focus) actually moving. The info bar follows
+         * through main.c's info_bar_epoch() (siggen_summary_epoch). */
+        return DCMD_DRAW_SIGGEN;
+    case SIGGEN_KEY_POPUP:
+        if (popup != NULL) scope_show_popup(popup);
+        return KEY_NO_REDRAW;
+    default:
+        return KEY_NOT_MINE;
+    }
+}
+
+/* The meter: meter_keys.c's map. */
+static uint8_t meter_key(button_id_t b)
+{
+    const meter_key_plan_t p = meter_key_plan(b, meter_layout, fuse_view);
+
+    switch (p.what) {
+    case METER_DO_MENU:
+        open_menu_at(UI_MENU_AT_TOP);
+        return DCMD_REDRAW_ALL;
+
+    case METER_DO_FUNCTION: {
+        /* Steps over the functions this build cannot select (NOT IN BUILD),
+         * runs the transition and BLOCKS this task for it (~1.4 s, up to
+         * ~5 s on a wake timeout); refuses during AUTO, during another
+         * task's transition, and for keys queued during the previous change
+         * (meter_ui.h, meter_fn_key_gate). A refusal says why, except a
+         * dropped stale repeat, whose text is "". */
+        const meter_fn_key_t r = meter_ui_change_function(p.dir);
+        if (r == METER_FN_KEY_ACCEPT)
+            return DCMD_DRAW_METER;
+        const char *t = meter_fn_key_text(r);
+        if (t[0] != '\0') scope_show_popup(t);
+        return KEY_NO_REDRAW;
+    }
+
+    case METER_DO_FUSE_TYPE:
+        if (p.dir > 0) fuse_next_type(); else fuse_prev_type();
+        return DCMD_DRAW_METER;
+    case METER_DO_FUSE_RATING:
+        if (p.dir > 0) fuse_next_rating(); else fuse_prev_rating();
+        return DCMD_DRAW_METER;
+    case METER_DO_FUSE_PAGE:
+        fuse_cycle_view();
+        return DCMD_DRAW_METER;
+
+    case METER_DO_REL:
+        /* "REL on" / "REL off" / "REL: no reading" / "REL: n/a here"; the
+         * REL tag on the screen is the lasting state. */
+        scope_show_popup(meter_rel_result_text(meter_ui_rel_toggle()));
+        return DCMD_DRAW_METER;
+    case METER_DO_HOLD:
+        meter_toggle_hold();           /* the HOLD tag on screen */
+        return DCMD_DRAW_METER;
+    case METER_DO_CLEAR:
+        /* The Full view of DC/AC volts shows no MIN/MAX (the wave panel
+         * takes their place), so say it happened. */
+        meter_reset_minmaxavg();
+        scope_show_popup("Stats cleared");
+        return DCMD_DRAW_METER;
+    case METER_DO_VIEW:
+        meter_layout = meter_next_layout(meter_layout);
+        return DCMD_DRAW_METER;
+
+    case METER_DO_REFUSE:
+        scope_show_popup(p.why);
+        return KEY_NO_REDRAW;
+
+    default:
+        return KEY_NOT_MINE;
+    }
+}
+
+/* ═══════════════════════════════════════════════════════════════════
  * Main button dispatcher
  * ═══════════════════════════════════════════════════════════════════ */
 
@@ -533,6 +640,22 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
         cmd = scope_time_key(button, ss);
         send_cmd(dq, cmd);
         goto persist;
+    }
+
+    /* The generator and the meter have their own key maps (above). */
+    if (button != BTN_POWER &&
+        (current_mode == MODE_SIGNAL_GEN || current_mode == MODE_MULTIMETER)) {
+        const uint8_t r = (current_mode == MODE_SIGNAL_GEN) ? siggen_key(button)
+                                                            : meter_key(button);
+        if (r != KEY_NOT_MINE) {
+            if (r == KEY_NO_REDRAW) {
+                cmd = 0;                /* "0 if none", input_handler.h */
+            } else {
+                cmd = r;
+                send_cmd(dq, cmd);
+            }
+            goto persist;
+        }
     }
 
     switch (button) {

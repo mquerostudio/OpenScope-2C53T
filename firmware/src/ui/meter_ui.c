@@ -40,6 +40,7 @@
 #include "meter_stats.h"
 #include "meter_tier.h"
 #include "meter_ui.h"
+#include "meter_keys.h"
 #include "shared_mem.h"
 #include "at32f403a_407.h"
 #include "FreeRTOS.h"
@@ -1585,6 +1586,28 @@ static void draw_meter_indicators(const theme_t *th, uint8_t mode,
 }
 
 /*
+ * "Why?" for a tagged function (design doc principle 4: a value the screen
+ * does not vouch for says what is missing). The tag (UNVERIFIED / NOT
+ * DECODED) sits in the indicator row; its reason, meter_tier.c's one line,
+ * goes on the Full view's free bottom row, 209..220 (the voltage wave panel
+ * ends at 198, MIN/MAX/AVG at ~177). It is static per function, so it is
+ * drawn on a full clear only, and every function change is one (the mode
+ * term of full_clear). Chart and Stats use that row for their axis labels,
+ * so there it is the tag alone. The widest line is 276 px in font_small
+ * ("NOT IN BUILD: ...", which no key can reach; the reachable widest is
+ * "NOT DECODED: ...", 270 px), tests/test_meter_keys.c.
+ */
+static void draw_meter_why(const theme_t *th, uint8_t mode)
+{
+    char line[METER_WHY_LINE_MAX];
+    if (meter_why_line(line, sizeof line, meter_ui_submode_tag(mode),
+                       meter_ui_submode_why(mode)) > 0) {
+        font_draw_string(4, METER_BOTTOM - 13, line, th->text_secondary,
+                         th->background, &font_small);
+    }
+}
+
+/*
  * Fuse layout. fuse_ui.c takes millivolts: meter_fuse_input_mv() (meter_rel.c,
  * host-tested) hands it the live DC volts reading in mV, and nothing else.
  * Otherwise the screen says what it needs instead of computing a current
@@ -1795,6 +1818,7 @@ void draw_meter_screen(void)
         draw_meter_full(m, mode, &reading, current_val, value_str,
                         unit_override, bar_pct, continuity_short,
                         full_clear);
+        if (full_clear && !continuity_flash) draw_meter_why(th, mode);
         break;
     }
 

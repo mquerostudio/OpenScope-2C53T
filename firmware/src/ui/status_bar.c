@@ -15,6 +15,9 @@
 #include "menu.h"
 #include "hints.h"
 #include "scope_mask.h"
+#include "meter_keys.h"
+#include "siggen_ui.h"
+#include "signal_gen.h"
 #include "at32f403a_407.h"
 #include <stdio.h>
 #include <string.h>
@@ -146,6 +149,15 @@ static uint8_t current_view(void)
 
 const char *ui_hint_now(void)
 {
+    /* The meter and the generator keep their own key maps and hints
+     * (meter_keys.c, siggen_form.c); returning them here keeps one answer to
+     * "what do the keys do now" for the screen, the info-bar epoch (main.c
+     * mixes this address) and a remote client. */
+    if (current_mode == MODE_MULTIMETER)
+        return meter_key_hint(meter_layout, fuse_view);
+    if (current_mode == MODE_SIGNAL_GEN)
+        return siggen_ui_hint();
+
     hint_ctx_t c;
     memset(&c, 0, sizeof c);
     c.mode = (uint8_t)current_mode;
@@ -311,20 +323,37 @@ void draw_info_bar(void)
 #endif
         break;
     }
-    case MODE_MULTIMETER:
-        font_draw_string(4, LCD_HEIGHT - 14, meter_submode_name(meter_submode),
-                         th->ch1, ib, &font_small);
-        font_draw_string(140, LCD_HEIGHT - 14, "<L/R>",
-                         th->text_secondary, ib, &font_small);
-        font_draw_string(200, LCD_HEIGHT - 14, "Auto Range",
-                         th->success, ib, &font_small);
+    case MODE_MULTIMETER: {
+        /* The function's name and the meter's hint strip: the keys that act
+         * on this view, from the same table as the key map (meter_keys.c).
+         * "Auto Range" used to sit here for every function, and "<L/R>"; the
+         * range is drawn on the meter screen itself where it applies
+         * (meter_ui_range_text), and the hint says what L/R does. Widths:
+         * name <= 67 px, hint <= METER_HINT_MAX_PX (tests/test_meter_keys.c). */
+        const char *name = meter_submode_name(meter_submode);
+        const char *hint = meter_key_hint(meter_layout, fuse_view);
+        font_draw_string(4, LCD_HEIGHT - 14, name, th->ch1, ib, &font_small);
+        /* Never over the name: a longer name added later costs the hint. */
+        if (4u + font_string_width(name, &font_small) + 6u +
+            font_string_width(hint, &font_small) <= LCD_WIDTH - 2u)
+            font_draw_string_right(LCD_WIDTH - 2, LCD_HEIGHT - 14, hint,
+                                   th->text_secondary, ib, &font_small);
         break;
-    case MODE_SIGNAL_GEN:
-        font_draw_string(4, LCD_HEIGHT - 14, "Sine 1.000kHz",
-                         th->ch1, ib, &font_small);
-        font_draw_string(200, LCD_HEIGHT - 14, "3.3Vpp",
-                         th->success, ib, &font_small);
+    }
+    case MODE_SIGNAL_GEN: {
+        /* What the generator is set to: waveform, the ACTUAL frequency, "~"
+         * volts, ON/OFF (siggen_format_summary; this used to be a literal
+         * "Sine 1.000kHz" / "3.3Vpp"). Widest 188 px (tests/test_siggen.c).
+         * Kept fresh by main.c's info_bar_epoch(), which mixes
+         * siggen_summary_epoch(). The key hint is the panel's own line just
+         * above (siggen_ui.c). */
+        char sb[SIGGEN_SUMMARY_MAX];
+        if (siggen_format_summary(sb, (int)sizeof sb) > 0)
+            font_draw_string(4, LCD_HEIGHT - 14, sb,
+                             siggen_get_config()->output_enabled ? th->success : th->ch1,
+                             ib, &font_small);
         break;
+    }
     case MODE_SETTINGS: {
         /* "MENU/SELECT to navigate" was here: navigation was UP/DOWN/OK. */
         const char *h = ui_hint_now();
