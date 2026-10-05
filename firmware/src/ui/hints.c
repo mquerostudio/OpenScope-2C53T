@@ -12,7 +12,7 @@
 
 enum {
     /* scope, time view */
-    H_BASE_RUN, H_BASE_STOP, H_TRIG,
+    H_BASE_RUN, H_BASE_STOP, H_TRIG, H_AUTOSET,
     H_CUR_TIME, H_CUR_VOLTS,
     H_MASK, H_MASK_HOLD,
     /* scope, other views */
@@ -32,7 +32,12 @@ enum {
 static const char *const k_hints[H_COUNT] = {
     /* Base state: UP/DN = V/div of the highlighted channel and L/R = time/div
      * are on the state line just above (both boxed), so the strip spends its
-     * room on the keys whose meaning is not printed on them. */
+     * room on the keys whose meaning is not printed on them. AUTO (autoset)
+     * and SAVE (screenshot) do what is printed on them and each answers with
+     * a popup, so they are not repeated here: this line is 302 of 316 px,
+     * and adding "AUTO:Set" makes it 340 px even with single spaces
+     * (binder A, 2026-10-05; the TRIG item is the one that borrows the
+     * arrows, so it stays). */
     [H_BASE_RUN]   = "SEL:Meas  MOVE:Cursor  PRM:Disp  TRIG:Level  OK:Stop",
     /* STOP does not pan/zoom the record yet (input_handler.c, piece 6): the
      * arrows keep their base meaning, and the strip says so rather than
@@ -41,6 +46,11 @@ static const char *const k_hints[H_COUNT] = {
     /* "OK:Mode" sits under the boxed trigger-mode item of the state line;
      * "OK:Trig mode" is 317 px, one over the line. */
     [H_TRIG]       = "UP/DN:Level  L/R:Position  OK:Mode  TRIG/MENU:Done",
+    /* AUTO is running (input_handler.c, scope_autoset_run.h): every key --
+     * AUTO and MENU too -- cancels it and gives the user's settings back,
+     * and does nothing else (POWER keeps its meaning after the cancel).
+     * Wins over any focus and over STOP. */
+    [H_AUTOSET]    = "AUTO running  any key:Cancel",
     /* Cursor focus: both pairs move the cursor along its own axis — the
      * matching pair 4 px, the other pair 1 px (input_handler.c
      * scope_cursor_arrow); OK picks the next cursor; MOVE the next mode;
@@ -55,8 +65,10 @@ static const char *const k_hints[H_COUNT] = {
      * stop-on-fail; the popup reports the tolerance the mask acknowledged. */
     [H_MASK]       = "UP/DN:Tol V  L/R:Tol H  SEL:Stop on fail  MENU:Done",
     /* Stop-on-fail is holding a failed record: OK resumes testing (it does
-     * not toggle RUN/STOP while held), AUTO clears the mask. Any focus. */
-    [H_MASK_HOLD]  = "MASK FAIL held  OK:Resume  AUTO:Clear mask",
+     * not toggle RUN/STOP while held). Clearing the mask lives in Menu >
+     * Tools > Mask since AUTO became autoset (2026-10-05); AUTO itself
+     * refuses while held ("AUTO: OK resumes first"). Any focus. */
+    [H_MASK_HOLD]  = "MASK FAIL held  OK:Resume  Clear:Menu>Tools>Mask",
     /* Shares its line with the FFT window name SEL cycles (status_bar.c), so
      * it leaves HINT_SPECTRUM_MAX_PX free: OK (RUN/STOP, as printed on the
      * key, in every scope view) is not repeated here. */
@@ -98,6 +110,11 @@ static const char *scope_hint(const hint_ctx_t *c)
     if (c->view != HINT_VIEW_TIME)
         return k_hints[H_SPECTRUM];
 
+    /* AUTO running: one meaning for every key. A held mask failure cannot
+     * coexist (AUTO refuses to start while held, and a hold freezes the
+     * records AUTO needs), but if it did, cancelling comes first. */
+    if (c->autoset)
+        return k_hints[H_AUTOSET];
     if (c->mask_hold)
         return k_hints[H_MASK_HOLD];
     if (c->focus == HINT_FOCUS_TRIGGER)

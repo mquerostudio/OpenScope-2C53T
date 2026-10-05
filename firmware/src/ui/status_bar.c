@@ -14,6 +14,7 @@
 #include "menu_tree.h"
 #include "menu.h"
 #include "hints.h"
+#include "input_handler.h"   /* input_autoset_active() */
 #include "scope_mask.h"
 #include "at32f403a_407.h"
 #include <stdio.h>
@@ -159,6 +160,7 @@ const char *ui_hint_now(void)
         c.cursor_mode = (uint8_t)ss->cursor.mode;
         c.cursor_sel  = (uint8_t)ss->cursor.active;
         c.mask_hold   = scope_mask_hold_active() ? 1u : 0u;
+        c.autoset     = input_autoset_active() ? 1u : 0u;   /* binder A */
     } else if (current_mode == MODE_SETTINGS) {
         const menu_nav_t *nav = ui_menu_nav();
         const menu_row_t *r = menu_selected_row(nav);

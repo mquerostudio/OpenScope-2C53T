@@ -25,13 +25,18 @@ negative control that must come out the other way:
                 the FPGA's held fault-period capture and re-held; the firmware
                 now SKIPs it as "stale" -- the criterion is unchanged)
   G  health     `missed` stays 0 throughout (every commit judged once)
-  H  buttons    (shell `btn` injects into the key-scan queue) AUTO teaches to
-                READY; TRIGGER takes the arrows, where RIGHT moves the trigger
-                column and does NOT touch the mask (control); TRIGGER gives
+  H  buttons    (shell `btn` injects into the key-scan queue) Menu > Tools >
+                Mask > Teach from trace (MENU, DOWN x6, OK, OK, DOWN, OK, then
+                MENU x3 to close) teaches to READY; TRIGGER takes the arrows,
+                where RIGHT moves the trigger
+                column by 4 px and does NOT touch the mask (control); TRIGGER gives
                 them back; MOVE x4 (cursors Time, Volts, Both, then Mask)
                 reaches Mask, where UP x2 makes tol_v 12, RIGHT makes tol_h 3
                 and the trigger column does NOT move; SELECT toggles stop-on-
-                fail; a held fail is released by OK; AUTO clears to EMPTY.
+                fail; a held fail is released by OK; Menu > Tools > Mask >
+                Clear (DOWN x2 instead of x1) clears to EMPTY.
+                Since 2026-10-05 AUTO is autoset and no longer touches the
+                mask: teach and clear moved to that menu.
                 Key map: the UX branch's (ux/phase-1-merge2), where the trigger
                 position lives under TRIGGER and Mask is MOVE's last stage --
                 upstream's original leg used MOVE x2 -> Position, MOVE -> Mask.
@@ -83,6 +88,22 @@ def status(sc):
 def hpos(sc):
     m = re.search(r"asked column (\d+)", sc.cmd("fpga scope hpos"))
     return int(m.group(1)) if m else None
+
+
+def menu_mask_row(sc, downs):
+    """Menu > Tools > Mask pass/fail, row `downs` below Status (1 = Teach from
+    trace, 2 = Clear), OK on it, then MENU x3 back to the scope. Every level
+    opens on its first row (menu.c), and the root's first row is Mode, so the
+    walk never presses OK on a row it did not mean. Run from the scope's base
+    focus: there MENU opens the menu (elsewhere it gives the arrows back)."""
+    sc.cmd("btn menu")
+    sc.cmd("btn down 6")                             # Mode .. Tools
+    sc.cmd("btn ok")                                 # Tools: Mask pass/fail first
+    sc.cmd("btn ok")                                 # Mask: Status first
+    sc.cmd("btn down %d" % downs)
+    sc.cmd("btn ok")                                 # the action
+    time.sleep(0.3)
+    sc.cmd("btn menu 3")                             # Mask -> Tools -> Menu -> closed
 
 
 def window(sc, n_tested, timeout):
@@ -218,19 +239,22 @@ def main():
         if status(sc)["focus"] == "vdiv":            # (never MENU: in the base
             break                                    #  state it opens the menu)
         sc.cmd("btn move")
-    sc.cmd("btn auto")
+    menu_mask_row(sc, 1)                             # Teach from trace
     t0 = time.time()
     s = status(sc)
     while s["state"] != "READY" and time.time() - t0 < 15:
         time.sleep(0.5)
         s = status(sc)
     h_ok = s["state"] == "READY"
-    msg = ["auto->%s" % s["state"]]
+    msg = ["menu teach->%s" % s["state"]]
     sc.cmd("btn trigger")                           # vdiv -> trigger (level/position)
     s = status(sc); x0 = hpos(sc)
     sc.cmd("btn right")
     s2 = status(sc); x1 = hpos(sc)
-    ctl = s["focus"] == "trigger" and x1 == (x0 or 0) + 16 and s2["tol"] == (8, 2)
+    # 4 px: one injected press is one tap (k = 1; hold-to-accelerate never
+    # applies to `btn`), and a tap moves the trigger column 4 px since the UX
+    # binding (scope_keys.h; it was a fixed 16 px).
+    ctl = s["focus"] == "trigger" and x1 == (x0 or 0) + 4 and s2["tol"] == (8, 2)
     msg.append("position: col %s->%s tol %s" % (x0, x1, s2["tol"]))
     sc.cmd("btn left")                               # put the column back
     sc.cmd("btn trigger")                            # arrows back to V/div
@@ -265,9 +289,15 @@ def main():
     else:
         msk = stop_on = held = released = False
         msg.append("Mask stage not reached (focus %s): its keys not pressed" % s["focus"])
-    sc.cmd("btn auto")
+    # Back to base focus first (MENU in Mask focus hands the arrows back;
+    # in base it would open the menu), then Menu > Tools > Mask > Clear.
+    for _ in range(4):
+        if status(sc)["focus"] == "vdiv":
+            break
+        sc.cmd("btn move")
+    menu_mask_row(sc, 2)                             # Clear
     s = status(sc)
-    msg.append("auto->%s focus %s" % (s["state"], s["focus"]))
+    msg.append("menu clear->%s focus %s" % (s["state"], s["focus"]))
     h_ok = h_ok and ctl and msk and stop_on and held and released and \
         s["state"] == "EMPTY" and s["focus"] != "mask"
     sc.cmd("mask stop off"); sc.cmd("mask tol 8 2")

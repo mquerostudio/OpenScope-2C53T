@@ -43,6 +43,7 @@ C_SOURCES += src/ui/siggen_form.c
 C_SOURCES += src/ui/settings_ui.c
 C_SOURCES += src/ui/menu.c
 C_SOURCES += src/ui/menu_tree.c
+C_SOURCES += src/ui/menu_values.c
 C_SOURCES += src/ui/coupling_row.c
 C_SOURCES += src/ui/hints.c
 C_SOURCES += src/ui/component_ui.c
@@ -56,6 +57,7 @@ C_SOURCES += src/ui/scope_timebase.c
 C_SOURCES += src/ui/scope_cursor.c
 C_SOURCES += src/ui/scope_probe.c
 C_SOURCES += src/ui/scope_autoset.c
+C_SOURCES += src/ui/scope_autoset_run.c
 C_SOURCES += src/ui/scope_why.c
 C_SOURCES += src/ui/scope_freq.c
 C_SOURCES += src/tasks/input_handler.c
@@ -698,8 +700,15 @@ $(BUILD_DIR)/test_scope_timebase: tests/test_scope_timebase.c src/ui/scope_timeb
 test-scope-timebase: $(BUILD_DIR)/test_scope_timebase
 	$<
 
-$(BUILD_DIR)/test_menu: tests/test_menu.c src/ui/menu.c src/ui/menu.h src/ui/menu_keys.h src/ui/ui.h src/ui/scope_view_pool.h | $(BUILD_DIR)
-	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/ui $< src/ui/menu.c -o $@
+# menu_values.c and the leaves it reads are linked so the System rows'
+# values and texts (UX binding A) are tested as the device runs them.
+MENU_TEST_SRCS = src/ui/menu.c src/ui/menu_values.c \
+                 src/util/auto_shutdown.c src/util/sound_light.c \
+                 src/fonts/font_small.c src/fonts/font_medium.c
+$(BUILD_DIR)/test_menu: tests/test_menu.c $(MENU_TEST_SRCS) src/ui/menu.h src/ui/menu_keys.h \
+                        src/ui/menu_values.h src/ui/ui.h src/ui/scope_view_pool.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/ui -Isrc/util -Isrc/dsp -Isrc/drivers -Isrc/fonts \
+		$< $(MENU_TEST_SRCS) -o $@
 
 # The single hierarchical menu's navigator (UX phase 1, piece 1): wrap and the
 # 7-row window, ENUM rows changed in place (wrap / clamp / unavailable options
@@ -736,14 +745,17 @@ $(BUILD_DIR)/test_hints: tests/test_hints.c src/ui/hints.c src/ui/hints.h src/fo
 test-hints: $(BUILD_DIR)/test_hints
 	$<
 
-$(BUILD_DIR)/test_scope_focus: tests/test_scope_focus.c src/ui/scope_state.c src/ui/scope_state.h | $(BUILD_DIR)
+$(BUILD_DIR)/test_scope_focus: tests/test_scope_focus.c src/ui/scope_state.c src/ui/scope_state.h \
+                               src/ui/scope_keys.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/ui $< src/ui/scope_state.c -o $@
 
 # Who owns the scope's arrow keys (UX phase 1, piece 3): the transition table
 # the hint strip describes, the invariant that cursors that are off never own
 # the arrows, and that TRIGGER/MOVE/MENU never change nothing visible (the old
 # MOVE cycled an invisible focus). Negative control: the step without its
-# invariant clamp must be caught.
+# invariant clamp must be caught. Also hold-to-accelerate (scope_keys.h):
+# cursors, trigger level/position and mask tolerances speed up; the V/div and
+# time/div ladders and the 1 px nudge never do; a mutant for each rule.
 .PHONY: test-scope-focus
 test-scope-focus: $(BUILD_DIR)/test_scope_focus
 	$<
@@ -808,6 +820,21 @@ $(BUILD_DIR)/test_scope_why: tests/test_scope_why.c src/ui/scope_why.h $(SCOPE_W
 		$(SCOPE_WHY_TEST_SRCS) -lm -o $@
 
 test-scope-why: $(BUILD_DIR)/test_scope_why
+	$<
+
+# The AUTO key's session (binder A): the two-task recipe of scope-logic.md
+# with fake hardware, a fake clock and a scripted step, plus the real
+# decision module on flat records. Who writes, the epoch, one pausing write
+# per tick, every ending's restore, the "stay in AUTO" exception, popup
+# widths. Negative controls inside.
+.PHONY: test-scope-autoset-run
+SCOPE_AS_RUN_TEST_SRCS = src/ui/scope_autoset_run.c $(SCOPE_WHY_TEST_SRCS) src/fonts/font_medium.c
+$(BUILD_DIR)/test_scope_autoset_run: tests/test_scope_autoset_run.c src/ui/scope_autoset_run.h \
+                                     $(SCOPE_AS_RUN_TEST_SRCS) | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/ui -Isrc/fonts $< \
+		$(SCOPE_AS_RUN_TEST_SRCS) -lm -o $@
+
+test-scope-autoset-run: $(BUILD_DIR)/test_scope_autoset_run
 	$<
 
 $(BUILD_DIR)/test_scope_freq: tests/test_scope_freq.c src/ui/scope_freq.c src/ui/scope_freq.h | $(BUILD_DIR)

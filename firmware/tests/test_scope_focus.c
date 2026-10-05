@@ -18,9 +18,15 @@
  *
  * NEGATIVE CONTROL: a copy of the step without its invariant clamp must be
  * caught by the invariant check (MOVE from Both lands on Off).
+ *
+ * Also hold-to-accelerate (scope_keys.h, buttons.md): cursors, trigger
+ * level/position and mask tolerances go faster while an arrow is held; the
+ * V/div and time/div ladders and the cursors' 1 px nudge never do. Each
+ * rule has a mutant that must be caught.
  */
 
 #include "../src/ui/scope_state.h"
+#include "../src/ui/scope_keys.h"
 
 #include <stdio.h>
 
@@ -297,6 +303,152 @@ static void test_effective_focus_and_row2(void)
     CHECK(!scope_row2_is_badges(CURSOR_BOTH), "Both is never the badges' row");
 }
 
+
+/* ── Hold-to-accelerate (scope_keys.h, buttons.md) ─────────────────── */
+
+static const uint8_t K[] = { 1, 2, 5, 10 };     /* button_accel_step() values */
+
+/* The deltas before acceleration existed (input_handler.c, 2026-10-05):
+ * a tap must still move exactly this. */
+static int16_t old_cursor_delta(bool time_cursor, scope_arrow_t a)
+{
+    if (time_cursor)
+        return (a == SCOPE_ARROW_RIGHT) ? 4 : (a == SCOPE_ARROW_LEFT) ? -4 : (a == SCOPE_ARROW_UP) ? 1 : -1;
+    return (a == SCOPE_ARROW_UP) ? -4 : (a == SCOPE_ARROW_DOWN) ? 4 : (a == SCOPE_ARROW_RIGHT) ? -1 : 1;
+}
+
+static bool matching_axis(bool time_cursor, scope_arrow_t a)
+{
+    return time_cursor ? (a == SCOPE_ARROW_LEFT || a == SCOPE_ARROW_RIGHT)
+                       : (a == SCOPE_ARROW_UP || a == SCOPE_ARROW_DOWN);
+}
+
+/* Does a cursor-delta function accelerate the matching pair by k and keep
+ * the off-axis nudge at 1 px for every k? Returns violations. */
+static int cursor_accel_violations(int16_t (*fn)(bool, scope_arrow_t, uint8_t))
+{
+    int bad = 0;
+    for (int tc = 0; tc <= 1; tc++)
+        for (int a = 0; a < 4; a++)
+            for (unsigned i = 0; i < 4; i++) {
+                const int16_t d = fn(tc != 0, (scope_arrow_t)a, K[i]);
+                const int16_t tap = old_cursor_delta(tc != 0, (scope_arrow_t)a);
+                const int16_t want = matching_axis(tc != 0, (scope_arrow_t)a)
+                                     ? (int16_t)(tap * K[i]) : tap;
+                if (d != want) bad++;
+            }
+    return bad;
+}
+
+/* Mutants. */
+static int16_t nudge_accelerates(bool time_cursor, scope_arrow_t a, uint8_t k)
+{
+    return (int16_t)(old_cursor_delta(time_cursor, a) * scope_keys_k(k));
+}
+static int16_t cursor_never_accelerates(bool time_cursor, scope_arrow_t a, uint8_t k)
+{
+    (void)k;
+    return old_cursor_delta(time_cursor, a);
+}
+static int level_uncapped(int dir, uint8_t k) { return dir * (int)scope_keys_k(k); }
+static int ladder_accelerates(int dir, uint8_t k) { return dir * (int)scope_keys_k(k); }
+static int tol_v_uncapped(int dir, uint8_t k) { return dir * 2 * (int)scope_keys_k(k); }
+
+/* Trigger level through the real scope_adjust_trigger_level(): the largest
+ * move per event and how often it left the menu's 41 rungs of 5. */
+static void level_sweep(int (*rungs)(int, uint8_t), int *worst, int *off_ladder, int *tap)
+{
+    scope_state_t *ss = scope_state_get();
+    scope_state_init(ss);
+    *worst = 0; *off_ladder = 0;
+    for (unsigned i = 0; i < 4; i++)
+        for (int dir = -1; dir <= 1; dir += 2)
+            for (int n = 0; n < 60; n++) {
+                const int before = ss->trigger.level;
+                scope_adjust_trigger_level(ss, rungs(dir, K[i]));
+                int step = ss->trigger.level - before;
+                if (step < 0) step = -step;
+                if (step > *worst) *worst = step;
+                if (ss->trigger.level % 5 != 0 || ss->trigger.level < -100 ||
+                    ss->trigger.level > 100)
+                    (*off_ladder)++;
+            }
+    ss->trigger.level = 0;
+    scope_adjust_trigger_level(ss, rungs(+1, 1));
+    *tap = ss->trigger.level;
+}
+
+static int ladder_violations(int (*fn)(int, uint8_t))
+{
+    int bad = 0;
+    for (unsigned i = 0; i < 4; i++)
+        for (int dir = -1; dir <= 1; dir += 2)
+            if (fn(dir, K[i]) != dir) bad++;
+    return bad;
+}
+
+/* Largest tol_v move per event: must be <= 10 counts (a sixth of the span). */
+static int tol_v_worst(int (*fn)(int, uint8_t))
+{
+    int worst = 0;
+    for (unsigned i = 0; i < 4; i++) {
+        int d = fn(+1, K[i]);
+        if (d > worst) worst = d;
+    }
+    return worst;
+}
+
+static void test_accel(void)
+{
+    /* Cursor. */
+    CHECK(cursor_accel_violations(scope_keys_cursor_delta) == 0,
+          "cursor deltas: tap unchanged, matching axis x k, nudge never");
+    CHECK(cursor_accel_violations(nudge_accelerates) > 0,
+          "negative control: an accelerated nudge must be caught");
+    CHECK(cursor_accel_violations(cursor_never_accelerates) > 0,
+          "negative control: a cursor that never accelerates must be caught");
+    CHECK(scope_keys_cursor_delta(true, SCOPE_ARROW_RIGHT, 0) == 4,
+          "k = 0 (out of contract) behaves as a tap");
+
+    /* Trigger position: 4 px per tap, x k, clamped to 8..312 for every k. */
+    CHECK(scope_keys_trig_x(160, +1, 1) == 164 && scope_keys_trig_x(160, -1, 10) == 120,
+          "trigger position steps 4 px x k");
+    for (unsigned i = 0; i < 4; i++) {
+        int16_t x = 160;
+        for (int n = 0; n < 200; n++) x = scope_keys_trig_x(x, +1, K[i]);
+        CHECK(x == SCOPE_KEYS_TRIG_X_MAX, "held right (k %u) stops at %d, got %d", K[i],
+              SCOPE_KEYS_TRIG_X_MAX, x);
+        for (int n = 0; n < 200; n++) x = scope_keys_trig_x(x, -1, K[i]);
+        CHECK(x == SCOPE_KEYS_TRIG_X_MIN, "held left (k %u) stops at %d, got %d", K[i],
+              SCOPE_KEYS_TRIG_X_MIN, x);
+    }
+
+    /* Trigger level: held, at most 10 (two rungs) per event, always on the
+     * menu's rungs of 5; a tap is one rung. */
+    int worst, off, tap;
+    level_sweep(scope_keys_level_rungs, &worst, &off, &tap);
+    CHECK(worst == 10, "level: held max is 10 per event (got %d)", worst);
+    CHECK(off == 0, "level left the 5-step ladder %d time(s)", off);
+    CHECK(tap == 5, "a level tap is one rung of 5 (got %d)", tap);
+    level_sweep(level_uncapped, &worst, &off, &tap);
+    CHECK(worst > 10, "negative control: an uncapped x10 level (50/event) must exceed the bound");
+
+    /* Mask tolerances: tap = 2 counts / 1 sample; held: <= 10 / 2. */
+    CHECK(scope_keys_tol_v_delta(+1, 1) == 2 && scope_keys_tol_v_delta(-1, 1) == -2,
+          "tol_v tap is 2 counts");
+    CHECK(scope_keys_tol_v_delta(+1, 2) == 4 && scope_keys_tol_v_delta(+1, 5) == 10,
+          "tol_v accelerates");
+    CHECK(tol_v_worst(scope_keys_tol_v_delta) == 10, "tol_v held max 10 counts per event");
+    CHECK(tol_v_worst(tol_v_uncapped) > 10, "negative control: an uncapped tol_v must be caught");
+    CHECK(scope_keys_tol_h_delta(+1, 1) == 1 && scope_keys_tol_h_delta(-1, 10) == -2,
+          "tol_h: 1 sample per tap, 2 held");
+
+    /* The ladders never accelerate. */
+    CHECK(ladder_violations(scope_keys_ladder_rungs) == 0, "V/div / time/div rungs accelerated");
+    CHECK(ladder_violations(ladder_accelerates) > 0,
+          "negative control: an accelerated V/div or time/div ladder must be caught");
+}
+
 int main(void)
 {
     test_effective_focus_and_row2();
@@ -307,6 +459,7 @@ int main(void)
     test_properties_over_every_state();
     test_volts_cursor_stays_visible();
     test_negative_control();
+    test_accel();
 
     if (failures == 0) {
         printf("test_scope_focus: all %d checks passed\n", checks);

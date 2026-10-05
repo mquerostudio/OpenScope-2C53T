@@ -821,6 +821,10 @@ static void vDisplayTask(void *pvParameters)
             }
         }
 
+        /* AUTO (autoset): measure the committed records, decide the next
+         * pass. Never writes the FPGA or scope_state (input_handler.h). */
+        input_autoset_display_service();
+
         frame++;
     }
 }
@@ -850,6 +854,9 @@ static void vInputTask(void *pvParameters)
             system_note_activity();
         }
 
+        /* AUTO (autoset): apply a finished pass, end, or time out. */
+        input_autoset_idle_service(xDisplayQueue);
+
         /* Backlight level, scope push after a reset, auto power-off. */
         system_idle_service(xDisplayQueue);
 
@@ -861,11 +868,14 @@ static void vInputTask(void *pvParameters)
 /* Bench/test injection: post a press into the SAME queue the TMR3 key scan
  * feeds, so everything downstream of the physical scan (the 15/15 matrix is
  * hardware-confirmed) runs exactly as for a real press. Used by the shell's
- * `btn` command; returns false if the queue is full or not yet created. */
+ * `btn` command; returns false if the queue is full or not yet created.
+ * Through button_scan_inject() (same queue, button_scan_init(xInputQueue)),
+ * which latches the repeat ordinal 0 first: a `btn right` after a physical
+ * hold of RIGHT must be one tap, not the hold's x10 (buttons.md). */
 bool input_inject_button(button_id_t b)
 {
     if (xInputQueue == NULL) return false;
-    return xQueueSend(xInputQueue, &b, 0) == pdTRUE;
+    return button_scan_inject((uint8_t)b);
 }
 
 /*

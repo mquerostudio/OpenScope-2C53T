@@ -14,6 +14,7 @@
 
 #include "menu_tree.h"
 #include "menu_keys.h"
+#include "menu_values.h"
 
 #include "scope_state.h"
 #include "theme.h"
@@ -26,7 +27,11 @@
 #include "battery.h"
 #include "fpga.h"
 #include "coupling_row.h"
+#include "scope_mask.h"
 #include "meter_autoselect.h"
+#include "system_ctl.h"
+#include "auto_shutdown.h"
+#include "sound_light.h"
 #include "at32f403a_407.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -56,7 +61,9 @@ static bool       g_level_ok = true;  /* last menu write of reg 0x08 landed */
  * coupling_row.c, shared with the bench shell's `fpga scope coupling-set`. */
 /* Why the last key was refused, shown in the footer until the next key. A
  * refused OPTION (a value of an otherwise usable row) has no other place to
- * say why: the footer shows the row's note, and that is not the reason. */
+ * say why: the footer shows the row's note, and that is not the reason.
+ * Also carries what the last ACTION reported (Reset settings: done, or which
+ * error), with the same lifetime. Always a literal. */
 static const char *g_refusal;
 
 static uint32_t now_ms(void)
@@ -82,8 +89,11 @@ enum {
 
     R_VIEW, R_SCALE, R_PERSIST, R_MATH, R_THEME,
 
-    R_T_COMP, R_T_RES, R_T_BODE,
+    R_T_COMP, R_T_RES, R_T_BODE, R_T_MASK,
 
+    R_MK_STATUS, R_MK_TEACH, R_MK_CLEAR, R_MK_TOLV, R_MK_TOLH, R_MK_STOP,
+
+    R_SYS_SOUND, R_SYS_BRIGHT, R_SYS_AUTOOFF,
     R_SYS_STARTUP, R_SYS_FWUPD, R_SYS_RESET, R_SYS_ABOUT, R_SYS_BATT,
 };
 
@@ -138,7 +148,24 @@ static const menu_row_t disp_rows[] = {
     ENUMR("Math",        R_MATH),
     ENUMR("Theme",       R_THEME),
 };
+/* Waveform pass/fail (docs/specs/scope/mask-pass-fail.md). Teaching moved
+ * here from the AUTO key (which is autoset now); MOVE's Mask stage in the
+ * scope still adjusts the tolerances while a mask exists. Every row reports
+ * what the acquisition task ACKNOWLEDGED (scope_mask_summary), and a request
+ * without an ack reads NOT SET in the footer. */
+static const menu_row_t mask_rows[] = {
+    INFO("Status",            R_MK_STATUS),
+    ACT("Teach from trace",   R_MK_TEACH),
+    ACT("Clear",              R_MK_CLEAR),
+    ENUMC("Tolerance V",      R_MK_TOLV),
+    ENUMC("Tolerance H",      R_MK_TOLH),
+    ENUMR("Stop on fail",     R_MK_STOP),
+};
+static const menu_page_t mask_page = { "Mask", mask_rows,
+                                       (uint8_t)(sizeof(mask_rows) / sizeof(mask_rows[0])) };
+
 static const menu_row_t tools_rows[] = {
+    SUB("Mask pass/fail",   R_T_MASK, &mask_page),
     ACT("Component tester", R_T_COMP),
     ACT("Resistor calc",    R_T_RES),
     ACT("Bode plot",        R_T_BODE),
@@ -157,7 +184,17 @@ static const menu_row_t tools_rows[] = {
 #define FWUPD_CONSEQUENCE "Reboots into the update bootloader"
 #endif
 
+/* Order of the UX proposal, section 3: sound and light, auto power-off, the
+ * three rows that need a confirmation, About, Battery. Nine rows: the list
+ * scrolls (and draws its scroll bar) past the seventh. */
 static const menu_row_t sys_rows[] = {
+    /* Persisted through the ordinary settings save (settings_store capture/
+     * apply carry sound_enabled, display_brightness and auto_shutdown_mins):
+     * the input task's settle timer writes them, and closing the menu
+     * flushes. */
+    ENUMR("Sound",           R_SYS_SOUND),
+    { "Brightness",     MENU_ROW_ENUM, R_SYS_BRIGHT,  MENU_SYS_BRIGHT_FLAGS,  NULL, NULL },
+    { "Auto power-off", MENU_ROW_ENUM, R_SYS_AUTOOFF, MENU_SYS_AUTOOFF_FLAGS, NULL, NULL },
     /* Consequence text chosen at run time: it names the mode it switches TO
      * (ui_menu_row_consequence). */
     CONF("Startup on boot",  R_SYS_STARTUP, "Writes MCU flash"),
@@ -194,6 +231,9 @@ static const menu_page_t root_page = PAGE("Menu", root_rows);
  * ═══════════════════════════════════════════════════════════════════ */
 
 static const char *const mode_labels[]    = { "Scope", "Meter", "Signal gen" };
+_Static_assert(sizeof(mode_labels) / sizeof(mode_labels[0]) == MENU_MODE_COUNT &&
+               (int)MODE_SIGNAL_GEN == 2 && (int)MODE_SETTINGS == (int)MENU_MODE_COUNT,
+               "Mode row values are device_mode_t 0..2");
 static const char *const off_on[]         = { "Off", "On" };
 static const char *const cursor_labels[]  = { "Off", "Time", "Volts", "Both" };
 static const char *const scale_labels[]   = { "Autofit", "True" };
@@ -215,7 +255,7 @@ static uint8_t badge_bit(uint8_t id)
 static uint8_t ops_count(uint8_t id)
 {
     switch (id) {
-    case R_MODE:                             return 3u;
+    case R_MODE:                             return MENU_MODE_COUNT;
     case R_CH1_EN: case R_CH2_EN:            return 2u;
     case R_CH1_PROBE: case R_CH2_PROBE:      return PROBE_COUNT;
     /* DC and AC only: the relay is two-state and no ground path for the
@@ -237,6 +277,12 @@ static uint8_t ops_count(uint8_t id)
     case R_PERSIST:                          return 2u;
     case R_MATH:                             return (uint8_t)(MATH_COUNT + 1);
     case R_THEME:                            return THEME_COUNT;
+    case R_SYS_SOUND:                        return 2u;
+    case R_SYS_BRIGHT:                       return SOUND_LIGHT_BRIGHTNESS_LEVELS;
+    case R_SYS_AUTOOFF:                      return AUTO_SHUTDOWN_OPTION_COUNT;
+    case R_MK_TOLV:                          return MENU_MASK_TOL_V_VALUES;
+    case R_MK_TOLH:                          return MENU_MASK_TOL_H_VALUES;
+    case R_MK_STOP:                          return 2u;
     default:                                 return 0u;
     }
 }
@@ -244,6 +290,13 @@ static uint8_t ops_count(uint8_t id)
 static uint8_t ops_get(uint8_t id)
 {
     const scope_state_t *ss = scope_state_get();
+    if (id == R_MK_TOLV || id == R_MK_TOLH || id == R_MK_STOP) {
+        scope_mask_summary_t m;
+        scope_mask_summary(&m);
+        return (id == R_MK_TOLV) ? menu_mask_tol_v_index(m.tol_v)
+             : (id == R_MK_TOLH) ? menu_mask_tol_h_index(m.tol_h)
+                                 : (m.stop_on_fail ? 1u : 0u);
+    }
     switch (id) {
     case R_MODE:                         return g_return_mode;
     case R_CH1_EN: case R_CH2_EN:        return chan_of(id)->enabled ? 1u : 0u;
@@ -270,6 +323,9 @@ static uint8_t ops_get(uint8_t id)
     case R_PERSIST:                      return persist_enabled ? 1u : 0u;
     case R_MATH:                         return math_enabled ? (uint8_t)(math_op + 1u) : 0u;
     case R_THEME:                        return (uint8_t)theme_get_id();
+    case R_SYS_SOUND:                    return sound_light_buzzer_enabled() ? 1u : 0u;
+    case R_SYS_BRIGHT:                   return menu_bright_index(sound_light_get_brightness());
+    case R_SYS_AUTOOFF:                  return menu_autooff_index(auto_shutdown_get_minutes());
     default:                             return 0u;
     }
 }
@@ -278,10 +334,25 @@ static uint8_t ops_get(uint8_t id)
 static const char *option_label(uint8_t id, uint8_t v, char *buf, size_t n)
 {
     switch (id) {
-    case R_MODE:                         return (v < 3u) ? mode_labels[v] : "?";
+    case R_MODE:                         return (v < MENU_MODE_COUNT) ? mode_labels[v] : "?";
     case R_CH1_BW: case R_CH2_BW:        return COUPLING_ROW_BW_VALUE;   /* greyed: ops_disabled */
     case R_CH1_EN: case R_CH2_EN:
+    case R_SYS_SOUND:
     case R_PERSIST:                      return off_on[v ? 1 : 0];
+    case R_SYS_BRIGHT:                   return menu_bright_label(v);
+    case R_SYS_AUTOOFF:                  return menu_autooff_label(v);
+    case R_MK_STOP:                      return off_on[v ? 1 : 0];
+    case R_MK_TOLV: case R_MK_TOLH: {
+        /* The value IN FORCE (acknowledged), not the rung: the navigator asks
+         * for the current value's label, and an odd shell-set tol_v must not
+         * be shown as the rung below it. */
+        scope_mask_summary_t m;
+        scope_mask_summary(&m);
+        if (id == R_MK_TOLV)
+            return menu_mask_tol_v_label(v == menu_mask_tol_v_index(m.tol_v) ? m.tol_v
+                                         : menu_mask_tol_v_counts(v), buf, n);
+        return menu_mask_tol_h_label(v, buf, n);
+    }
     case R_SCALE:                        return (v < 2u) ? scale_labels[v] : "?";
     case R_CH1_PROBE: case R_CH2_PROBE:  return (v < PROBE_COUNT) ? probe_labels[v] : "?";
     case R_CH1_COUP: case R_CH2_COUP:
@@ -324,6 +395,17 @@ static const char *option_label(uint8_t id, uint8_t v, char *buf, size_t n)
 
 static const char *ops_disabled(uint8_t id)
 {
+    if (id >= R_MK_STATUS && id <= R_MK_STOP) {
+#if !BUILD_WARM_HANDOFF
+        /* scope_mask_service() runs only in the warm-handoff acquisition
+         * loop (fpga.c): here no request would ever be acknowledged. */
+        if (id != R_MK_STATUS) return menu_note(MENU_NOTE_MASK_NO_ACQ);
+#endif
+        const mask_pf_state_t st = scope_mask_state();
+        if (id == R_MK_TEACH && st == MASK_PF_TEACHING) return menu_note(MENU_NOTE_MASK_TEACHING);
+        if (id == R_MK_CLEAR && st == MASK_PF_EMPTY)    return menu_note(MENU_NOTE_MASK_EMPTY);
+        return NULL;
+    }
     switch (id) {
     /* 20 MHz limit: no hardware path is known (upstream EXP-70: its only
      * consumer was an unobeyed USART bit; stock's own row writes nothing
@@ -348,16 +430,6 @@ static const char *ops_disabled(uint8_t id)
 #else
         return NULL;
 #endif
-    case R_SYS_RESET:
-        /* No reset exists on this branch. It is ux/leaf-system's
-         * system_settings_reset() (tasks/system_ctl.h), which returns a
-         * settings_reset_result_t and also pushes the reset's timebase, V/div,
-         * trigger level and coupling relays to the hardware. Wiring point, when that merges:
-         * drop this line, and in run_action() call system_settings_reset(),
-         * keep the result and show settings_reset_result_name(result) in the
-         * footer (SETTINGS_RESET_OK is 0). Until then the row is greyed
-         * with no call behind it, so OK can never reach anything. */
-        return "Pending: not implemented yet";
     default:
         return NULL;
     }
@@ -375,12 +447,14 @@ static uint8_t current_view_id(void)
 
 static const char *ops_option_disabled(uint8_t id, uint8_t v)
 {
-#if BUILD_WARM_HANDOFF
-    /* signal_gen.c / fpga.c: siggen_enable() and fpga_enter_siggen_mode() are
-     * inert here — DAC1 is the CH1 trigger reference this build depends on. */
-    if (id == R_MODE && v == MODE_SIGNAL_GEN)
-        return "Signal gen: not in this build";
-#endif
+    /* Every mode is offered in every build. Signal gen used to be refused in
+     * the warm-handoff family, whose generator drove DAC1, the CH1 offset
+     * reference. It now drives DAC2/PA5 and really outputs there
+     * (docs/ux-phase-1/siggen.md); in a SIGGEN_OUTPUT_ENABLE=0 build its own
+     * screen says the output is off in this build, so the mode is still
+     * worth entering. */
+    if (id == R_MODE)
+        return menu_mode_option_refusal(v);
     /* Math and persistence draw SYNTHETIC waveforms (scope_ui.c): never over
      * a live trace, so they cannot be switched on while capture runs. And
      * switching persistence ON claims the shared pool: outside the time view
@@ -428,16 +502,17 @@ const char *ui_menu_row_value(const menu_row_t *r, char *buf, size_t n)
             return BUILD_WARM_HANDOFF ? "Scope (fixed)" : startup_mode_name(startup_mode);
         return NULL;
     case MENU_ROW_INFO:
-        if (r->id == R_SYS_BATT) {
-            const uint16_t mv = battery_read_mv();
-            if (mv == 0u) return "no reading yet";
-            if (battery_is_charging())
-                snprintf(buf, n, "CHG  %u.%02uV", mv / 1000u, (mv % 1000u) / 10u);
-            else
-                snprintf(buf, n, "%u%%  %u.%02uV", (unsigned)battery_percent(),
-                         mv / 1000u, (mv % 1000u) / 10u);
-            return buf;
+        if (r->id == R_MK_STATUS) {
+            scope_mask_summary_t m;
+            scope_mask_summary(&m);
+            return menu_mask_status_value(m.state, m.teach_got, m.teach_target, m.hold,
+                                          m.failed, buf, n);
         }
+        if (r->id == R_SYS_BATT)
+            /* On USB the ADC reads the charger rail, not the cell
+             * (menu_values.h): no volts are claimed then. */
+            return menu_battery_value(battery_read_mv(), battery_is_charging() != 0u,
+                                      battery_percent(), buf, n);
         return NULL;
     default:
         return NULL;
@@ -449,11 +524,7 @@ const char *ui_menu_row_note(const menu_row_t *r)
     if (r == NULL) return NULL;
     switch (r->id) {
     case R_MODE:
-#if BUILD_WARM_HANDOFF
-        return "Applies when the menu closes. No signal gen here";
-#else
-        return "Applies when the menu closes";
-#endif
+        return menu_note(MENU_NOTE_MODE);
     case R_CH1_EN: case R_CH2_EN:
         return "Hides the trace; its badges read \"off\"";
     case R_CH1_PROBE: case R_CH2_PROBE:
@@ -487,6 +558,22 @@ const char *ui_menu_row_note(const menu_row_t *r)
         return "Real calculator. 'Measured' is DEMO";
     case R_SYS_ABOUT:
         return "Build, MCU, memory";
+    case R_SYS_SOUND:
+        return menu_note(MENU_NOTE_SOUND);
+    case R_SYS_BRIGHT:
+        return menu_note(MENU_NOTE_BRIGHT);
+    case R_SYS_AUTOOFF:
+        return menu_note(MENU_NOTE_AUTOOFF);
+    case R_SYS_RESET:
+        return menu_note(MENU_NOTE_RESET);
+    case R_SYS_BATT:
+        return menu_battery_note(battery_is_charging() != 0u);
+    case R_MK_STATUS: return menu_note(MENU_NOTE_MASK_STATUS);
+    case R_MK_TEACH:  return menu_note(MENU_NOTE_MASK_TEACH);
+    case R_MK_CLEAR:  return menu_note(MENU_NOTE_MASK_CLEAR);
+    case R_MK_TOLV: case R_MK_TOLH:
+                      return menu_note(MENU_NOTE_MASK_TOL);
+    case R_MK_STOP:   return menu_note(MENU_NOTE_MASK_STOP);
     default:
         return NULL;
     }
@@ -569,6 +656,26 @@ static void set_persistence(bool on)
     }
 }
 
+/* ── Mask requests (scope_mask.h) ──────────────────────────────────────
+ * Every change is a request the acquisition task applies within one loop
+ * (~30 ms). Wait for the ack, bounded at ~100 ms; no ack = NOT SET. The
+ * scope key map (input_handler.c, MOVE's Mask stage) has its own copy of
+ * this loop: the two files share no helper module on purpose. */
+static bool mask_req(scope_mask_req_t k, uint8_t a, uint8_t b, uint16_t n)
+{
+    const uint32_t seq = scope_mask_post(k, a, b, n);
+    for (int i = 0; i < 20; i++) {
+        if (scope_mask_acked(seq)) return true;
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    return false;
+}
+
+static void mask_set_tol(uint8_t tol_v, uint8_t tol_h)
+{
+    g_refusal = menu_mask_set_footer(mask_req(SCOPE_MASK_REQ_TOL, tol_v, tol_h, 0), true);
+}
+
 /* Returns the display command the change needs. */
 static uint8_t apply_value(uint8_t id, uint8_t v)
 {
@@ -617,6 +724,28 @@ static uint8_t apply_value(uint8_t id, uint8_t v)
         theme_set((theme_id_t)v);
         status_bar_invalidate();
         return DCMD_REDRAW_ALL;      /* every colour on screen changed */
+    /* System. The hardware follows on its own: the buzzer task reads
+     * sound_light_buzzer_enabled() before each beep, and the input task's
+     * idle pass right after this press (system_idle_service) pushes the
+     * brightness to PB8. The auto power-off timer reads its timeout each
+     * tick; this press is itself activity, so the window restarts. */
+    case R_SYS_SOUND:   sound_light_set_buzzer(v != 0u);                          break;
+    case R_SYS_BRIGHT:  (void)sound_light_set_brightness(menu_bright_percent(v)); break;
+    case R_SYS_AUTOOFF: (void)auto_shutdown_set_minutes(menu_autooff_minutes(v)); break;
+    /* Mask: one request each, the other tolerance re-sent as acknowledged.
+     * The row then reads what the mask reports (ops_get), so a refused
+     * request leaves the old value on screen and NOT SET in the footer. */
+    case R_MK_TOLV: case R_MK_TOLH: {
+        scope_mask_summary_t m;
+        scope_mask_summary(&m);
+        if (id == R_MK_TOLV) mask_set_tol(menu_mask_tol_v_counts(v), m.tol_h);
+        else                 mask_set_tol(m.tol_v, v);
+        break;
+    }
+    case R_MK_STOP:
+        g_refusal = menu_mask_set_footer(mask_req(SCOPE_MASK_REQ_STOPFAIL, v ? 1u : 0u, 0, 0),
+                                         false);
+        break;
     default:
         break;
     }
@@ -639,6 +768,23 @@ static uint8_t run_action(uint8_t id)
     case R_T_BODE:    return open_screen(UI_MENU_SCREEN_BODE);
     case R_SYS_ABOUT: return open_screen(UI_MENU_SCREEN_ABOUT);
 
+    case R_MK_TEACH: {
+        /* From the trace on the glass: the next good records (the default
+         * count, scope_mask.c), on the enabled channels. Refusals a user can
+         * cause (a CH2 trigger, no channel, no heap) say what to change. */
+        const bool ok = mask_req(SCOPE_MASK_REQ_TEACH, 0, 0, 0);
+        g_refusal = menu_mask_teach_footer(ok, ok ? scope_mask_teach_refusal() : NULL);
+        return DCMD_DRAW_SETTINGS;
+    }
+    case R_MK_CLEAR: {
+        const mask_pf_state_t was = scope_mask_state();
+        const bool ok = mask_req(SCOPE_MASK_REQ_CLEAR, 0, 0, 0);
+        g_refusal = menu_mask_clear_footer(ok, was);
+        /* MOVE's Mask stage leaves with the mask: input_handler.c drops a
+         * Mask focus with no mask on the next scope key. */
+        return DCMD_DRAW_SETTINGS;
+    }
+
     case R_SYS_STARTUP:
         startup_mode_adjust(1);      /* erases + programs MCU flash 0x080FF800 */
         return DCMD_DRAW_SETTINGS;
@@ -654,10 +800,27 @@ static uint8_t run_action(uint8_t id)
         dfu_request_reboot();
         return DCMD_REDRAW_ALL;      /* not reached */
 
-    case R_SYS_RESET:
-        /* Unreachable: ops_disabled() greys the row (see the wiring point
-         * there), and the navigator re-checks that at the second OK. */
-        return UI_MENU_NO_REDRAW;
+    case R_SYS_RESET: {
+        /* system_settings_reset() (tasks/system_ctl.h), not the bare
+         * settings_factory_reset(): the hardware also follows the defaults
+         * the way the buttons make it follow a change -- V/div relays,
+         * coupling relays, timebase and trigger level on the first idle pass
+         * with the scope current (after the menu closes back into it), the
+         * meter submode, the backlight. It blocks this (input) task for the
+         * settings-log erase, as the leaf documents.
+         *
+         * No screenshot_store_lock() here: this is not a reset or power-off
+         * (scripts/test_screenshot_store.py RESET_CALL), and the settings log
+         * and the screenshot volume share the W25Q only through flash_fs's
+         * mutex, which already serialises the two. Holding the store lock
+         * would make this task wait up to 10 s behind a save for nothing.
+         *
+         * The footer says what happened until the next key. */
+        const settings_reset_result_t res = system_settings_reset();
+        g_refusal = menu_reset_footer(res);
+        status_bar_invalidate();
+        return DCMD_REDRAW_ALL;      /* the theme may have changed */
+    }
 
     default:
         return UI_MENU_NO_REDRAW;
@@ -668,7 +831,23 @@ static uint8_t run_action(uint8_t id)
  * Open / close
  * ═══════════════════════════════════════════════════════════════════ */
 
-/* The FPGA side of entering a mode — the hooks the old MENU cycle called. */
+/* The FPGA side of entering a mode — the hooks the old MENU cycle called.
+ *
+ * SIGNAL GENERATOR (docs/ux-phase-1/siggen.md section 6). Entering runs
+ * fpga_enter_siggen_mode(): a no-op in the warm-handoff family (it would send
+ * USART2 frames and re-posture PC11/PC12/PE4-6, which those builds must not;
+ * the DAC2 generator needs none of it), the stock entry sequence elsewhere.
+ * The output is NOT switched on by entering -- OK on the generator screen
+ * does that -- and NOT switched off by leaving: in the warm-handoff family
+ * fpga_enter_scope_mode() returns before its dac_output_stop(), so GEN keeps
+ * running into a probe while the scope looks at it (the point of the
+ * feature). Two exits stop it by their own hooks: the meter
+ * (fpga_set_meter_mode() stops the DAC in FPGA_METER_SUBMODES builds) and,
+ * outside the warm-handoff family, the scope. The generator model then reads
+ * OFF ("requested AND running", signal_gen.c) and never restarts by itself.
+ *
+ * METER: meter_ui_transition_done() after the transition (meter.md section
+ * 4) is the meter binder's call to add; it is not here. */
 static void enter_mode_hooks(device_mode_t m)
 {
     if (m == MODE_MULTIMETER)       fpga_set_meter_mode(meter_submode);

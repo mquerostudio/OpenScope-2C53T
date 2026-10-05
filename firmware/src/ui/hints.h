@@ -45,6 +45,7 @@ typedef struct {
     uint8_t cursor_mode;   /* HINT_CURSOR_*                                 */
     uint8_t cursor_sel;    /* HINT_SEL_*: the cursor the arrows move        */
     uint8_t mask_hold;     /* stop-on-fail is holding a failed record       */
+    uint8_t autoset;       /* AUTO is running: any key cancels it           */
     /* menu */
     uint8_t screen;        /* HINT_SCREEN_*                                 */
     uint8_t row_kind;      /* HINT_ROW_* of the selected row                */

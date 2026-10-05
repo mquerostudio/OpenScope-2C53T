@@ -14,6 +14,9 @@
  *      function key borrowed them; the bottom bar and the hint strip say who
  *      has them).
  *   4. Everything else (spectrum/XY views, meter, generator): the switch.
+ * Before all of them: while AUTO (autoset) runs, ANY key cancels it and
+ * restores the user's settings (scope_autoset_run.h); POWER then keeps its
+ * meaning, every other key does nothing else.
  */
 
 #include "../ui/scope_mask.h"
@@ -41,6 +44,8 @@
 #include "system_ctl.h"
 #include "screenshot_store.h"
 #include "menu_tree.h"
+#include "scope_keys.h"
+#include "scope_autoset_run.h"
 #include "task.h"
 #include <stdio.h>
 #include <string.h>
@@ -102,6 +107,110 @@ static void open_menu_at(ui_menu_entry_t where)
 {
     (void)settings_store_flush(settings_now_ms());
     ui_menu_open(where);
+}
+
+/* ── AUTO (autoset) session: the device side of scope_autoset_run.h ────
+ * docs/ux-phase-1/scope-logic.md, "Binding": the display task measures
+ * (input_autoset_display_service), this task writes (the AUTO key, the
+ * cancel at the top of input_handle_button, input_autoset_idle_service).
+ * RAM: one scope_as_run_t. */
+_Static_assert((int)FPGA_ADC_OFFSET == -SCOPE_AUTOSET_TRIG_OFFSET_CODES,
+               "AUTOSET's reg 0x08 = record code + 28 must match the ADC offset");
+
+static scope_as_run_t g_autoset;
+
+static void as_crit_enter(void) { taskENTER_CRITICAL(); }
+static void as_crit_exit(void)  { taskEXIT_CRITICAL(); }
+
+/* Display task only: both channels' committed records, the way the Freq
+ * badge reads them -- a generation-checked pass, retried when a commit
+ * landed mid-read (after three, the result is accepted rather than spin).
+ * The casts drop `volatile`: the generation check is what detects a
+ * concurrent write. */
+static bool as_measure(const scope_state_t *ss, scope_autoset_in_t *in)
+{
+    const volatile uint8_t *b1 = fpga_get_ch1_buf();
+    const volatile uint8_t *b2 = fpga_get_ch2_buf();
+    if (!fpga_data_ready() || b1 == NULL || b2 == NULL) return false;
+    const float fs = scope_timebase_sample_rate(fpga_acq_rate_idx_get());
+    for (int attempt = 0; attempt < 3; attempt++) {
+        const uint32_t g0 = fpga_acq_frame_generation();
+        scope_autoset_chan_from_record((const uint8_t *)b1, FPGA_ADC_BUF_SIZE, ss->ch1.enabled,
+                                       ss->ch1.vdiv_idx, fs, &in->ch[0]);
+        scope_autoset_chan_from_record((const uint8_t *)b2, FPGA_ADC_BUF_SIZE, ss->ch2.enabled,
+                                       ss->ch2.vdiv_idx, fs, &in->ch[1]);
+        if ((g0 & 1u) == 0u && fpga_acq_frame_generation() == g0) break;
+    }
+    return true;
+}
+
+static const scope_as_ops_t g_as_ops = {
+    .apply_vdiv          = fpga_apply_vdiv,
+    .apply_timebase      = fpga_apply_timebase,
+    .apply_trigger_level = fpga_apply_trigger_level,
+    .code_from_level     = fpga_trigger_code_from_level,
+    .rate_in_force       = fpga_acq_rate_idx_get,
+    .frame_gen           = fpga_acq_frame_generation,
+    .measure             = as_measure,
+    .crit_enter          = as_crit_enter,
+    .crit_exit           = as_crit_exit,
+    .begin               = scope_autoset_begin,
+    .step                = scope_autoset_step,
+};
+
+bool input_autoset_active(void)
+{
+    return scope_as_busy(&g_autoset);
+}
+
+void input_autoset_display_service(void)
+{
+    if (current_mode == MODE_OSCILLOSCOPE && scope_as_busy(&g_autoset))
+        scope_as_display_tick(&g_autoset, scope_state_get(), &g_as_ops);
+}
+
+void input_autoset_idle_service(QueueHandle_t dq)
+{
+    if (!scope_as_busy(&g_autoset)) return;
+    char pb[SCOPE_AS_POPUP_MAX];
+    const uint32_t now = settings_now_ms();
+    const bool valid = (current_mode == MODE_OSCILLOSCOPE) && scope_in_time_view();
+    scope_as_input_tick(&g_autoset, scope_state_get(), &g_as_ops, now, valid, pb, sizeof pb);
+    if (pb[0] != '\0') {
+        /* A pass was applied or the session ended: show it, repaint the bars
+         * (ranges / timebase / trigger moved), and let the settings store see
+         * the change like any key's. */
+        scope_show_popup(pb);
+        send_cmd(dq, DCMD_REDRAW_ALL);
+        settings_store_note_change(now);
+        (void)settings_store_service(now);
+    }
+}
+
+/* AUTO in the time view: start an autoset, or say why it cannot.
+ * - A held mask failure freezes acquisition, so the passes would starve and
+ *   time out: OK resumes first (the hint strip says so).
+ * - A teach in progress would take records taken at moving ranges: wait, or
+ *   cancel it from Menu > Tools > Mask.
+ * - No capture yet (the latch scope_ui.c sets on the first real frame; never
+ *   in the emulator): nothing to measure. */
+static void scope_auto_key(scope_state_t *ss)
+{
+    if (scope_mask_hold_active()) {
+        scope_show_popup(scope_as_txt_mask_held);
+        return;
+    }
+    if (scope_mask_state() == MASK_PF_TEACHING) {
+        scope_show_popup(scope_as_txt_mask_teach);
+        return;
+    }
+    if (!scope_acquisition_ready()) {
+        scope_show_popup(scope_as_txt_no_capture);
+        return;
+    }
+    char pb[SCOPE_AS_POPUP_MAX];
+    scope_as_start(&g_autoset, ss, &g_as_ops, settings_now_ms(), pb, sizeof pb);
+    if (pb[0] != '\0') scope_show_popup(pb);
 }
 
 /* SAVE in scope mode, every view (the time view included -- until the merge
@@ -232,46 +341,47 @@ static void scope_step_timebase(scope_state_t *ss, int dir)
  * register, the persisted level and the marker cannot diverge. The level is
  * not on the state line, so the popup stays: it shows the code the firmware
  * records as in force, not a recomputation (report the wire, not the
- * setter's intent). */
-static void scope_step_trigger_level(scope_state_t *ss, int dir)
+ * setter's intent). Held: 5, then 10 per event (scope_keys.h; the level
+ * stays on Menu > Trigger > Level's rungs of 5), still one register write
+ * per event. */
+static void scope_step_trigger_level(scope_state_t *ss, int dir, uint8_t k)
 {
     char pb[24];
-    scope_adjust_trigger_level(ss, dir);
+    scope_adjust_trigger_level(ss, scope_keys_level_rungs(dir, k));
     const bool lv_ok = fpga_apply_trigger_level(ss->trigger.level);
     snprintf(pb, sizeof(pb), lv_ok ? "Trig %+d  code %u" : "Trig %+d  NOT SET",
              ss->trigger.level, (unsigned)fpga_acq_trig_code_get());
     scope_show_popup(pb);
 }
 
-/* Trigger position, TRIGGER focus: 16 px per press. The popup reports the
- * column it was ASKED for; the marker at the top shows where it landed. */
-static void scope_step_trigger_x(scope_state_t *ss, int dir)
+/* Trigger position, TRIGGER focus: 4 px per tap, x2/x5/x10 while held
+ * (scope_keys.h; it was a fixed 16 px). The popup reports the column it was
+ * ASKED for; the marker at the top shows where it landed. */
+static void scope_step_trigger_x(scope_state_t *ss, int dir, uint8_t k)
 {
     char pb[24];
-    int tx = ss->trig_x + 16 * dir;
-    if (tx < 8) tx = 8;
-    if (tx > 312) tx = 312;
-    ss->trig_x = (int16_t)tx;
-    snprintf(pb, sizeof(pb), "Trig at x=%d", tx);
+    ss->trig_x = scope_keys_trig_x(ss->trig_x, dir, k);
+    snprintf(pb, sizeof(pb), "Trig at x=%d", (int)ss->trig_x);
     scope_show_popup(pb);
+}
+
+static scope_arrow_t arrow_of(button_id_t b)
+{
+    return (b == BTN_UP)   ? SCOPE_ARROW_UP   : (b == BTN_DOWN) ? SCOPE_ARROW_DOWN
+         : (b == BTN_LEFT) ? SCOPE_ARROW_LEFT : SCOPE_ARROW_RIGHT;
 }
 
 /* Arrows with CURSOR focus. Both pairs move the active cursor ALONG ITS OWN
  * AXIS (a time cursor only ever moves left/right, a volts cursor up/down):
- * the pair that matches that axis by 4 px, the other pair by 1 px — the hint
- * says "L/R:Move  UP/DN:1px" for a time cursor. UP and RIGHT always increase
- * (a time cursor moves right, a volts cursor moves up). Auto-repeat on the
- * arrows (button_scan.c) gives the hold-to-run. */
-static void scope_cursor_arrow(const scope_state_t *ss, button_id_t b)
+ * the pair that matches that axis by 4 px per tap, x2/x5/x10 while held
+ * (scope_keys.h, buttons.md), the other pair by 1 px, never accelerated, as
+ * the hint says ("L/R:Move  UP/DN:1px" for a time cursor). UP and RIGHT
+ * always increase (a time cursor moves right, a volts cursor moves up). */
+static void scope_cursor_arrow(const scope_state_t *ss, button_id_t b, uint8_t k)
 {
     const bool time_cursor = (ss->cursor.active == CURSOR_SEL_V1 ||
                               ss->cursor.active == CURSOR_SEL_V2);
-    int16_t d;
-    if (time_cursor)        /* vertical line, moves along x */
-        d = (b == BTN_RIGHT) ? 4 : (b == BTN_LEFT) ? -4 : (b == BTN_UP) ? 1 : -1;
-    else                    /* horizontal line, screen y grows downward */
-        d = (b == BTN_UP) ? -4 : (b == BTN_DOWN) ? 4 : (b == BTN_RIGHT) ? -1 : 1;
-    scope_cursor_move(d);
+    scope_cursor_move(scope_keys_cursor_delta(time_cursor, arrow_of(b), k));
 }
 
 /* TODO(UX phase 1, piece 6): in STOP, LEFT/RIGHT should pan and UP/DOWN zoom
@@ -306,8 +416,9 @@ static bool mask_req(scope_mask_req_t k, uint8_t a, uint8_t b, uint16_t n)
     return false;
 }
 
-/* tol_v steps of 2 counts (1/16 division), tol_h steps of 1 sample. The
- * popup shows the tolerance the mask reports after the ack. */
+/* tol_v steps of 2 counts (1/16 division), tol_h steps of 1 sample, per tap;
+ * faster while held (scope_keys.h). The popup shows the tolerance the mask
+ * reports after the ack. */
 static void mask_adjust_tol(int dv, int dh, char *pb, size_t n)
 {
     scope_mask_summary_t m;
@@ -323,38 +434,6 @@ static void mask_adjust_tol(int dv, int dh, char *pb, size_t n)
     }
     scope_mask_summary(&m);
     snprintf(pb, n, "Mask V%u H%u", (unsigned)m.tol_v, (unsigned)m.tol_h);
-}
-
-/* AUTO in the scope time view: teach when there is no mask, cancel a teach
- * in progress, clear a finished mask (upstream 504d1bb). FOR NOW: the UX
- * proposal gives AUTO to autoset and moves mask teaching into the menu; until
- * that binding lands, this keeps mask testing reachable from the buttons. */
-static void mask_auto_key(char *pb, size_t n)
-{
-    mask_pf_state_t st = scope_mask_state();
-    if (st == MASK_PF_EMPTY) {
-        if (!mask_req(SCOPE_MASK_REQ_TEACH, 0, 0, 0)) {
-            snprintf(pb, n, "MASK: NOT SET");
-        } else if (scope_mask_teach_refusal() != NULL) {
-            /* The refusals a user can cause, in words that fit 24 chars. */
-            const char *why = scope_mask_teach_refusal();
-            snprintf(pb, n, "%s", strstr(why, "CH2") ? "MASK: needs CH1 trig" :
-                                  strstr(why, "heap") ? "MASK: no memory" :
-                                  strstr(why, "channel") ? "MASK: no channel on" :
-                                  "MASK: refused");
-        } else {
-            scope_mask_summary_t m;
-            scope_mask_summary(&m);
-            snprintf(pb, n, "MASK: teach %u", (unsigned)m.teach_target);
-        }
-    } else {
-        bool ok = mask_req(SCOPE_MASK_REQ_CLEAR, 0, 0, 0);
-        scope_state_t *ss = scope_state_get();
-        if (ok && ss->focus == SCOPE_FOCUS_MASK)
-            ss->focus = SCOPE_FOCUS_BASE;      /* the stage left with the mask */
-        snprintf(pb, n, "%s", !ok ? "MASK: NOT SET" :
-                              st == MASK_PF_TEACHING ? "MASK: cancelled" : "MASK: off");
-    }
 }
 
 /* Toggle stop-on-fail (SELECT in the MASK focus). */
@@ -374,12 +453,16 @@ static bool mask_exists(void)
     return scope_mask_state() != MASK_PF_EMPTY;
 }
 
-static uint8_t scope_time_key(button_id_t b, scope_state_t *ss)
+/* One key of the scope time view. `k` is the hold multiplier of this event
+ * (button_accel_step, read first in input_handle_button; 1 for a tap and for
+ * every remote/injected press). */
+static uint8_t scope_time_key(button_id_t b, scope_state_t *ss, uint8_t k)
 {
     char pb[24];
 
     /* The MASK stage exists only while a mask does: a mask cleared from the
-     * shell (`mask clear`) or by AUTO must not leave the arrows on it. */
+     * shell (`mask clear`) or from Menu > Tools > Mask must not leave the
+     * arrows on it. */
     if (ss->focus == SCOPE_FOCUS_MASK && !mask_exists())
         ss->focus = SCOPE_FOCUS_BASE;
 
@@ -424,11 +507,14 @@ static uint8_t scope_time_key(button_id_t b, scope_state_t *ss)
         return DCMD_REDRAW_ALL;
 
     case BTN_AUTO:
-        /* The mask key, for now (mask_auto_key above): teach / cancel /
-         * clear. Autoset (piece 8) takes AUTO when mask teaching moves into
-         * the menu. */
-        mask_auto_key(pb, sizeof(pb));
-        scope_show_popup(pb);
+        /* AUTOSET (scope_autoset_run.h): V/div from the amplitude, time/div
+         * from the frequency, trigger at mid-swing -- or it says why not
+         * ("NO SIGNAL", "CLIPPED", ...). Runs over several records; any key
+         * cancels it (input_handle_button) and gives the user's settings
+         * back. Mask teach / clear moved to Menu > Tools > Mask (upstream's
+         * AUTO did them until 2026-10-05). The FFT views keep their own
+         * AUTO. */
+        scope_auto_key(ss);
         return DCMD_REDRAW_ALL;
 
     /* BTN_SAVE never gets here: input_handle_button() routes it to
@@ -461,26 +547,29 @@ static uint8_t scope_time_key(button_id_t b, scope_state_t *ss)
         const int dir = (b == BTN_UP || b == BTN_RIGHT) ? 1 : -1;
         const bool vertical = (b == BTN_UP || b == BTN_DOWN);
         if (ss->focus == SCOPE_FOCUS_CURSOR && ss->cursor.mode != CURSOR_OFF) {
-            scope_cursor_arrow(ss, b);
+            scope_cursor_arrow(ss, b, k);
             return DCMD_DRAW_SCOPE;
         }
         if (ss->focus == SCOPE_FOCUS_TRIGGER) {
-            if (vertical) scope_step_trigger_level(ss, dir);
-            else          scope_step_trigger_x(ss, dir);
+            if (vertical) scope_step_trigger_level(ss, dir, k);
+            else          scope_step_trigger_x(ss, dir, k);
             return DCMD_REDRAW_ALL;
         }
         if (ss->focus == SCOPE_FOCUS_MASK) {
-            /* tol_v in steps of 2 counts (1/16 div), tol_h in 1 sample. */
-            if (vertical) mask_adjust_tol(2 * dir, 0, pb, sizeof(pb));
-            else          mask_adjust_tol(0, dir, pb, sizeof(pb));
+            /* tol_v in steps of 2 counts (1/16 div), tol_h in 1 sample, per
+             * tap; held: up to 10 counts / 2 samples per event. */
+            if (vertical) mask_adjust_tol(scope_keys_tol_v_delta(dir, k), 0, pb, sizeof(pb));
+            else          mask_adjust_tol(0, scope_keys_tol_h_delta(dir, k), pb, sizeof(pb));
             scope_show_popup(pb);
             return DCMD_REDRAW_ALL;
         }
         if (!ss->running && scope_stop_navigate(ss, b))
             return DCMD_REDRAW_ALL;
-        /* Base: UP = larger V/div (as before), RIGHT = slower timebase. */
-        if (vertical) scope_step_vdiv(ss, dir);
-        else          scope_step_timebase(ss, dir);
+        /* Base: UP = larger V/div (as before), RIGHT = slower timebase. One
+         * rung per event however long the key is held (buttons.md: the
+         * ladders never accelerate; auto-repeat still steps them). */
+        if (vertical) scope_step_vdiv(ss, scope_keys_ladder_rungs(dir, k));
+        else          scope_step_timebase(ss, scope_keys_ladder_rungs(dir, k));
         return DCMD_REDRAW_ALL;
     }
 
@@ -495,8 +584,26 @@ static uint8_t scope_time_key(button_id_t b, scope_state_t *ss)
 
 uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
 {
+    /* The hold multiplier of THIS event (buttons.md: read it first, before
+     * anything that can block, or the ISR's latch may have moved on). 1 for
+     * a tap and for every remote/injected press. Only the scope time view's
+     * cursor, trigger and mask-tolerance arrows use it. */
+    const uint8_t k = button_accel_step(button_event_repeats(button));
     scope_state_t *ss = scope_state_get();
     uint8_t cmd = DCMD_REDRAW_ALL;
+
+    /* AUTO running: this key cancels it and restores the user's ranges,
+     * timebase, trigger mode and RUN/STOP. It does nothing else -- AUTO
+     * again and MENU included (the precedent is the meter's AUTO scan) --
+     * except POWER, which keeps its global meaning after the cancel. */
+    if (scope_as_busy(&g_autoset)) {
+        char pb[SCOPE_AS_POPUP_MAX];
+        scope_as_cancel(&g_autoset, ss, &g_as_ops, scope_as_txt_cancel, pb, sizeof pb);
+        if (pb[0] != '\0') scope_show_popup(pb);
+        send_cmd(dq, DCMD_REDRAW_ALL);
+        if (button != BTN_POWER)
+            goto persist;
+    }
 
     /* The menu (MODE_SETTINGS) owns every key but POWER, which keeps its
      * global meaning (power-off countdown, MENU+POWER -> factory IAP). */
@@ -530,7 +637,7 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
             if (cmd != 0u) send_cmd(dq, cmd);
             goto persist;
         }
-        cmd = scope_time_key(button, ss);
+        cmd = scope_time_key(button, ss, k);
         send_cmd(dq, cmd);
         goto persist;
     }
