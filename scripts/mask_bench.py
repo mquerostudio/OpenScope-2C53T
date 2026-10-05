@@ -27,7 +27,7 @@ negative control that must come out the other way:
   G  health     `missed` stays 0 throughout (every commit judged once)
   H  buttons    (shell `btn` injects into the key-scan queue) AUTO teaches to
                 READY; TRIGGER takes the arrows, where RIGHT moves the trigger
-                column and does NOT touch the mask (control); TRIGGER gives
+                column by 4 px and does NOT touch the mask (control); TRIGGER gives
                 them back; MOVE x4 (cursors Time, Volts, Both, then Mask)
                 reaches Mask, where UP x2 makes tol_v 12, RIGHT makes tol_h 3
                 and the trigger column does NOT move; SELECT toggles stop-on-
@@ -230,7 +230,10 @@ def main():
     s = status(sc); x0 = hpos(sc)
     sc.cmd("btn right")
     s2 = status(sc); x1 = hpos(sc)
-    ctl = s["focus"] == "trigger" and x1 == (x0 or 0) + 16 and s2["tol"] == (8, 2)
+    # 4 px: one injected press is one tap (k = 1; hold-to-accelerate never
+    # applies to `btn`), and a tap moves the trigger column 4 px since the UX
+    # binding (scope_keys.h; it was a fixed 16 px).
+    ctl = s["focus"] == "trigger" and x1 == (x0 or 0) + 4 and s2["tol"] == (8, 2)
     msg.append("position: col %s->%s tol %s" % (x0, x1, s2["tol"]))
     sc.cmd("btn left")                               # put the column back
     sc.cmd("btn trigger")                            # arrows back to V/div

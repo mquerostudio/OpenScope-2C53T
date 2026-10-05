@@ -41,6 +41,7 @@
 #include "system_ctl.h"
 #include "screenshot_store.h"
 #include "menu_tree.h"
+#include "scope_keys.h"
 #include "task.h"
 #include <stdio.h>
 #include <string.h>
@@ -232,46 +233,47 @@ static void scope_step_timebase(scope_state_t *ss, int dir)
  * register, the persisted level and the marker cannot diverge. The level is
  * not on the state line, so the popup stays: it shows the code the firmware
  * records as in force, not a recomputation (report the wire, not the
- * setter's intent). */
-static void scope_step_trigger_level(scope_state_t *ss, int dir)
+ * setter's intent). Held: 5, then 10 per event (scope_keys.h; the level
+ * stays on Menu > Trigger > Level's rungs of 5), still one register write
+ * per event. */
+static void scope_step_trigger_level(scope_state_t *ss, int dir, uint8_t k)
 {
     char pb[24];
-    scope_adjust_trigger_level(ss, dir);
+    scope_adjust_trigger_level(ss, scope_keys_level_rungs(dir, k));
     const bool lv_ok = fpga_apply_trigger_level(ss->trigger.level);
     snprintf(pb, sizeof(pb), lv_ok ? "Trig %+d  code %u" : "Trig %+d  NOT SET",
              ss->trigger.level, (unsigned)fpga_acq_trig_code_get());
     scope_show_popup(pb);
 }
 
-/* Trigger position, TRIGGER focus: 16 px per press. The popup reports the
- * column it was ASKED for; the marker at the top shows where it landed. */
-static void scope_step_trigger_x(scope_state_t *ss, int dir)
+/* Trigger position, TRIGGER focus: 4 px per tap, x2/x5/x10 while held
+ * (scope_keys.h; it was a fixed 16 px). The popup reports the column it was
+ * ASKED for; the marker at the top shows where it landed. */
+static void scope_step_trigger_x(scope_state_t *ss, int dir, uint8_t k)
 {
     char pb[24];
-    int tx = ss->trig_x + 16 * dir;
-    if (tx < 8) tx = 8;
-    if (tx > 312) tx = 312;
-    ss->trig_x = (int16_t)tx;
-    snprintf(pb, sizeof(pb), "Trig at x=%d", tx);
+    ss->trig_x = scope_keys_trig_x(ss->trig_x, dir, k);
+    snprintf(pb, sizeof(pb), "Trig at x=%d", (int)ss->trig_x);
     scope_show_popup(pb);
+}
+
+static scope_arrow_t arrow_of(button_id_t b)
+{
+    return (b == BTN_UP)   ? SCOPE_ARROW_UP   : (b == BTN_DOWN) ? SCOPE_ARROW_DOWN
+         : (b == BTN_LEFT) ? SCOPE_ARROW_LEFT : SCOPE_ARROW_RIGHT;
 }
 
 /* Arrows with CURSOR focus. Both pairs move the active cursor ALONG ITS OWN
  * AXIS (a time cursor only ever moves left/right, a volts cursor up/down):
- * the pair that matches that axis by 4 px, the other pair by 1 px — the hint
- * says "L/R:Move  UP/DN:1px" for a time cursor. UP and RIGHT always increase
- * (a time cursor moves right, a volts cursor moves up). Auto-repeat on the
- * arrows (button_scan.c) gives the hold-to-run. */
-static void scope_cursor_arrow(const scope_state_t *ss, button_id_t b)
+ * the pair that matches that axis by 4 px per tap, x2/x5/x10 while held
+ * (scope_keys.h, buttons.md), the other pair by 1 px, never accelerated, as
+ * the hint says ("L/R:Move  UP/DN:1px" for a time cursor). UP and RIGHT
+ * always increase (a time cursor moves right, a volts cursor moves up). */
+static void scope_cursor_arrow(const scope_state_t *ss, button_id_t b, uint8_t k)
 {
     const bool time_cursor = (ss->cursor.active == CURSOR_SEL_V1 ||
                               ss->cursor.active == CURSOR_SEL_V2);
-    int16_t d;
-    if (time_cursor)        /* vertical line, moves along x */
-        d = (b == BTN_RIGHT) ? 4 : (b == BTN_LEFT) ? -4 : (b == BTN_UP) ? 1 : -1;
-    else                    /* horizontal line, screen y grows downward */
-        d = (b == BTN_UP) ? -4 : (b == BTN_DOWN) ? 4 : (b == BTN_RIGHT) ? -1 : 1;
-    scope_cursor_move(d);
+    scope_cursor_move(scope_keys_cursor_delta(time_cursor, arrow_of(b), k));
 }
 
 /* TODO(UX phase 1, piece 6): in STOP, LEFT/RIGHT should pan and UP/DOWN zoom
@@ -306,8 +308,9 @@ static bool mask_req(scope_mask_req_t k, uint8_t a, uint8_t b, uint16_t n)
     return false;
 }
 
-/* tol_v steps of 2 counts (1/16 division), tol_h steps of 1 sample. The
- * popup shows the tolerance the mask reports after the ack. */
+/* tol_v steps of 2 counts (1/16 division), tol_h steps of 1 sample, per tap;
+ * faster while held (scope_keys.h). The popup shows the tolerance the mask
+ * reports after the ack. */
 static void mask_adjust_tol(int dv, int dh, char *pb, size_t n)
 {
     scope_mask_summary_t m;
@@ -374,7 +377,10 @@ static bool mask_exists(void)
     return scope_mask_state() != MASK_PF_EMPTY;
 }
 
-static uint8_t scope_time_key(button_id_t b, scope_state_t *ss)
+/* One key of the scope time view. `k` is the hold multiplier of this event
+ * (button_accel_step, read first in input_handle_button; 1 for a tap and for
+ * every remote/injected press). */
+static uint8_t scope_time_key(button_id_t b, scope_state_t *ss, uint8_t k)
 {
     char pb[24];
 
@@ -461,26 +467,29 @@ static uint8_t scope_time_key(button_id_t b, scope_state_t *ss)
         const int dir = (b == BTN_UP || b == BTN_RIGHT) ? 1 : -1;
         const bool vertical = (b == BTN_UP || b == BTN_DOWN);
         if (ss->focus == SCOPE_FOCUS_CURSOR && ss->cursor.mode != CURSOR_OFF) {
-            scope_cursor_arrow(ss, b);
+            scope_cursor_arrow(ss, b, k);
             return DCMD_DRAW_SCOPE;
         }
         if (ss->focus == SCOPE_FOCUS_TRIGGER) {
-            if (vertical) scope_step_trigger_level(ss, dir);
-            else          scope_step_trigger_x(ss, dir);
+            if (vertical) scope_step_trigger_level(ss, dir, k);
+            else          scope_step_trigger_x(ss, dir, k);
             return DCMD_REDRAW_ALL;
         }
         if (ss->focus == SCOPE_FOCUS_MASK) {
-            /* tol_v in steps of 2 counts (1/16 div), tol_h in 1 sample. */
-            if (vertical) mask_adjust_tol(2 * dir, 0, pb, sizeof(pb));
-            else          mask_adjust_tol(0, dir, pb, sizeof(pb));
+            /* tol_v in steps of 2 counts (1/16 div), tol_h in 1 sample, per
+             * tap; held: up to 10 counts / 2 samples per event. */
+            if (vertical) mask_adjust_tol(scope_keys_tol_v_delta(dir, k), 0, pb, sizeof(pb));
+            else          mask_adjust_tol(0, scope_keys_tol_h_delta(dir, k), pb, sizeof(pb));
             scope_show_popup(pb);
             return DCMD_REDRAW_ALL;
         }
         if (!ss->running && scope_stop_navigate(ss, b))
             return DCMD_REDRAW_ALL;
-        /* Base: UP = larger V/div (as before), RIGHT = slower timebase. */
-        if (vertical) scope_step_vdiv(ss, dir);
-        else          scope_step_timebase(ss, dir);
+        /* Base: UP = larger V/div (as before), RIGHT = slower timebase. One
+         * rung per event however long the key is held (buttons.md: the
+         * ladders never accelerate; auto-repeat still steps them). */
+        if (vertical) scope_step_vdiv(ss, scope_keys_ladder_rungs(dir, k));
+        else          scope_step_timebase(ss, scope_keys_ladder_rungs(dir, k));
         return DCMD_REDRAW_ALL;
     }
 
@@ -495,6 +504,11 @@ static uint8_t scope_time_key(button_id_t b, scope_state_t *ss)
 
 uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
 {
+    /* The hold multiplier of THIS event (buttons.md: read it first, before
+     * anything that can block, or the ISR's latch may have moved on). 1 for
+     * a tap and for every remote/injected press. Only the scope time view's
+     * cursor, trigger and mask-tolerance arrows use it. */
+    const uint8_t k = button_accel_step(button_event_repeats(button));
     scope_state_t *ss = scope_state_get();
     uint8_t cmd = DCMD_REDRAW_ALL;
 
@@ -530,7 +544,7 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
             if (cmd != 0u) send_cmd(dq, cmd);
             goto persist;
         }
-        cmd = scope_time_key(button, ss);
+        cmd = scope_time_key(button, ss, k);
         send_cmd(dq, cmd);
         goto persist;
     }

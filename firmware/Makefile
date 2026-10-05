@@ -744,14 +744,17 @@ $(BUILD_DIR)/test_hints: tests/test_hints.c src/ui/hints.c src/ui/hints.h src/fo
 test-hints: $(BUILD_DIR)/test_hints
 	$<
 
-$(BUILD_DIR)/test_scope_focus: tests/test_scope_focus.c src/ui/scope_state.c src/ui/scope_state.h | $(BUILD_DIR)
+$(BUILD_DIR)/test_scope_focus: tests/test_scope_focus.c src/ui/scope_state.c src/ui/scope_state.h \
+                               src/ui/scope_keys.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/ui $< src/ui/scope_state.c -o $@
 
 # Who owns the scope's arrow keys (UX phase 1, piece 3): the transition table
 # the hint strip describes, the invariant that cursors that are off never own
 # the arrows, and that TRIGGER/MOVE/MENU never change nothing visible (the old
 # MOVE cycled an invisible focus). Negative control: the step without its
-# invariant clamp must be caught.
+# invariant clamp must be caught. Also hold-to-accelerate (scope_keys.h):
+# cursors, trigger level/position and mask tolerances speed up; the V/div and
+# time/div ladders and the 1 px nudge never do; a mutant for each rule.
 .PHONY: test-scope-focus
 test-scope-focus: $(BUILD_DIR)/test_scope_focus
 	$<
