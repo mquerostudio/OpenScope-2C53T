@@ -121,8 +121,11 @@ scope_cursor_reading_t scope_cursor_delta_t(uint8_t tb_code, int32_t dx_px);
 scope_cursor_reading_t scope_cursor_one_over_dt(uint8_t tb_code, int32_t dx_px);
 
 /* Voltage between two horizontal cursors, dy screen rows apart (signed).
- * At the BNC, i.e. a x1 probe — identical to
- * scope_cursor_delta_v_probe(map, PROBE_1X, dy_px). */
+ * At the probe tip for the channel's OWN probe setting: through
+ * scope_cal_volts_per_count(), which applies the registered probe source
+ * once (upstream EXP-70). With no source registered it is the x1 (BNC)
+ * reading. Equal to scope_cursor_delta_v_probe(map, <channel's probe>, dy)
+ * once main.c has registered scope_probe_state_factor(). */
 scope_cursor_reading_t scope_cursor_delta_v(const scope_cursor_vmap_t *map,
                                             int32_t dy_px);
 
@@ -132,7 +135,8 @@ scope_cursor_reading_t scope_cursor_delta_v(const scope_cursor_vmap_t *map,
  * and pixels fallbacks are exact quantities measured after the probe and are
  * returned unscaled; confidence follows scope_cal's tier, which the probe does
  * not move. An out-of-domain probe value refuses volts (falls back to counts).
- * This is the call the scope screen should make, with the channel's probe.
+ * Built on the BNC gain, so it never compounds with scope_cal's registered
+ * source; the scope screen calls scope_cursor_delta_v() above.
  */
 scope_cursor_reading_t scope_cursor_delta_v_probe(const scope_cursor_vmap_t *map,
                                                   probe_t probe, int32_t dy_px);

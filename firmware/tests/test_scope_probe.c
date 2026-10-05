@@ -37,6 +37,16 @@
  *   P9  "-0mV" for a value that rounds to zero                      -> caught
  *   P10 "-0cnt" for a count difference that rounds to zero          -> caught
  *       (added after review 2026-10-02: mutant Pb survived P1-P9)
+ *
+ * Merge with upstream EXP-70 (2026-10-05): upstream applies the probe inside
+ * scope_cal through a registered source. test_probe_scales_once_end_to_end()
+ * registers the source main.c does and pins x10 = exactly ten times the BNC
+ * on every on-screen path (state line, badges' gain, cursor), the BNC
+ * calibration table unchanged, and a double-scaling negative control.
+ * Verified by mutation the same day:
+ *   E1  scope_probe_volts_per_count() back on scope_cal_volts_per_count()
+ *       (x100 under the source)                                     -> caught
+ *   E2  scope_cursor_delta_v() on the BNC gain (probe ignored)       -> caught
  */
 
 #include "../src/ui/scope_probe.h"
@@ -331,6 +341,109 @@ static void test_cursor_dv_follows_the_probe(void)
           "out-of-domain probe must fall back to counts");
 }
 
+/* ── x10 scales EXACTLY ONCE, end to end (merge with upstream EXP-70) ──────
+ *
+ * Upstream applies the probe inside scope_cal_volts_per_count() through a
+ * registered source; main.c registers scope_probe_state_factor(). Everything
+ * on the glass reads through that: the state line and the V/div popups
+ * (scope_cal_range_label: status_bar.c, input_handler.c), the Vpp/Vrms/CH2pp
+ * badges (scope_cal_volts_per_count: scope_ui.c) and the cursor dV
+ * (scope_cursor_delta_v). This test registers the SAME source main.c does,
+ * sets x10 in scope_state, and requires every one of those to read ten times
+ * the BNC -- not one (probe ignored) and not a hundred (applied twice, which
+ * is what the pre-merge scope_probe helpers would have done on top of the
+ * source). The expected labels are the hand-computed literals above. */
+static void test_probe_scales_once_end_to_end(void)
+{
+    scope_state_t *ss = scope_state_get();
+    scope_state_init(ss);
+    scope_cal_set_probe_source(scope_probe_state_factor);   /* as main.c */
+    ss->ch1.probe = PROBE_10X;
+    ss->ch2.probe = PROBE_10X;
+
+    for (uint8_t ch = 1; ch <= 2; ch++) {
+        CHECK(scope_cal_probe_factor(ch) == 10.0f,
+              "ch%u: the registered source must report x10", ch);
+        for (uint8_t r = 0; r < SCOPE_CAL_RANGE_COUNT; r++) {
+            const float bnc = scope_cal_mv_per_count(ch, r) / 1000.0f;
+            const float k   = scope_cal_volts_per_count(ch, r);
+
+            /* The gain every on-screen volts number uses: x10, once. */
+            if (bnc > 0.0f)
+                CHECK(close_rel(k, 10.0f * bnc, 1e-6f),
+                      "ch%u r%u: on-screen gain %g is not 10 x BNC %g (x%g)",
+                      ch, r, (double)k, (double)bnc, (double)(k / bnc));
+            else
+                CHECK(k == 0.0f, "ch%u r%u: an uncalibrated range grew a gain", ch, r);
+
+            /* The state line / V/div popup string. Below 100 V scope_cal and
+             * scope_probe format identically, so the hand literal applies;
+             * the two >= 100 V entries are checked by value and prefix. */
+            char lbl[16];
+            scope_cal_range_label(ch, r, lbl, sizeof(lbl));
+            const char *want = exp_x10[ch - 1][r];
+            if (strcmp(want, "~103.7V") == 0 || strcmp(want, "~125.1V") == 0)
+                CHECK(strncmp(lbl, want, 5) == 0 &&
+                      close_rel(scope_cal_volts_per_div(ch, r),
+                                10.0f * bnc * SCOPE_CAL_COUNTS_PER_DIV, 1e-6f),
+                      "ch%u r%u: state-line label '%s', want ~%s", ch, r, lbl, want);
+            else
+                CHECK(strcmp(lbl, want) == 0,
+                      "ch%u r%u: state-line label '%s', want '%s'", ch, r, lbl, want);
+
+            /* The explicit-probe helpers agree with it instead of
+             * compounding on it. */
+            CHECK(close_rel(scope_probe_volts_per_div(ch, r, PROBE_10X),
+                            scope_cal_volts_per_div(ch, r), 1e-6f) ||
+                  (bnc <= 0.0f && scope_probe_volts_per_div(ch, r, PROBE_10X) == 0.0f),
+                  "ch%u r%u: scope_probe x10 %g vs on-screen %g", ch, r,
+                  (double)scope_probe_volts_per_div(ch, r, PROBE_10X),
+                  (double)scope_cal_volts_per_div(ch, r));
+
+            /* The calibration dump (`fpga scope cal`) stays at the BNC. */
+            char bl[16];
+            scope_cal_range_label_bnc(ch, r, bl, sizeof(bl));
+            CHECK(strcmp(bl, exp_x1[ch - 1][r]) == 0,
+                  "ch%u r%u: the BNC table moved with the probe: '%s'", ch, r, bl);
+
+            /* The cursor dV the screen draws. */
+            if (r >= 4u) {
+                const scope_cursor_vmap_t m = vmap(ch, r);
+                const scope_cursor_reading_t on  = scope_cursor_delta_v(&m, 40);
+                const scope_cursor_reading_t x1  = scope_cursor_delta_v_probe(&m, PROBE_1X, 40);
+                const scope_cursor_reading_t x10 = scope_cursor_delta_v_probe(&m, PROBE_10X, 40);
+                CHECK(on.unit == SCOPE_CURSOR_UNIT_VOLTS &&
+                      close_rel(on.value, 10.0f * x1.value, 1e-6f) &&
+                      close_rel(on.value, x10.value, 1e-6f),
+                      "ch%u r%u: screen cursor %g, BNC %g, explicit x10 %g", ch, r,
+                      (double)on.value, (double)x1.value, (double)x10.value);
+            }
+        }
+    }
+
+    /* Per channel: CH2 back at x1 reads the BNC while CH1 stays x10. */
+    ss->ch2.probe = PROBE_1X;
+    for (uint8_t r = 0; r < SCOPE_CAL_RANGE_COUNT; r++) {
+        char l2[16];
+        scope_cal_range_label(2u, r, l2, sizeof(l2));
+        CHECK(strcmp(l2, exp_x1[1][r]) == 0, "ch2 r%u at x1 reads '%s'", r, l2);
+    }
+
+    /* NEGATIVE CONTROL: the pre-merge helper (scope_cal_volts_per_count x
+     * the factor) under the same registered source reads x100; the check
+     * above must be able to tell. */
+    {
+        const float bnc = scope_cal_mv_per_count(1u, 6u) / 1000.0f;
+        const float twice = scope_cal_volts_per_count(1u, 6u) * scope_probe_factor(PROBE_10X);
+        CHECK(!close_rel(twice, 10.0f * bnc, 1e-3f),
+              "negative control: double scaling (%g = x%g) passes the once check",
+              (double)twice, (double)(twice / bnc));
+    }
+
+    scope_cal_set_probe_source(NULL);
+    scope_state_init(ss);
+}
+
 /* ── NEGATIVE CONTROLS ─────────────────────────────────────────────────── */
 
 /* Each wrong implementation is run through the SAME predicate the positive
@@ -419,6 +532,7 @@ int main(void)
     test_formatter();
     test_buffers_are_big_enough();
     test_cursor_dv_follows_the_probe();
+    test_probe_scales_once_end_to_end();
     negative_controls();
 
     if (failures == 0) {

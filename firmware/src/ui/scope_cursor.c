@@ -86,10 +86,22 @@ scope_cursor_reading_t scope_cursor_one_over_dt(uint8_t tb_code, int32_t dx_px)
                 1.0f / dt);
 }
 
+/* The on-screen cursor (scope_ui.c): the channel's OWN probe setting, applied
+ * once by scope_cal_volts_per_count() through its registered source
+ * (upstream EXP-70). With no source registered (host tests, early boot) it
+ * is the x1 reading. */
 scope_cursor_reading_t scope_cursor_delta_v(const scope_cursor_vmap_t *map,
                                             int32_t dy_px)
 {
-    return scope_cursor_delta_v_probe(map, PROBE_1X, dy_px);
+    if (map == NULL || map->counts_per_pixel <= 0.0f)
+        return make(SCOPE_CURSOR_UNIT_PIXELS, SCOPE_CURSOR_RAW, (float)dy_px);
+    const float counts = (float)dy_px * map->counts_per_pixel;
+    const float k = scope_cal_volts_per_count(map->channel, map->range_idx);
+    if (k <= 0.0f)
+        return make(SCOPE_CURSOR_UNIT_COUNTS, SCOPE_CURSOR_RAW, counts);
+    return make(SCOPE_CURSOR_UNIT_VOLTS,
+                conf_from_cal(scope_cal_get_tier(map->channel, map->range_idx)),
+                counts * k);
 }
 
 scope_cursor_reading_t scope_cursor_delta_v_probe(const scope_cursor_vmap_t *map,
@@ -104,8 +116,9 @@ scope_cursor_reading_t scope_cursor_delta_v_probe(const scope_cursor_vmap_t *map
 
     const float counts = (float)dy_px * map->counts_per_pixel;
 
-    /* Volts at the probe tip: scope_cal's gain times the probe factor
-     * (scope_probe.c). The factor never reaches the counts fallback. */
+    /* Volts at the probe tip for an EXPLICIT probe: the BNC gain times that
+     * probe's factor, once (scope_probe.c). The factor never reaches the
+     * counts fallback. */
     const float k = scope_probe_volts_per_count(map->channel, map->range_idx,
                                                 probe);
     if (k <= 0.0f) {

@@ -84,9 +84,31 @@ extern "C" {
  * PROBE_10X, 0.0f for anything else (refuse rather than clamp). */
 float scope_probe_factor(probe_t probe);
 
-/* scope_cal_volts_per_count() x probe factor. 0.0f when the range has no
- * calibration or the probe value is out of domain — callers MUST then show
- * counts, exactly as they do for scope_cal. */
+/* ── ONE application point (merge with upstream EXP-70, 2026-10-05) ─────
+ * Upstream applies the probe factor INSIDE scope_cal_volts_per_count() (and
+ * so in scope_cal_volts_per_div / scope_cal_range_label, which the state
+ * line, the V/div popups, the badges and scope_cursor_delta_v() all use),
+ * reading it through a registered source. That source is
+ * scope_probe_state_factor() below -- main.c registers it -- so the factor
+ * table above is the only one, and scope_state's probe setting its only home.
+ *
+ * The helpers that take an EXPLICIT probe (volts_per_count/per_div, tier,
+ * range_label, format_counts) therefore start from the BNC-referred gain
+ * (scope_cal_mv_per_count(), which the probe never touches) and multiply by
+ * THEIR argument once. Building them on scope_cal_volts_per_count() would
+ * multiply twice once a source is registered (x100 at x10); the end-to-end
+ * test in tests/test_scope_probe.c pins "exactly once" from both sides. */
+
+/* scope_cal's probe source: channel ch's (1 or 2) probe setting in
+ * scope_state, as scope_probe_factor() says (1.0f for a channel number
+ * outside 1..2). Registered by main.c with scope_cal_set_probe_source(). */
+float scope_probe_state_factor(uint8_t ch);
+
+/* BNC volts per count (scope_cal_mv_per_count() / 1000) x the probe factor
+ * of `probe`. 0.0f when the range has no calibration or the probe value is
+ * out of domain — callers MUST then show counts, exactly as they do for
+ * scope_cal. Equal to scope_cal_volts_per_count() whenever `probe` is the
+ * channel's own setting and the source is registered. */
 float scope_probe_volts_per_count(uint8_t ch, uint8_t range_idx, probe_t probe);
 
 /* Volts per screen division at the probe tip. 0.0f as above. */

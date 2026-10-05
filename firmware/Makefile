@@ -735,9 +735,11 @@ test-scope-focus: $(BUILD_DIR)/test_scope_focus
 	$<
 
 $(BUILD_DIR)/test_scope_cursor: tests/test_scope_cursor.c src/ui/scope_cursor.c src/ui/scope_cursor.h \
-                                src/ui/scope_cal.c src/ui/scope_timebase.c src/ui/scope_probe.c | $(BUILD_DIR)
+                                src/ui/scope_cal.c src/ui/scope_timebase.c src/ui/scope_probe.c \
+                                src/ui/scope_state.c | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Isrc/ui $< \
-		src/ui/scope_cursor.c src/ui/scope_cal.c src/ui/scope_timebase.c src/ui/scope_probe.c -lm -o $@
+		src/ui/scope_cursor.c src/ui/scope_cal.c src/ui/scope_timebase.c src/ui/scope_probe.c \
+		src/ui/scope_state.c -lm -o $@
 
 # Cursor delta readouts. The cursor is the one feature whose whole purpose is
 # measurement, and its units used to come from two floats nothing ever updated.
@@ -755,9 +757,11 @@ test-scope-cursor: $(BUILD_DIR)/test_scope_cursor
 # own line (see the test-fw-loader note above).
 .PHONY: test-scope-probe
 $(BUILD_DIR)/test_scope_probe: tests/test_scope_probe.c src/ui/scope_probe.c src/ui/scope_probe.h \
-                               src/ui/scope_cal.c src/ui/scope_cursor.c src/ui/scope_timebase.c | $(BUILD_DIR)
+                               src/ui/scope_cal.c src/ui/scope_cursor.c src/ui/scope_timebase.c \
+                               src/ui/scope_state.c | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/ui $< \
-		src/ui/scope_probe.c src/ui/scope_cal.c src/ui/scope_cursor.c src/ui/scope_timebase.c -lm -o $@
+		src/ui/scope_probe.c src/ui/scope_cal.c src/ui/scope_cursor.c src/ui/scope_timebase.c \
+		src/ui/scope_state.c -lm -o $@
 
 test-scope-probe: $(BUILD_DIR)/test_scope_probe
 	$<
@@ -781,7 +785,7 @@ test-scope-autoset: $(BUILD_DIR)/test_scope_autoset
 # and the real estimator; texts fit 38 chars / 316 px of font_small (real
 # glyph advances). Mutation list in the file.
 .PHONY: test-scope-why
-SCOPE_WHY_TEST_SRCS = src/ui/scope_why.c src/ui/scope_probe.c src/ui/scope_cal.c \
+SCOPE_WHY_TEST_SRCS = src/ui/scope_why.c src/ui/scope_probe.c src/ui/scope_cal.c src/ui/scope_state.c \
                       src/ui/scope_timebase.c src/ui/scope_cursor.c src/ui/scope_freq.c \
                       src/ui/scope_measure.c src/ui/scope_autoset.c \
                       src/fonts/font_small.c src/fonts/font_large.c

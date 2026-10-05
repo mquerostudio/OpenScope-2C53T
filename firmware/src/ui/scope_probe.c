@@ -27,14 +27,25 @@ float scope_probe_factor(probe_t probe)
     return probe_factor[probe];
 }
 
+float scope_probe_state_factor(uint8_t ch)
+{
+    if (ch != 1u && ch != 2u)
+        return 1.0f;
+    const scope_state_t *ss = scope_state_get();
+    return scope_probe_factor((ch == 2u) ? ss->ch2.probe : ss->ch1.probe);
+}
+
+/* BNC-referred on purpose: scope_cal_volts_per_count() already carries the
+ * registered probe factor, and this function's own `probe` is the factor to
+ * apply (see "ONE application point" in scope_probe.h). */
 float scope_probe_volts_per_count(uint8_t ch, uint8_t range_idx, probe_t probe)
 {
-    return scope_cal_volts_per_count(ch, range_idx) * scope_probe_factor(probe);
+    return scope_cal_mv_per_count(ch, range_idx) / 1000.0f * scope_probe_factor(probe);
 }
 
 float scope_probe_volts_per_div(uint8_t ch, uint8_t range_idx, probe_t probe)
 {
-    return scope_cal_volts_per_div(ch, range_idx) * scope_probe_factor(probe);
+    return scope_probe_volts_per_count(ch, range_idx, probe) * SCOPE_CAL_COUNTS_PER_DIV;
 }
 
 scope_cal_tier_t scope_probe_tier(uint8_t ch, uint8_t range_idx, probe_t probe)
