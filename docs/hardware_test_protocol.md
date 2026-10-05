@@ -56,6 +56,8 @@ First power-on with custom firmware. Nothing connected, just verify the basics.
 - [ ] Menu > Display > Theme: LEFT/RIGHT step Instrument -> Outdoor -> Light -> Classic Green -> Night Red
 - [ ] Verify at least 3 themes render correctly (Instrument, Outdoor, Light)
 - [ ] Return to scope mode — theme persists
+- [ ] Menu > Display > Font: Classic <-> Modern; no label moves or loses its last glyph (status bar, state line, hint strip, meter digits)
+- [ ] Menu > Display > Icons: Off <-> On; battery/PC/GEN/edge/coupling/STOP icons in place of the text tags; both persist across a power cycle
 
 ### 1.4 Settings navigation
 - [ ] UP/DOWN navigates settings menu (highlight moves)

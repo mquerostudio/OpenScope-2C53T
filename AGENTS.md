@@ -132,7 +132,8 @@ make renode-test                 # 5-second smoke test
 - **Current custom firmware:** Display task + Input task, 4 UI modes (scope, meter, signal gen, settings)
 - **LCD interface:** Memory-mapped at 0x6001FFFE (command) / 0x60020000 (data), address line A17 selects RS/DCX
 - **EXMC config:** SNCTL0=0x5011, SNTCFG0=0x02020424, SNWTCFG0=0x00000202 (works at 240MHz)
-- **Font system:** Variable-width bitmap fonts at 4 sizes (12/16/24/48px), generated from TTF via `scripts/generate_font.py`
+- **Font system:** Variable-width bitmap fonts at 4 sizes (cells 12/16/24/39 px), generated from TTF via `scripts/generate_font.py`. Two families switchable in Menu > Display > Font: Classic (SF Pro + Menlo renders, default) and Modern (DM Sans, SIL OFL 1.1, `scripts/generate_fonts_modern.sh`, licence in `src/fonts/LICENSE-DMSans-OFL.txt`), same cell heights and baselines, tabular digits. `font_small` & co. are macros over the active family (`font.h`); host width tests run in both (`font_test_each_family`, `tests/font_px.h`); `make test-font`.
+- **Icons:** 1-bit status icons (`src/ui/icons.h`, art in `scripts/generate_icons.py`), Menu > Display > Icons Off (default, text tags) / On; theme colours only. Font and icons persist in the settings record's old 22-23 padding (no version bump). `make test-icons`.
 - **Theme system:** 5 colour themes, switchable in Menu > Display > Theme (LEFT/RIGHT on the row): Instrument (A, default), Outdoor (B), Light (C), Classic Green, Night Red. Every UI colour is a theme ROLE (`src/ui/theme.h`); stored ids 0-3 keep loading (old Dark Blue -> Instrument, High Contrast -> Light). The LCD shadow, `screen dumpbin` (SCREENPAL line) and SAVE BMPs use the active theme's 16-colour palette. `make test-theme` checks roles, palette fit and contrast.
 - **Emulator display:** SDL3 native viewer reads `/tmp/openscope_fb.bin` at 30fps; interactive GPIO via `/tmp/openscope_buttons.txt`
 
@@ -189,7 +190,7 @@ make renode-test                 # 5-second smoke test
 ## Current State
 
 - **Full oscilloscope UI running on real FNIRSI 2C53T hardware** (AT32F403A @ 240MHz, battery powered)
-- LCD driver functional with multi-size font system (4 sizes from SF Pro + Menlo)
+- LCD driver functional with multi-size font system (4 sizes; Classic = SF Pro + Menlo, Modern = DM Sans, Menu > Display > Font)
 - 4 themed UI modes: oscilloscope (with FFT/waterfall), multimeter (large digits), signal generator, navigable settings
 - Theme switching (5 themes, UX phase 2) wired through all screens
 - FreeRTOS scheduler running with display + input tasks

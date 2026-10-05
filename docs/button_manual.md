@@ -214,6 +214,28 @@ Instrument -> Outdoor -> Light -> Classic Green -> Night Red -> (wraps)
 Instrument is the default. A setting saved before 2026-10-05 as Dark Blue
 loads as Instrument, High Contrast as Light.
 
+### Font (Menu > Display > Font, LEFT/RIGHT to change)
+
+```
+Classic <-> Modern
+```
+
+Classic is the original lettering and the default. Modern is DM Sans (SIL
+Open Font License 1.1, `firmware/src/fonts/README.md`) cut to the same line
+heights and baselines, with fixed-width digits, so nothing on screen moves.
+
+### Icons (Menu > Display > Icons, LEFT/RIGHT to change)
+
+```
+Off <-> On
+```
+
+Off (default) keeps the text tags. On draws small icons instead: battery
+level and charging bolt, PC link, GEN output, trigger edge, channel coupling
+(AC and DC) and a square/triangle for STOP/RUN; the padlock and the warning
+sign appear next to HOLD and the meter's UNVERIFIED/NOT DECODED tags, whose
+words stay. Both rows are saved with the other settings.
+
 ### Startup on Boot (OK/LEFT/RIGHT to cycle)
 
 ```
