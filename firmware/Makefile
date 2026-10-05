@@ -57,6 +57,7 @@ C_SOURCES += src/ui/scope_timebase.c
 C_SOURCES += src/ui/scope_cursor.c
 C_SOURCES += src/ui/scope_probe.c
 C_SOURCES += src/ui/scope_autoset.c
+C_SOURCES += src/ui/scope_autoset_run.c
 C_SOURCES += src/ui/scope_why.c
 C_SOURCES += src/ui/scope_freq.c
 C_SOURCES += src/tasks/input_handler.c
@@ -819,6 +820,21 @@ $(BUILD_DIR)/test_scope_why: tests/test_scope_why.c src/ui/scope_why.h $(SCOPE_W
 		$(SCOPE_WHY_TEST_SRCS) -lm -o $@
 
 test-scope-why: $(BUILD_DIR)/test_scope_why
+	$<
+
+# The AUTO key's session (binder A): the two-task recipe of scope-logic.md
+# with fake hardware, a fake clock and a scripted step, plus the real
+# decision module on flat records. Who writes, the epoch, one pausing write
+# per tick, every ending's restore, the "stay in AUTO" exception, popup
+# widths. Negative controls inside.
+.PHONY: test-scope-autoset-run
+SCOPE_AS_RUN_TEST_SRCS = src/ui/scope_autoset_run.c $(SCOPE_WHY_TEST_SRCS) src/fonts/font_medium.c
+$(BUILD_DIR)/test_scope_autoset_run: tests/test_scope_autoset_run.c src/ui/scope_autoset_run.h \
+                                     $(SCOPE_AS_RUN_TEST_SRCS) | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/ui -Isrc/fonts $< \
+		$(SCOPE_AS_RUN_TEST_SRCS) -lm -o $@
+
+test-scope-autoset-run: $(BUILD_DIR)/test_scope_autoset_run
 	$<
 
 $(BUILD_DIR)/test_scope_freq: tests/test_scope_freq.c src/ui/scope_freq.c src/ui/scope_freq.h | $(BUILD_DIR)

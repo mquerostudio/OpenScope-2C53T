@@ -173,8 +173,9 @@ static void test_scope_mask(void)
         c.focus = f;
         c.mask_hold = 1;
         h = hint_text(&c);
-        CHECK(has(h, "OK:Resume") && has(h, "AUTO:Clear"),
-              "a held mask failure says OK resumes, from focus %u (\"%s\")", f, h);
+        CHECK(has(h, "OK:Resume") && has(h, "Menu>Tools>Mask"),
+              "a held mask failure says OK resumes and where clearing lives, from focus %u "
+              "(\"%s\")", f, h);
     }
     c.mask_hold = 0;
     c.focus = HINT_FOCUS_BASE;
@@ -296,6 +297,49 @@ static void test_borrowed_focus_says_how_back(void)
         }
 }
 
+
+/* AUTO is autoset now (binder A, 2026-10-05). No strip may still say AUTO
+ * clears or teaches a mask; while it runs, one strip says any key cancels. */
+static int claims_auto_masks(const char *h)
+{
+    return has(h, "AUTO:Clear") || has(h, "AUTO:Teach") || has(h, "AUTO:Mask");
+}
+
+static void test_scope_autoset(void)
+{
+    const char *const *all;
+    const unsigned n = hint_all(&all);
+    int stale = 0;
+    for (unsigned i = 0; i < n; i++)
+        if (all[i] && claims_auto_masks(all[i])) stale++;
+    CHECK(stale == 0, "%d strip(s) still say AUTO drives the mask", stale);
+    CHECK(claims_auto_masks("MASK FAIL held  OK:Resume  AUTO:Clear mask"),
+          "negative control: the pre-binding hold strip must be caught");
+
+    hint_ctx_t c = scope_ctx();
+    c.autoset = 1;
+    for (uint8_t f = HINT_FOCUS_BASE; f <= HINT_FOCUS_MASK; f++)
+        for (uint8_t run = 0; run <= 1; run++) {
+            c.focus = f;
+            c.running = run;
+            c.cursor_mode = HINT_CURSOR_BOTH;
+            const char *h = hint_text(&c);
+            CHECK(has(h, "AUTO running") && has(h, "any key:Cancel"),
+                  "AUTO running wins over focus %u / run %u (\"%s\")", f, run, h);
+        }
+    c = scope_ctx();
+    CHECK(!has(hint_text(&c), "AUTO running"), "no AUTO session: no AUTO strip");
+    /* Outside the time view AUTO drives the FFT engine: no autoset strip. */
+    c.autoset = 1;
+    c.view = HINT_VIEW_FFT;
+    CHECK(!has(hint_text(&c), "AUTO running"), "spectrum view keeps its own strip");
+
+    /* The base strip does not name AUTO because it cannot: pinned here so a
+     * later edit that finds room knows the measured reason. */
+    CHECK(width_px("SEL:Meas MOVE:Cursor PRM:Disp TRIG:Level AUTO:Set OK:Stop", &font_small)
+          > HINT_MAX_PX, "the base strip with AUTO would fit now: add it");
+}
+
 static void test_negative_control(void)
 {
     const char *too_long = "SEL:Measure  MOVE:Cursors  PRM:Display  TRIG:Trigger  OK:Stop";
@@ -312,6 +356,7 @@ int main(void)
     test_every_hint_fits();
     test_scope_time_view();
     test_scope_mask();
+    test_scope_autoset();
     test_scope_other_views();
     test_menu();
     test_modes_without_a_strip();

@@ -20,16 +20,17 @@ host-tested only, so where the two overlap, upstream wins.
 
 | Key | Does |
 |---|---|
-| AUTO | Teach a mask when there is none, cancel a teach in progress, clear a finished mask. **For now**: the UX binding later gives AUTO to autoset and moves mask teaching into the menu |
+| AUTO | **Autoset since binder A (2026-10-05)**; it no longer touches the mask. Teach, cancel and clear moved to Menu > Tools > Mask pass/fail (Status, Teach from trace, Clear, Tolerance V/H, Stop on fail). AUTO refuses while a failure is held ("AUTO: OK resumes first") or a teach runs |
 | MOVE | Cursors Time → Volts → Both → **Mask** (only while a mask exists) → back to V/div. `scope_focus_step(…, mask_exists)`, `SCOPE_FOCUS_MASK` |
-| UP/DN in Mask focus | Vertical tolerance ±2 counts. The popup shows the tolerance the mask acknowledged, or NOT SET |
-| L/R in Mask focus | Horizontal tolerance ±1 sample |
+| UP/DN in Mask focus | Vertical tolerance ±2 counts per tap (held: up to ±10, `scope_keys.h`). The popup shows the tolerance the mask acknowledged, or NOT SET |
+| L/R in Mask focus | Horizontal tolerance ±1 sample per tap (held: ±2) |
 | SEL in Mask focus | Toggle stop-on-fail (SEL otherwise opens Measurements) |
 | OK | While a failed record is held: resume testing, in every view. Otherwise as before |
 | MENU / TRIGGER / CH | Leave Mask focus like any borrowed focus |
 
 The hint strip has two new sentences, `UP/DN:Tol V  L/R:Tol H  SEL:Stop on fail  MENU:Done`
-and `MASK FAIL held  OK:Resume  AUTO:Clear mask` (the hold wins over any focus).
+and `MASK FAIL held  OK:Resume  Clear:Menu>Tools>Mask` (the hold wins over any
+focus; it read `AUTO:Clear mask` until AUTO became autoset).
 In the spectrum, split, waterfall and X-Y views a held failure reads
 `MASK FAIL held  OK:Resume` (no AUTO: there it drives the FFT engine), so OK no
 longer stops being RUN/STOP silently. While Mask focus owns the arrows the mask
@@ -74,12 +75,15 @@ Verified on the host only. No hardware has run any of it.
   the one writer) and `fpga scope probe <1|2> 1|10` (the Probe row's field). Not
   run on hardware. It does not cover the menu key walk to those rows (host only:
   `test-menu`, `test-coupling-row`). `bench_regression.py` runs it unchanged.
-- `scripts/mask_bench.py` leg H is ported to this key map (TRIGGER for position,
+- `scripts/mask_bench.py` leg H teaches and clears through Menu > Tools > Mask
+  since binder A (`menu_mask_row()`), and one RIGHT moves the trigger column
+  4 px (a tap; it was 16). Before that it was ported to this key map (TRIGGER for position,
   MOVE pressed until `mask status` reports move-focus `mask`, at most 6 times,
   since the number of presses depends on the cursor mode left set; the Mask-focus
   keys are pressed only once it is reached, else leg H fails without them). Not run.
-- The base hint strip does not name AUTO (= mask key for now): the line is
-  310/316 px. This goes away when the binding moves mask teaching into the menu.
+- The base hint strip does not name AUTO (autoset since binder A): with
+  `AUTO:Set` the line is 340 px of 316 even with single spaces, and AUTO does
+  what is printed on it and answers with a popup. `test_hints` pins the width.
 - Upstream text kept as-is (decision 6) that contradicts this tree. The PR that
   proposes the UX upstream must update these together:
   - `README.md` "Screenshot capture (BMP)" row (says nothing writes the FAT

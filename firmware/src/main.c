@@ -821,6 +821,10 @@ static void vDisplayTask(void *pvParameters)
             }
         }
 
+        /* AUTO (autoset): measure the committed records, decide the next
+         * pass. Never writes the FPGA or scope_state (input_handler.h). */
+        input_autoset_display_service();
+
         frame++;
     }
 }
@@ -849,6 +853,9 @@ static void vInputTask(void *pvParameters)
             input_handle_button(pressed, xDisplayQueue);
             system_note_activity();
         }
+
+        /* AUTO (autoset): apply a finished pass, end, or time out. */
+        input_autoset_idle_service(xDisplayQueue);
 
         /* Backlight level, scope push after a reset, auto power-off. */
         system_idle_service(xDisplayQueue);
