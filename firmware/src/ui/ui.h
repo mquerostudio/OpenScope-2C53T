@@ -255,6 +255,13 @@ uint16_t scope_ui_stopview_width(void);
 const char *scope_ui_stopview_label(void);
 bool scope_ui_stopview_active(void);
 uint32_t scope_ui_stopview_epoch(void);
+
+/* Protocol decode (UX piece 21, scope_decode.h; the settings themselves:
+ * scope_ui_decode_cfg() there): whether the overlay is on the glass (STOP
+ * with a protocol chosen: the 1:1 compositor would paint over its labels),
+ * and a redraw-epoch term. */
+bool scope_ui_decode_overlay_on(void);
+uint32_t scope_ui_decode_epoch(void);
 #ifdef FEATURE_FFT
 void draw_fft_screen(void);
 void draw_split_screen(uint32_t frame);

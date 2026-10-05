@@ -33,6 +33,8 @@
 #include "scope_why.h"
 #include "scope_readout.h"
 #include "scope_stopview.h"
+#include "scope_decode.h"
+#include "shared_mem.h"
 #ifdef FEATURE_FFT
 #include "fft_live.h"
 #include "fft_test_signals.h"
@@ -461,6 +463,107 @@ uint32_t scope_ui_stopview_epoch(void)
 {
     return (uint32_t)g_ssv.start | ((uint32_t)g_ssv.zoom << 16) |
            ((uint32_t)g_ssv.active << 24);
+}
+
+/* ═══════════════════════════════════════════════════════════════════
+ * Protocol decode of the frozen record (UX piece 21, scope_decode.h)
+ *
+ * Menu > Display > Decode / Bit rate set g_decode. In STOP the full path
+ * decodes the frozen record in the shared pool (claimed for the decode,
+ * released right after) and draws the frames over the bottom of the plot,
+ * through the STOP view's column map, so zoom/pan move the labels with the
+ * trace. In RUN nothing is drawn (labels over the 20 fps compositor would
+ * flash); the row's note says STOP decodes. HOST-VERIFIED ONLY (synthetic
+ * records, tests/test_scope_decode.c): the summary line says UNVERIFIED.
+ * ═══════════════════════════════════════════════════════════════════ */
+_Static_assert(SDEC_RECORD_N == FPGA_ADC_BUF_SIZE && SDEC_HEAD == SCOPE_RECORD_HEAD_SKIP,
+               "scope_decode.h geometry out of step");
+
+/* Zero-initialised (BSS, not .data) and given its defaults on first use. */
+static sdec_cfg_t g_decode;
+static bool       g_decode_init;
+
+sdec_cfg_t *scope_ui_decode_cfg(void)
+{
+    if (!g_decode_init) {
+        g_decode.proto    = SDEC_OFF;
+        g_decode.uart_idx = SDEC_UART_DEFAULT;
+        g_decode.can_idx  = SDEC_CAN_DEFAULT;
+        g_decode_init = true;
+    }
+    return &g_decode;
+}
+
+bool scope_ui_decode_overlay_on(void)
+{
+    return g_decode.proto != SDEC_OFF && !scope_state_get()->running;
+}
+
+uint32_t scope_ui_decode_epoch(void)
+{
+    return (uint32_t)g_decode.proto | ((uint32_t)g_decode.uart_idx << 8) |
+           ((uint32_t)g_decode.can_idx << 16);
+}
+
+#define DEC_LABEL_Y  (SCOPE_PLOT_BOT - 13)   /* label text row            */
+#define DEC_BRACE_Y  (SCOPE_PLOT_BOT - 15)   /* the frame's extent         */
+#define DEC_SUM_Y    (SCOPE_PLOT_BOT - 29)   /* one-line summary / refusal */
+
+static void draw_decode_overlay(const scope_state_t *ss, const theme_t *th)
+{
+    (void)scope_ui_decode_cfg();             /* defaults on first use */
+    if (g_decode.proto == SDEC_OFF || ss->running)
+        return;
+
+    sdec_input_t in;
+    memset(&in, 0, sizeof in);
+    in.running        = ss->running;
+    in.have_capture   = fpga_data_ready();
+    in.ch1_on         = ss->ch1.enabled;
+    in.ch2_on         = ss->ch2.enabled;
+    in.fs             = scope_timebase_sample_rate(ss->timebase_idx);
+    in.fs_provisional = (scope_timebase_get_tier(ss->timebase_idx) == SCOPE_TB_PROVISIONAL);
+    /* Frozen in STOP (fpga.c holds the loop), so a plain read is stable. */
+    in.ch1 = (const uint8_t *)fpga_get_ch1_buf();
+    in.ch2 = (const uint8_t *)fpga_get_ch2_buf();
+
+    sdec_work_t *w = NULL;
+    if (sdec_precheck(&g_decode, &in, true) == SDEC_ST_OK &&
+        sdec_pool_takeable((uint8_t)shared_mem_owner()))
+        w = (sdec_work_t *)shared_mem_acquire(SHMEM_OWNER_DECODE);
+    const sdec_status_t st = sdec_run(&g_decode, &in, w);
+
+    if (st == SDEC_ST_OK) {
+        uint16_t next_free = 0;
+        for (uint16_t i = 0; i < w->res.num_frames; i++) {
+            const decode_frame_t *f = &w->res.frames[i];
+            uint16_t x0, x1;
+            if (!sdec_frame_cols(&g_ssv, f, &x0, &x1)) continue;
+            const uint16_t c = (f->flags & DECODE_FLAG_ERROR) ? th->warning : th->highlight;
+            lcd_fill_rect(x0, DEC_BRACE_Y, (uint16_t)(x1 - x0 + 1), 1, c);
+            lcd_fill_rect(x0, DEC_BRACE_Y - 2, 1, 3, c);
+            lcd_fill_rect(x1, DEC_BRACE_Y - 2, 1, 3, c);
+            char lb[20];
+            sdec_frame_label(f, lb, sizeof lb);
+            const uint16_t lw = font_string_width(lb, &font_small);
+            /* A label that would run into the previous one is left out; its
+             * extent is still drawn, and zooming in (UP) makes room. */
+            if (x0 >= next_free && x0 + lw <= LCD_WIDTH) {
+                font_draw_string(x0, DEC_LABEL_Y, lb, c, th->background, &font_small);
+                next_free = (uint16_t)(x0 + lw + 3u);
+            }
+        }
+    }
+
+    char sum[64];
+    sdec_status_text(&g_decode, &in, st, (w != NULL) ? w->res.num_frames : 0u, sum, sizeof sum);
+    if (sum[0] != '\0')
+        font_draw_string(4, DEC_SUM_Y, sum,
+                         (st == SDEC_ST_OK) ? th->success : th->warning,
+                         th->background, &font_small);
+
+    if (w != NULL)
+        shared_mem_release();
 }
 
 /*
@@ -2705,6 +2808,9 @@ void draw_scope_screen(uint32_t frame)
     /* Mask strip at the bottom of the live band (the compositor paints the
      * same rows), only when draw_demo_waveform() armed the overlay. */
     draw_mask_strip(th, BADGE_ROW2_Y);
+
+    /* Decoded frames over the bottom of the plot, STOP only (piece 21). */
+    draw_decode_overlay(ss, th);
 
     /* STOP: where the shown window sits in the 1024-sample record (piece 6),
      * a 2-px bar on the plot's top rows -- dim track, the window bright.

@@ -97,6 +97,7 @@ C_SOURCES += src/ui/theme.c
 C_SOURCES += src/ui/xy_mode.c
 C_SOURCES += src/ui/roll_mode.c
 C_SOURCES += src/ui/scope_stopview.c
+C_SOURCES += src/ui/scope_decode.c
 C_SOURCES += src/ui/trend_plot.c
 C_SOURCES += src/ui/meter_voltage_wave.c
 C_SOURCES += src/dsp/math_channel.c
@@ -893,6 +894,35 @@ $(BUILD_DIR)/test_scope_roll: tests/test_scope_roll.c src/ui/scope_roll.h src/ui
 .PHONY: test-scope-roll
 test-scope-roll: $(BUILD_DIR)/test_scope_roll
 	$<
+
+# Protocol decode of the frozen record (UX phase 1, piece 21), through the
+# real decoders and the real measured rates, on SYNTHETIC records (zeroed
+# head, noise): UART 9600/115200, I2C, SPI without CS, CAN 250k; every
+# refusal with its text; every status line fits; frame -> STOP-view columns;
+# the pool rule. Negative controls: a conversion keeping the invalid head, a
+# precheck without the samples-per-bit rule, a column map ignoring the zoom.
+# Also the decoders' own suite (tests/test_decode.c, 38 checks), which had no
+# target.
+SCOPE_DECODE_TEST_SRCS = src/ui/scope_decode.c src/ui/scope_stopview.c src/ui/scope_timebase.c \
+                         src/decode/decode_uart.c src/decode/decode_i2c.c \
+                         src/decode/decode_spi.c src/decode/decode_can.c src/fonts/font_small.c
+$(BUILD_DIR)/test_scope_decode: tests/test_scope_decode.c src/ui/scope_decode.h \
+                                $(SCOPE_DECODE_TEST_SRCS) | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/ui -Isrc/decode -Isrc/dsp -Isrc/fonts -Itests \
+		$< $(SCOPE_DECODE_TEST_SRCS) -lm -o $@
+
+$(BUILD_DIR)/test_decode: tests/test_decode.c src/decode/decode_uart.c src/decode/decode_i2c.c \
+                          src/decode/decode_spi.c src/decode/decode_can.c | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Wall -Isrc/decode $< src/decode/decode_uart.c src/decode/decode_i2c.c \
+		src/decode/decode_spi.c src/decode/decode_can.c -lm -o $@
+
+.PHONY: test-scope-decode test-decode
+test-scope-decode: $(BUILD_DIR)/test_scope_decode
+	$<
+
+test-decode: $(BUILD_DIR)/test_decode
+	$< | tee $(BUILD_DIR)/test_decode.out
+	@grep -q 'Results: \([0-9]*\)/\1 tests passed' $(BUILD_DIR)/test_decode.out
 
 $(BUILD_DIR)/test_scope_freq: tests/test_scope_freq.c src/ui/scope_freq.c src/ui/scope_freq.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Isrc/ui $< src/ui/scope_freq.c -lm -o $@

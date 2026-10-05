@@ -440,6 +440,7 @@ static uint32_t scope_ui_epoch(const scope_state_t *s)
                             | ((uint32_t)s->focus      << 16));  /* marker dot pitch, readout tag */
     /* STOP zoom/pan of the frozen record (piece 6). */
     h = redraw_epoch_mix(h, scope_ui_stopview_epoch());
+    h = redraw_epoch_mix(h, scope_ui_decode_epoch());     /* piece 21 */
 
 #ifdef FEATURE_FFT
     h = redraw_epoch_mix(h, (uint32_t)scope_view);
@@ -506,7 +507,8 @@ static bool scope_incremental_available(const scope_state_t *s)
     /* STOP's zoomed/panned view (piece 6) is not one sample per column, which
      * is all the compositor can draw: the full path serves it. */
     return scope_live_ok(time_view, scope_acquisition_ready()) &&
-           scope_ui_stopview_identity();
+           scope_ui_stopview_identity() &&
+           !scope_ui_decode_overlay_on();      /* piece 21: labels over the band */
 #endif
 }
 
