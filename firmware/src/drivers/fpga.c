@@ -3870,6 +3870,7 @@ static void fpga_warmtest_acq_task(void *pv)
      * hold until the mode is re-selected. */
     bool capture_in_flight = false;
     bool single_done = false;
+    bool acq_was_stopped = false;      /* piece 6: discard the first read after STOP */
     uint32_t last_handover_tick = 0;   /* EXP-54: tick of the last PC0-strobed read */
     uint32_t last_read_tick = 0;
     uint32_t last_commit_tick = 0;
@@ -3897,6 +3898,30 @@ static void fpga_warmtest_acq_task(void *pv)
         if (scope_mask_hold_active()) {
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
+        }
+
+        /* STOP freezes the record (UX phase 1, piece 6): read nothing, so the
+         * published buffers keep the record that was on the glass when OK
+         * was pressed, and STOP's zoom/pan (scope_stopview.h) works on a
+         * record that cannot change under it. Until 2026-10-05 STOP only
+         * stopped the periodic redraw (main.c) while this loop kept
+         * committing, so any key repainted the newest buffer. Placed after
+         * the pause park and the mask service so `fpga_acq_pause()` callers
+         * and Menu > Tools > Mask requests are still acknowledged in STOP.
+         *
+         * Leaving STOP: the FPGA has been holding a completed record since
+         * the hold began (EXP-53: it holds until the next read), possibly
+         * minutes old. The first read after RUN is therefore discarded
+         * (resume_discard below), as a priming read, so RUN never shows a
+         * record from before the STOP. HOST/SIM-REASONED, NOT YET CHECKED ON
+         * HARDWARE: that the discarded read is the only stale one. */
+        {
+            const scope_state_t *ss_run = scope_state_get();
+            if (ss_run != NULL && !ss_run->running) {
+                acq_was_stopped = true;
+                vTaskDelay(pdMS_TO_TICKS(10));
+                continue;
+            }
         }
 
         /* EDGE-PACED ready wait — rewritten 2026-08-14 after the June-capture
@@ -4007,6 +4032,12 @@ static void fpga_warmtest_acq_task(void *pv)
         } else {
             polls_since_handover++;
             fpga.acq_poll_reads++;
+        }
+        if (acq_was_stopped) {
+            /* First read after RUN: the record the FPGA held through the
+             * STOP. Consumed, never published (see the STOP hold above). */
+            acq_was_stopped = false;
+            continue;
         }
         if (!triggered) {
             if (auto_mode && acq_gate_enable) {

@@ -107,10 +107,13 @@ static void test_scope_time_view(void)
     c.running = 0;
     h = hint_text(&c);
     CHECK(has(h, "OK:Run") && has(h, "STOPPED"), "stopped: says so and OK runs (\"%s\")", h);
-    /* STOP does not pan/zoom yet: the strip must say the arrows still do
-     * V/div and time/div (review 2026-10-02), not leave it to be guessed. */
-    CHECK(has(h, "UP/DN:V/div") && has(h, "L/R:Time"),
-          "stopped: says what the arrows still do (\"%s\")", h);
+    /* STOP zooms and pans the frozen record (piece 6, input_handler.c
+     * scope_stop_navigate): the strip says so, and no longer claims the
+     * arrows change V/div or time/div there. */
+    CHECK(has(h, "UP/DN:Zoom") && has(h, "L/R:Pan"),
+          "stopped: says the arrows zoom and pan (\"%s\")", h);
+    CHECK(!has(h, "V/div") && !has(h, "L/R:Time"),
+          "stopped: no stale V/div / time claim (\"%s\")", h);
 
     c.running = 1;
     c.focus = HINT_FOCUS_TRIGGER;

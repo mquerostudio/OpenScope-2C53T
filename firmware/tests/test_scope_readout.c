@@ -39,6 +39,7 @@
 #include "scope_cal.h"
 #include "scope_timebase.h"
 #include "scope_why.h"
+#include "scope_stopview.h"
 
 extern const font_t font_small, font_large;
 
@@ -316,7 +317,9 @@ static int bar_misfits(bool with_short_rung, bool report, unsigned *rungs)
         scope_rd_channel_item((uint8_t)ch, false, NULL, false, false, b, sizeof b);
         items[ch - 1][nitems[ch - 1]++] = (chw_t){ ws(a), ws(b) };
     }
-    uint16_t trig[TRIG_COUNT * TRIG_EDGE_COUNT], hw[TIMEBASE_COUNT];
+    /* hw[c][0]: RUN's "H=..."; hw[c][1]: STOP's widest "x? H=..." over the
+     * zoom ladder (piece 6, status_bar.c) -- the one that must still fit. */
+    uint16_t trig[TRIG_COUNT * TRIG_EDGE_COUNT], hw[TIMEBASE_COUNT][2];
     int nt = 0;
     for (int m = 0; m < TRIG_COUNT; m++)
         for (int e = 0; e < TRIG_EDGE_COUNT; e++) {
@@ -326,7 +329,13 @@ static int bar_misfits(bool with_short_rung, bool report, unsigned *rungs)
     for (int c = 0; c < TIMEBASE_COUNT; c++) {
         scope_timebase_label((uint8_t)c, vd, sizeof vd);
         snprintf(a, sizeof a, "H=%s", vd);
-        hw[c] = ws(a);
+        hw[c][0] = ws(a);
+        hw[c][1] = 0;
+        for (uint8_t z = 0; z < SSV_ZOOM_COUNT; z++) {
+            scope_timebase_label_zoomed((uint8_t)c, ssv_zoom_width(z), vd, sizeof vd);
+            snprintf(a, sizeof a, "%s H=%s", ssv_zoom_label(z), vd);
+            if (ws(a) > hw[c][1]) hw[c][1] = ws(a);
+        }
     }
     int bad = 0;
     for (int i = 0; i < nitems[0]; i++)
@@ -340,7 +349,7 @@ static int bar_misfits(bool with_short_rung, bool report, unsigned *rungs)
                         in.ch_long[1] = items[1][j].l; in.ch_short[1] = items[1][j].s;
                         in.trig = trig[t];
                         in.stop = run ? 0u : ws("STOP");
-                        in.h = hw[c];
+                        in.h = hw[c][run ? 0 : 1];
                         if (!with_short_rung) { in.ch_short[0] = in.ch_long[0]; in.ch_short[1] = in.ch_long[1]; }
                         scope_rd_bar_fit_t f = scope_rd_bar_fit(&in);
                         if (rungs) rungs[f.level]++;

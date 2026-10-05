@@ -39,10 +39,10 @@ static const char *const k_hints[H_COUNT] = {
      * (binder A, 2026-10-05; the TRIG item is the one that borrows the
      * arrows, so it stays). */
     [H_BASE_RUN]   = "SEL:Meas  MOVE:Cursor  PRM:Disp  TRIG:Level  OK:Stop",
-    /* STOP does not pan/zoom the record yet (input_handler.c, piece 6): the
-     * arrows keep their base meaning, and the strip says so rather than
-     * leave the design's "LT/RT desplazar" to be guessed. */
-    [H_BASE_STOP]  = "STOPPED  OK:Run  UP/DN:V/div  L/R:Time  PRM:Disp",
+    /* STOP: the acquisition holds and the arrows zoom and pan the frozen
+     * record (input_handler.c scope_stop_navigate, piece 6); the boxed
+     * "x2 H=..." item on the state line is what they change. */
+    [H_BASE_STOP]  = "STOPPED  OK:Run  UP/DN:Zoom  L/R:Pan  PRM:Disp",
     /* "OK:Mode" sits under the boxed trigger-mode item of the state line;
      * "OK:Trig mode" is 317 px, one over the line. */
     [H_TRIG]       = "UP/DN:Level  L/R:Position  OK:Mode  TRIG/MENU:Done",

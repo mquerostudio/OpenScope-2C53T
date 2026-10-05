@@ -114,8 +114,10 @@ const char *menu_mask_teach_footer(bool acked, const char *refusal);
  * from anywhere else it is refused with "Teach from the scope". That reason
  * comes first: it is what to do, and a teach running in the background ends
  * where it started. Then a teach already running: "Teaching now: Clear
- * cancels it". */
-const char *menu_mask_teach_disabled(uint8_t return_mode, mask_pf_state_t st);
+ * cancels it". Then STOP (`stopped`): the acquisition loop holds in STOP
+ * (UX piece 6), so no record would ever be committed to teach from. */
+const char *menu_mask_teach_disabled(uint8_t return_mode, mask_pf_state_t st,
+                                     bool stopped);
 /* Footer after "Clear": NOT SET, "Teach cancelled" or "Mask cleared". */
 const char *menu_mask_clear_footer(bool acked, mask_pf_state_t was);
 /* Footer after a tolerance / stop-on-fail row: NULL on an ack (the row shows

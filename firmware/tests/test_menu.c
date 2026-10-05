@@ -852,27 +852,43 @@ static void test_mode_row(void)
 
 /* "Teach from trace" greyed: broken = the rule before the review, which
  * only knew about a teach already running. */
-static const char *teach_disabled_ignoring_mode(uint8_t return_mode, mask_pf_state_t st)
+static const char *teach_disabled_ignoring_mode(uint8_t return_mode, mask_pf_state_t st,
+                                                bool stopped)
 {
     (void)return_mode;
-    return (st == MASK_PF_TEACHING) ? menu_note(MENU_NOTE_MASK_TEACHING) : NULL;
+    if (st == MASK_PF_TEACHING) return menu_note(MENU_NOTE_MASK_TEACHING);
+    return stopped ? "STOP: teaching needs RUN (OK)" : NULL;
 }
 
-static int teach_disabled_misses(const char *(*fn)(uint8_t, mask_pf_state_t))
+/* UX piece 6: STOP holds the acquisition loop, so a teach started in STOP
+ * would never get a record. Negative control for that rule. */
+static const char *teach_disabled_ignoring_stop(uint8_t return_mode, mask_pf_state_t st,
+                                                bool stopped)
+{
+    (void)stopped;
+    return menu_mask_teach_disabled(return_mode, st, false);
+}
+
+static int teach_disabled_misses(const char *(*fn)(uint8_t, mask_pf_state_t, bool))
 {
     int bad = 0;
     const mask_pf_state_t sts[] = { MASK_PF_EMPTY, MASK_PF_TEACHING, MASK_PF_READY };
     for (uint8_t mode = 0; mode < 4u; mode++) {          /* scope, meter, siggen, settings */
         for (unsigned i = 0; i < 3u; i++) {
-            const char *why = fn(mode, sts[i]);
+          for (int stopped = 0; stopped < 2; stopped++) {
+            const char *why = fn(mode, sts[i], stopped != 0);
             if (mode != 0u) {
                 /* Off the scope: always greyed, and the reason says where. */
                 if (why == NULL || strcmp(why, "Teach from the scope") != 0) bad++;
             } else if (sts[i] == MASK_PF_TEACHING) {
                 if (why == NULL || strstr(why, "Teaching") == NULL) bad++;
+            } else if (stopped) {
+                /* Scope, stopped: greyed, and the reason says RUN. */
+                if (why == NULL || strstr(why, "RUN") == NULL) bad++;
             } else if (why != NULL) {
-                bad++;                                   /* scope, idle: usable */
+                bad++;                                   /* scope, running, idle: usable */
             }
+          }
         }
     }
     return bad;
@@ -935,6 +951,9 @@ static void test_mask_rows(void)
     CHECK(teach_disabled_misses(teach_disabled_ignoring_mode) > 0,
           "negative control: a rule ignoring the return mode must be caught (%d)",
           teach_disabled_misses(teach_disabled_ignoring_mode));
+    CHECK(teach_disabled_misses(teach_disabled_ignoring_stop) > 0,
+          "negative control: a rule ignoring STOP must be caught (%d)",
+          teach_disabled_misses(teach_disabled_ignoring_stop));
     CHECK(strcmp(menu_note(MENU_NOTE_MASK_NOT_SCOPE), "Teach from the scope") == 0,
           "the note is the reason");
 

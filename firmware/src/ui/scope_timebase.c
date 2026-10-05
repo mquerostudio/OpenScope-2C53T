@@ -304,10 +304,20 @@ float scope_timebase_hz_from_period(uint8_t code, float period_samples)
 
 void scope_timebase_label(uint8_t code, char *out, uint32_t n)
 {
+    scope_timebase_label_zoomed(code, 320u, out, n);
+}
+
+void scope_timebase_label_zoomed(uint8_t code, uint16_t samples_on_screen,
+                                 char *out, uint32_t n)
+{
     if (out == NULL || n == 0u)
         return;
 
-    const float s = scope_timebase_seconds_per_div(code);
+    /* 320 samples across the 320 columns is the live geometry; a frozen
+     * record shown zoomed (scope_stopview.h) spreads `samples_on_screen`
+     * over them, so each division is worth that many /320 as much time. */
+    const float s = scope_timebase_seconds_per_div(code) *
+                    ((float)samples_on_screen / 320.0f);
 
     if (s <= 0.0f) {
         /* No rate. The grid has no time meaning on this code, and saying so is

@@ -173,6 +173,15 @@ float scope_timebase_seconds_per_div(uint8_t code);
 void scope_timebase_label(uint8_t code, char *out, uint32_t n);
 
 /*
+ * The same label for a record spread over the 320 plot columns at
+ * `samples_on_screen` samples (STOP zoom, scope_stopview.h): 320 gives exactly
+ * scope_timebase_label(); 160 (x2) half the time per division; 896 ("All")
+ * 2.8x. Same tiers and the same "--" with no rate.
+ */
+void scope_timebase_label_zoomed(uint8_t code, uint16_t samples_on_screen,
+                                 char *out, uint32_t n);
+
+/*
  * Hz from a measured period in SAMPLES, or 0.0f when the code has no rate or
  * the period is not positive. The caller is expected to print samples instead
  * when this returns 0.

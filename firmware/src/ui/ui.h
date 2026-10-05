@@ -237,6 +237,24 @@ void scope_popup_overlay_tick(void);
 bool scope_ui_live_furniture(bool badges_due);
 /* draw_popup() for the spectrum / split / waterfall / X-Y views. */
 void scope_ui_draw_view_popup(void);
+
+/* STOP zoom/pan of the frozen record (UX piece 6, scope_stopview.h).
+ * scope_ui_stopview_key(): one arrow in STOP with the arrows in the base
+ * focus (0 UP zoom in, 1 DOWN zoom out, 2 LEFT earlier, 3 RIGHT later; `k` the
+ * hold multiplier, pan only). Returns a popup text when the key could not
+ * move the view (end of the ladder, edge of the record, view not set up yet),
+ * else NULL. */
+const char *scope_ui_stopview_key(uint8_t arrow, uint8_t k);
+/* True when the time view shows exactly the live geometry (RUN, or STOP at
+ * x1 unpanned): only then may the one-sample-per-column compositor serve a
+ * frame. */
+bool scope_ui_stopview_identity(void);
+/* Samples across the 320 columns (320 unless zoomed in STOP), the zoom's
+ * label ("x2"), and a redraw-epoch term over the view. */
+uint16_t scope_ui_stopview_width(void);
+const char *scope_ui_stopview_label(void);
+bool scope_ui_stopview_active(void);
+uint32_t scope_ui_stopview_epoch(void);
 #ifdef FEATURE_FFT
 void draw_fft_screen(void);
 void draw_split_screen(uint32_t frame);

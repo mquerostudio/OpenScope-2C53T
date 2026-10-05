@@ -32,6 +32,7 @@
 #include "scope_probe.h"
 #include "scope_why.h"
 #include "scope_readout.h"
+#include "scope_stopview.h"
 #ifdef FEATURE_FFT
 #include "fft_live.h"
 #include "fft_test_signals.h"
@@ -404,6 +405,63 @@ _Static_assert(SCOPE_TIMEBASE_CODE_COUNT == TIMEBASE_COUNT,
 _Static_assert(SCOPE_CURSOR_SAMPLES_PER_PIXEL == 1.0f,
                "the plot no longer draws one sample per column — "
                "cursor dt and 1/dt would be wrong");
+
+/* ═══════════════════════════════════════════════════════════════════
+ * STOP: zoom and pan of the frozen record (UX piece 6, scope_stopview.h)
+ *
+ * The live path above is ONE sample per column, and stays so: the assert
+ * above still holds for it. In STOP the view may spread more or fewer
+ * samples over the columns; every consumer of "column = sample" then goes
+ * through g_ssv instead -- the trace (draw_channel_window), the trigger
+ * marker and its level line, the cursor dt (ssv_dx_samples), the s/div label
+ * (status_bar.c) -- and the mask overlay, whose verdict is per live column,
+ * is not painted. RUN clears the view (stopview_sync).
+ * ═══════════════════════════════════════════════════════════════════ */
+_Static_assert(SSV_RECORD_N == FPGA_ADC_BUF_SIZE && SSV_HEAD == SCOPE_RECORD_HEAD_SKIP &&
+               SSV_COLS == LCD_WIDTH, "scope_stopview.h geometry out of step");
+
+static scope_stopview_t g_ssv;
+
+/* Called by the time view's renderers with the live window start they just
+ * computed. RUN: no view. STOP: set up on the first frame of a frozen record
+ * (or when a late commit replaced it), and an untouched x1 view follows the
+ * live start if the trigger position or level moved it. */
+static void stopview_sync(const scope_state_t *ss, uint16_t live_toff)
+{
+    if (ss->running) {
+        if (g_ssv.active) ssv_clear(&g_ssv);
+        return;
+    }
+    const uint32_t gen = fpga_acq_frame_generation();
+    if (!g_ssv.active || g_ssv.gen != gen ||
+        (ssv_is_identity(&g_ssv) && g_ssv.live_start != live_toff))
+        ssv_reset(&g_ssv, live_toff, gen);
+}
+
+const char *scope_ui_stopview_key(uint8_t arrow, uint8_t k)
+{
+    if (!g_ssv.active)
+        return "STOP: view not ready";
+    switch (arrow) {
+    case 0: return ssv_zoom(&g_ssv, +1) ? NULL : "Zoom: x4 is the closest";
+    case 1: return ssv_zoom(&g_ssv, -1) ? NULL : "Zoom: whole record shown";
+    case 2: return ssv_pan(&g_ssv, -1, k) ? NULL : "Start of the record";
+    default: return ssv_pan(&g_ssv, +1, k) ? NULL : "End of the record";
+    }
+}
+
+bool scope_ui_stopview_identity(void)  { return ssv_is_identity(&g_ssv); }
+bool scope_ui_stopview_active(void)    { return g_ssv.active != 0u; }
+uint16_t scope_ui_stopview_width(void) { return ssv_width(&g_ssv); }
+const char *scope_ui_stopview_label(void)
+{
+    return ssv_zoom_label(g_ssv.active ? g_ssv.zoom : (uint8_t)SSV_ZOOM_X1);
+}
+uint32_t scope_ui_stopview_epoch(void)
+{
+    return (uint32_t)g_ssv.start | ((uint32_t)g_ssv.zoom << 16) |
+           ((uint32_t)g_ssv.active << 24);
+}
 
 /*
  * Mask readout: the third slot of badge row 2 (where the legend sits when no
@@ -1150,6 +1208,9 @@ static float autofit_counts_per_pixel(const autofit_t *a)
 static uint16_t scope_soft_trigger_offset(const scope_state_t *ss,
                                           const volatile uint8_t *src_buf);
 
+static void window_prep(autofit_t *a, const volatile uint8_t *rec,
+                        int16_t y_top, int16_t y_bot, bool fixed);
+
 static int16_t trigger_marker_y(const scope_state_t *ss, const autofit_t *a)
 {
     if (a == NULL || !a->on)
@@ -1172,6 +1233,7 @@ static int16_t trigger_marker_y_full(const scope_state_t *ss)
     const bool c1 = ss->ch1.enabled, c2 = ss->ch2.enabled;
     const volatile uint8_t *src = src2 ? b2 : b1;
     uint16_t toff = scope_soft_trigger_offset(ss, src);
+    stopview_sync(ss, toff);                 /* STOP view: piece 6 */
     autofit_t a = AUTOFIT_OFF;
     const bool fx = ss->true_scale &&
                     scope_cal_true_scale_ok(src2 ? 2u : 1u,
@@ -1182,7 +1244,8 @@ static int16_t trigger_marker_y_full(const scope_state_t *ss)
         yb = src2 ? (int16_t)SCOPE_BOT : (int16_t)(SCOPE_MID_Y - 1);
     }
     if ((c1 && c2) || (src2 ? c2 : c1)) {
-        if (fx) autofit_fixed_prep(&a, yt, yb, 128u);
+        if (!ssv_is_identity(&g_ssv)) window_prep(&a, src, yt, yb, fx);
+        else if (fx) autofit_fixed_prep(&a, yt, yb, 128u);
         else    autofit_prep(&a, src + toff, yt, yb, src2 ? 1 : 0);
     }
     return trigger_marker_y(ss, &a);
@@ -1359,6 +1422,77 @@ static float draw_channel_fixed(const volatile uint8_t *buf, uint16_t color,
      * already assumes. Returned rather than recomputed at the call site so
      * the cursor can never disagree with the plot. */
     return 256.0f / (float)SCOPE_H;
+}
+
+/* Min/max of the record samples the STOP view shows (all 320 columns). */
+static void window_minmax(const volatile uint8_t *rec, uint8_t *mn_out, uint8_t *mx_out)
+{
+    uint16_t lo, hi, lo_end, hi_end;
+    ssv_col_range(&g_ssv, 0u, &lo, &hi);
+    ssv_col_range(&g_ssv, (uint16_t)(LCD_WIDTH - 1), &lo_end, &hi_end);
+    uint8_t mn = 255, mx = 0;
+    for (uint16_t i = lo; i < hi_end; i++) {
+        uint8_t v = rec[i];
+        if (v < mn) mn = v;
+        if (v > mx) mx = v;
+    }
+    *mn_out = mn;
+    *mx_out = mx;
+}
+
+/* The transform for one band of the STOP view: autofit over the samples the
+ * window shows (not over a fixed 320 from its start), or true scale. */
+static void window_prep(autofit_t *a, const volatile uint8_t *rec,
+                        int16_t y_top, int16_t y_bot, bool fixed)
+{
+    if (fixed) {
+        autofit_fixed_prep(a, y_top, y_bot, 128u);
+        return;
+    }
+    uint8_t mn, mx;
+    window_minmax(rec, &mn, &mx);
+    scope_plot_autofit_prep(a, mn, mx, y_top, y_bot);
+}
+
+/* The STOP view's trace: column x spans the record samples [lo, hi) of
+ * ssv_col_range() and is drawn as their min..max envelope, joined to the
+ * previous sample where a new one starts, so zoomed out nothing narrower
+ * than a column disappears and zoomed in a sample is a flat step (no values
+ * that were never captured). `rec` is the WHOLE record (index 0). No mask
+ * overlay here: its verdict is per live column. Returns the counts per pixel
+ * for the cursor, exactly as the live renderers do. */
+static float draw_channel_window(const volatile uint8_t *rec, uint16_t color,
+                                 int16_t y_top, int16_t y_bot, bool fixed)
+{
+    autofit_t a;
+    window_prep(&a, rec, y_top, y_bot, fixed);
+
+    uint16_t prev_lo = 0xFFFFu;
+    for (uint16_t x = 0; x < LCD_WIDTH; x++) {
+        uint16_t lo, hi;
+        ssv_col_range(&g_ssv, x, &lo, &hi);
+        uint8_t mn = 255, mx = 0;
+        /* Join to the sample before this column's first one, once per new
+         * sample, the way the live path connects consecutive samples. */
+        const uint16_t from = (lo != prev_lo && lo > 0u && x > 0u) ? (uint16_t)(lo - 1u) : lo;
+        for (uint16_t i = from; i < hi; i++) {
+            uint8_t v = rec[i];
+            if (v < mn) mn = v;
+            if (v > mx) mx = v;
+        }
+        prev_lo = lo;
+        int16_t ya = autofit_y(&a, mx), yb = autofit_y(&a, mn);
+        if (ya > yb) { int16_t t = ya; ya = yb; yb = t; }
+        for (int16_t y = ya; y <= yb; y++)
+            lcd_set_pixel(x, (uint16_t)y, color);
+    }
+    if (fixed) {
+        uint8_t mn, mx;
+        window_minmax(rec, &mn, &mx);
+        draw_offband_marker(&a, scope_plot_offband(&a, mn, mx), color);
+        return 256.0f / (float)SCOPE_H;
+    }
+    return autofit_counts_per_pixel(&a);
 }
 
 /* Software display trigger — the fix for the free-running "dancing" trace.
@@ -1549,6 +1683,34 @@ void draw_demo_waveform(uint32_t frame)
             (ss->trigger.source == TRIG_SRC_CH2 && ch2_buf) ? ch2_buf :
             (ch1_buf ? ch1_buf : ch2_buf);
         uint16_t toff = scope_soft_trigger_offset(ss, trig_src);
+
+        /* STOP with the record zoomed or panned (piece 6): the window path.
+         * The trigger point is carried over to its column in the window (or
+         * off the glass), and the mask overlay is not painted. */
+        stopview_sync(ss, toff);
+        if (!ssv_is_identity(&g_ssv)) {
+            const int anchor = (g_trig_x_actual >= 0) ? (int)toff + (int)g_trig_x_actual : -1;
+            g_trig_x_actual = (anchor >= 0) ? (int16_t)ssv_sample_to_col(&g_ssv, anchor) : -1;
+            g_trig_anchor = 0u;
+            g_mask_ov_on = false;
+            g_mask_bounds_on = false;
+            bool wx1 = ss->true_scale && scope_cal_true_scale_ok(1u, ss->ch1.vdiv_idx);
+            bool wx2 = ss->true_scale && scope_cal_true_scale_ok(2u, ss->ch2.vdiv_idx);
+            if (c1 && c2) {
+                vband_note(0u, 1u, ss->ch1.vdiv_idx, SCOPE_TOP, SCOPE_MID_Y - 1,
+                           draw_channel_window(ch1_buf, th->ch1, SCOPE_TOP, SCOPE_MID_Y - 1, wx1));
+                vband_note(1u, 2u, ss->ch2.vdiv_idx, SCOPE_MID_Y + 1, SCOPE_PLOT_BOT,
+                           draw_channel_window(ch2_buf, th->ch2, SCOPE_MID_Y + 1, SCOPE_BOT, wx2));
+            } else if (c1) {
+                vband_note(0u, 1u, ss->ch1.vdiv_idx, SCOPE_TOP, SCOPE_PLOT_BOT,
+                           draw_channel_window(ch1_buf, th->ch1, SCOPE_TOP, SCOPE_BOT, wx1));
+            } else if (c2) {
+                vband_note(0u, 2u, ss->ch2.vdiv_idx, SCOPE_TOP, SCOPE_PLOT_BOT,
+                           draw_channel_window(ch2_buf, th->ch2, SCOPE_TOP, SCOPE_BOT, wx2));
+            }
+            return;
+        }
+
         mask_overlay_begin();
         const volatile uint8_t *b1 = (ch1_buf != NULL) ? ch1_buf + toff : NULL;
         const volatile uint8_t *b2 = (ch2_buf != NULL) ? ch2_buf + toff : NULL;
@@ -1742,7 +1904,9 @@ static void cursor_readout_compute(const scope_state_t *ss, cursor_readout_t *r)
      * The floats are gone; there is no second copy of either constant now.
      */
     if (c->mode == CURSOR_VERTICAL || c->mode == CURSOR_BOTH) {
-        const int32_t dx = (int32_t)c->v2_x - (int32_t)c->v1_x;
+        /* Columns -> record samples: 1:1 live; in STOP's zoomed view the
+         * window's own scale (piece 6), so a zoomed dt is still exact. */
+        const int32_t dx = ssv_dx_samples(&g_ssv, (int32_t)c->v2_x - (int32_t)c->v1_x);
 
         /* ss->timebase_idx IS the reg-0x01 code — the same field the status
          * bar labels and the Freq badge derive from, so the three cannot
@@ -2541,6 +2705,16 @@ void draw_scope_screen(uint32_t frame)
     /* Mask strip at the bottom of the live band (the compositor paints the
      * same rows), only when draw_demo_waveform() armed the overlay. */
     draw_mask_strip(th, BADGE_ROW2_Y);
+
+    /* STOP: where the shown window sits in the 1024-sample record (piece 6),
+     * a 2-px bar on the plot's top rows -- dim track, the window bright.
+     * Under the trigger-position triangle, which is drawn next. */
+    if (!ss->running && g_ssv.active) {
+        uint16_t bx0, bx1;
+        ssv_position_bar(&g_ssv, &bx0, &bx1);
+        lcd_fill_rect(0, SCOPE_TOP, LCD_WIDTH, 2, th->grid);
+        lcd_fill_rect(bx0, SCOPE_TOP, (uint16_t)(bx1 - bx0), 2, th->highlight);
+    }
 
     /* Trigger-position marker: a small down-pointing triangle at the top of
      * the scope area over the column where the trigger point actually landed

@@ -284,10 +284,20 @@ static void draw_scope_time_bar(const theme_t *th)
              (ss->trigger.edge == TRIG_FALLING) ? 'v' : '^');
     /* Timebase, DERIVED from the measured sample rate and the renderer's 32
      * samples per division (scope_timebase.h); "--" with no measured rate. */
+    /* In STOP the arrows zoom and pan the frozen record (piece 6): H= is
+     * the time per division OF THE VIEW, prefixed by its zoom ("x2 H=1.28ms"),
+     * and it is the one boxed item -- UP/DN no longer change V/div there. */
+    const bool stop_view = !ss->running;
     {
         char tb[12];
-        scope_timebase_label(ss->timebase_idx, tb, sizeof(tb));
-        snprintf(hb, sizeof(hb), "H=%s", tb);
+        if (stop_view) {
+            scope_timebase_label_zoomed(ss->timebase_idx, scope_ui_stopview_width(),
+                                        tb, sizeof(tb));
+            snprintf(hb, sizeof(hb), "%s H=%s", scope_ui_stopview_label(), tb);
+        } else {
+            scope_timebase_label(ss->timebase_idx, tb, sizeof(tb));
+            snprintf(hb, sizeof(hb), "H=%s", tb);
+        }
     }
     scope_rd_bar_in_t fin;
     fin.lcd_w = LCD_WIDTH;
@@ -304,7 +314,7 @@ static void draw_scope_time_bar(const theme_t *th)
         const channel_state_t *cs = (ch == 1) ? &ss->ch1 : &ss->ch2;
         const uint16_t col = cs->enabled ? ((ch == 1) ? th->ch1 : th->ch2) : th->text_secondary;
         x = bar_item(x, fit.long_prefix ? it_long[ch - 1] : it_short[ch - 1], col,
-                     base && active_channel == (uint8_t)(ch - 1u), th);
+                     base && !stop_view && active_channel == (uint8_t)(ch - 1u), th);
     }
     /* Boxed while TRIGGER owns the arrows. */
     x = bar_item(x, tr, th->trigger, focus == SCOPE_FOCUS_TRIGGER, th);

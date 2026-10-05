@@ -96,6 +96,7 @@ C_SOURCES += src/ui/persistence.c
 C_SOURCES += src/ui/theme.c
 C_SOURCES += src/ui/xy_mode.c
 C_SOURCES += src/ui/roll_mode.c
+C_SOURCES += src/ui/scope_stopview.c
 C_SOURCES += src/ui/trend_plot.c
 C_SOURCES += src/ui/meter_voltage_wave.c
 C_SOURCES += src/dsp/math_channel.c
@@ -856,13 +857,28 @@ test-scope-autoset-run: $(BUILD_DIR)/test_scope_autoset_run
 # state line with AC over every label combination, the PC mark. Widths from
 # the device's own font tables. Negative controls N1-N5 inside.
 .PHONY: test-scope-readout
-SCOPE_READOUT_TEST_SRCS = src/ui/scope_readout.c $(SCOPE_WHY_TEST_SRCS)
+SCOPE_READOUT_TEST_SRCS = src/ui/scope_readout.c src/ui/scope_stopview.c $(SCOPE_WHY_TEST_SRCS)
 $(BUILD_DIR)/test_scope_readout: tests/test_scope_readout.c src/ui/scope_readout.h \
                                  $(SCOPE_READOUT_TEST_SRCS) | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/ui -Isrc/fonts -Itests $< \
 		$(SCOPE_READOUT_TEST_SRCS) -lm -o $@
 
 test-scope-readout: $(BUILD_DIR)/test_scope_readout
+	$<
+
+# STOP zoom/pan of the frozen record (UX phase 1, piece 6): entry at the live
+# geometry, the zoom ladder, exact column coverage and bounds over random key
+# walks, the column<->sample inverse, cursor dt in samples, the zoomed s/div
+# label. Negative controls: a window rounded short, a pan into the invalid
+# head and a dt ignoring the zoom must each be caught.
+$(BUILD_DIR)/test_scope_stopview: tests/test_scope_stopview.c src/ui/scope_stopview.c \
+                                  src/ui/scope_stopview.h src/ui/scope_timebase.c \
+                                  src/ui/scope_timebase.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/ui $< src/ui/scope_stopview.c \
+		src/ui/scope_timebase.c -lm -o $@
+
+.PHONY: test-scope-stopview
+test-scope-stopview: $(BUILD_DIR)/test_scope_stopview
 	$<
 
 $(BUILD_DIR)/test_scope_freq: tests/test_scope_freq.c src/ui/scope_freq.c src/ui/scope_freq.h | $(BUILD_DIR)

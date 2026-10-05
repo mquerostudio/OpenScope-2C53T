@@ -390,18 +390,26 @@ static void scope_cursor_arrow(const scope_state_t *ss, button_id_t b, uint8_t k
     scope_cursor_move(scope_keys_cursor_delta(time_cursor, arrow_of(b), k));
 }
 
-/* TODO(UX phase 1, piece 6): in STOP, LEFT/RIGHT should pan and UP/DOWN zoom
- * the 1024-sample record (only 320 samples are on screen). Not done here
- * because STOP does not freeze the record today: the acquisition task keeps
- * committing frames and ss->running only stops the periodic redraw (main.c),
- * so a pan would scroll a buffer that changes under it. Piece 6 has to latch
- * the record first. Until then this declines and, in STOP, the arrows keep
- * their base meaning (V/div, time/div) — the hint strip says nothing else. */
-static bool scope_stop_navigate(scope_state_t *ss, button_id_t b)
+/* STOP: the arrows zoom and pan the frozen record (UX phase 1, piece 6;
+ * propuesta section 2). The acquisition loop holds in STOP (fpga.c), so the
+ * record cannot change under the view; scope_stopview.h has the ladder and
+ * the bounds. Reached only with the arrows in the base focus: TRIGGER, the
+ * cursors and the mask stage keep borrowing them in STOP as in RUN. UP/DOWN
+ * zoom one rung per event (a ladder, never accelerated); LEFT/RIGHT pan by
+ * an eighth of the window, times the hold multiplier. The key is always
+ * consumed in STOP -- V/div and time/div would relabel a record captured at
+ * the old setting -- and a move that cannot happen says why in a popup.
+ * The state line boxes the zoomed H= item and the hint strip says
+ * "UP/DN:Zoom  L/R:Pan" (status_bar.c, hints.c). */
+static bool scope_stop_navigate(scope_state_t *ss, button_id_t b, uint8_t k)
 {
     (void)ss;
-    (void)b;
-    return false;
+    const scope_arrow_t a = arrow_of(b);
+    const uint8_t arrow = (a == SCOPE_ARROW_UP) ? 0u : (a == SCOPE_ARROW_DOWN) ? 1u
+                        : (a == SCOPE_ARROW_LEFT) ? 2u : 3u;
+    const char *why = scope_ui_stopview_key(arrow, (arrow >= 2u) ? k : 1u);
+    if (why != NULL) scope_show_popup(why);
+    return true;
 }
 
 /* ── Mask pass/fail from the buttons (docs/specs/scope/mask-pass-fail.md) ──
@@ -569,7 +577,7 @@ static uint8_t scope_time_key(button_id_t b, scope_state_t *ss, uint8_t k)
             scope_show_popup(pb);
             return DCMD_REDRAW_ALL;
         }
-        if (!ss->running && scope_stop_navigate(ss, b))
+        if (!ss->running && scope_stop_navigate(ss, b, k))
             return DCMD_REDRAW_ALL;
         /* Base: UP = larger V/div (as before), RIGHT = slower timebase. One
          * rung per event however long the key is held (buttons.md: the

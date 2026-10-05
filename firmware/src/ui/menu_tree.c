@@ -412,7 +412,8 @@ static const char *ops_disabled(uint8_t id)
         if (id != R_MK_STATUS) return menu_note(MENU_NOTE_MASK_NO_ACQ);
 #endif
         const mask_pf_state_t st = scope_mask_state();
-        if (id == R_MK_TEACH) return menu_mask_teach_disabled(g_return_mode, st);
+        if (id == R_MK_TEACH) return menu_mask_teach_disabled(g_return_mode, st,
+                                                                   !scope_state_get()->running);
         if (id == R_MK_CLEAR && st == MASK_PF_EMPTY)    return menu_note(MENU_NOTE_MASK_EMPTY);
         return NULL;
     }
