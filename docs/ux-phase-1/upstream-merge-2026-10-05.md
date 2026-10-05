@@ -50,3 +50,21 @@ Verified on the host only. No hardware has run any of it.
 - `guest-coldtrace-crumbs`, `guest-coldtrace` and `guest-warmtest` build with the
   warning set unchanged. The gate's builds (app, guest, emu, hwtest, bootloader)
   also pass.
+
+## Open
+
+- `scripts/coupling_bench.py` (upstream EXP-70) toggles coupling with `btn ch1` /
+  `btn ch2`. In this key map those keys select the channel or open its submenu,
+  so this firmware does not run the script as written. Before any regression on a
+  unit, port it to the menu path (Channel > Coupling). Decision 1 also allows a
+  separate bench command that calls the single writer.
+- `scripts/mask_bench.py` leg H is ported to this key map (TRIGGER for position,
+  MOVE x4 for Mask), but it has not been run.
+- The base hint strip does not name AUTO (= mask key for now): the line is
+  310/316 px. This goes away when the binding moves mask teaching into the menu.
+- `docs/specs/scope/mask-pass-fail.md` (upstream) describes upstream's MOVE path.
+  This note has the UX one.
+- On builds whose PD12/PD13 are not GPIO outputs (plain `make`, `emu`), a
+  persisted AC label survives the boot reconcile. That is upstream's behaviour.
+- `fpga_apply_coupling()` is 0-based and `fpga_apply_vdiv()` is 1-based. `fpga.h`
+  documents this; the two are worth unifying later.
