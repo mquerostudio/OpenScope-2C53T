@@ -128,18 +128,33 @@ carry the PROVISIONAL tier. If B1 refutes the rule, the fix is one line in
 
 ## 5. API for the key binding (files I did not touch)
 
-`input_handler.c`, in `MODE_SIGNAL_GEN`. The recommended "form" map follows
-the owner's menu grammar: UP/DOWN move, LEFT/RIGHT change, OK applies.
+**Status 2026-10-05: bound** (branch `ux/bind2-c`). The map below is live and
+lives as a pure function, `siggen_key_plan()` in `siggen_form.c`;
+`input_handler.c` `siggen_key()` only routes the key there. The legacy
+two-map switch (`siggen_ui_use_form_keys`) is gone. The main.c and
+status_bar.c lines this section asked for are in (focus/digit in
+`siggen_ui_epoch()`, `siggen_summary_epoch()` in `info_bar_epoch()`, the
+summary on the info bar), and popups are ticked over the panel
+(`mode_popup.h`). Host tests: `make test-siggen` (key map against the hint,
+with negative controls). Bench path: the `siggen` shell command
+(`siggen status|on|off|wave|freq|amp <codes>|offset <codes>|duty`).
+
+`input_handler.c`, in `MODE_SIGNAL_GEN`. The "form" map follows the owner's
+menu grammar: UP/DOWN move, LEFT/RIGHT change, OK applies.
 
 | Key | Call | Note |
 |---|---|---|
-| (once, at init) | `siggen_ui_use_form_keys(true)` | Switches the on-screen hint and focus marker to this map. Until it is called, the hint describes the **current base** bindings, which this branch leaves untouched. |
 | UP / DOWN | `siggen_ui_row_step(-1 / +1)` | Rows Wave, Freq, Ampl, Offset, and Duty only for square/pulse. |
-| LEFT / RIGHT | `siggen_ui_adjust(-1 / +1)` | Per row: waveform ±1; frequency digit ±1 with carry and saturation; amplitude ±0.1 V; offset ±0.05 V; duty ±10 %. |
-| SELECT | `siggen_ui_digit_step(+1)` | Moves the frequency digit one place right (finer) and wraps from 0.1 Hz back to 10 kHz. |
-| OK | `siggen_ui_toggle_output()` | Really starts and stops DAC2. |
+| LEFT / RIGHT | `siggen_ui_adjust(-k / +k)` | Per row: waveform ±1; frequency digit ±k with carry and saturation; amplitude ±0.1 V × k; offset ±0.05 V × k; duty ±10 %. k = `button_accel_step(button_event_repeats())` (1/2/5/10 held) on Freq, Ampl, Offset only; Wave and Duty are rungs (k = 1). |
+| SELECT | `siggen_ui_digit_step(+1)` | On the Freq row: moves the frequency digit one place right (finer), wraps from 0.1 Hz back to 10 kHz. Elsewhere a popup. |
+| OK | `siggen_ui_toggle_output()` | Really starts and stops DAC2. A popup says why when it cannot start. |
 | PRM | `siggen_ui_freq_preset_next()` | 1 → 10 → 100 → 1k → 10k → 25k → 1 Hz, as today. |
-| after each | `send_cmd(dq, DCMD_DRAW_SIGGEN)` | But see the redraw-gate line below. |
+| MENU | opens the menu | |
+| CH1/CH2, MOVE, TRIGGER, AUTO, SAVE | popup | "Scope: MENU > Mode", "Not used here", "SAVE: scope only". |
+| after each | `send_cmd(dq, DCMD_DRAW_SIGGEN)` | Gated on the siggen epoch, which now includes focus and digit. |
+
+The notes below are the original integration instructions, kept for the
+record; all of them are now done.
 
 - **`main.c` `siggen_ui_epoch()` (one additive line):**
   `h = redraw_epoch_mix(h, siggen_ui_view_epoch());`

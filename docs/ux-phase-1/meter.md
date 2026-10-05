@@ -162,6 +162,21 @@ keys do today.
 | `const char *meter_fn_key_text(r)` | Popup for a refused key: `AUTO scan on` / `Switching...` / `Only DCV built`; `""` for a dropped repeat |
 | `void meter_ui_transition_done(void)` | Call after any transition the binding runs itself (MENU into the meter) |
 
+**Status 2026-10-05: bound** (branch `ux/bind2-c`). The key map is the pure
+`meter_key_plan()` in `src/ui/meter_keys.c` (host-tested by `make
+test-meter-keys`, part of `test-meter`), and `input_handler.c` `meter_key()`
+executes it: LEFT/RIGHT = `meter_ui_change_function(±1)` (skips NOT IN BUILD;
+refusals pop up `meter_fn_key_text()`), PRM = REL, TRIGGER = HOLD, OK = next
+view, SELECT = clear stats / fuse page, UP/DOWN = fuse rating (Scan: UP
+raises the threshold), MENU = menu, AUTO and SAVE unchanged. Popups are
+visible over the meter (`mode_popup.h`; the reading holds still under one),
+the info bar shows the function name plus a per-view hint (`meter_key_hint`;
+no more literal "Auto Range" / "<L/R>"), and the Full view prints the
+"TAG: why" line for tagged functions. Still open: the MENU-into-meter
+reorder below (`menu_tree.c` `enter_mode_hooks`, binder A) and its
+`meter_ui_transition_done()` call. The call-site text below is the original
+proposal, kept for the record.
+
 ### Intended call sites
 
 **REL key.** I propose **PRM** in meter mode. Today PRM does nothing in the
@@ -328,7 +343,11 @@ This list is pre-registered. Run it on unit #3 with crumbs + flag, using the
 buttons, not the shell.
 
 **Operator warnings until the binding lands** (input_handler.c still calls
-`fpga_set_meter_mode()` directly):
+`fpga_set_meter_mode()` directly). *Superseded 2026-10-05 for LEFT/RIGHT and
+AUTO: the binding routes them through `meter_ui_change_function()`, which
+refuses during the AUTO scan and drops keys queued during a change. The MENU
+warning (leave and re-enter during a scan) still holds until
+`enter_mode_hooks()` waits for the scan, binder A's file.*
 
 - Do not hold or auto-repeat LEFT/RIGHT in the meter, except for item 3.
   Each queued key is one more transition: ~1.4 s each, up to ~5 s on a wake

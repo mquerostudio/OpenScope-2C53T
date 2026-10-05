@@ -64,6 +64,8 @@
 #include "../ui/meter_voltage_wave.h"
 #include "../ui/menu_tree.h"
 #include "../ui/coupling_row.h"
+#include "signal_gen.h"
+#include "dac_output.h"
 
 #include "fpga_cal_table.h"
 #include "FreeRTOS.h"
@@ -73,6 +75,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include <stdlib.h>
+#include <math.h>
 
 /* ═══════════════════════════════════════════════════════════════════
  * USB Device Instance
@@ -8177,6 +8180,173 @@ static void cmd_btn(const char *args)
                  "(power is refused: it shuts down or enters IAP)\r\n");
 }
 
+/* ── `siggen` — the signal generator from the bench (UX phase 1) ──────────────
+ *
+ * Self-contained block. Drives the same model the generator screen drives
+ * (signal_gen.c: every setter re-plans and, if the output is on, re-renders
+ * the cycle and restarts DAC2/PA5), and prints what the hardware is set to
+ * do, not what was asked: the requested frequency next to the EXACT output
+ * of the timer registers, the plan (N samples, TMR7 DIV/PR), and the lowest
+ * and highest DAC codes of the rendered cycle.
+ *
+ * Amplitude and offset are given in DAC codes (12 bit, VREF = 3.3 V nominal):
+ * that is the unit the bench reads back on the pin, and it sidesteps the "~"
+ * volts (PROVISIONAL: DAC-pin volts against a nominal reference, output stage
+ * uncalibrated, signal_gen.h). `amp 4095` = full swing, `offset 0` = centred
+ * at mid-scale, `offset -1000` = centre 1000 codes below it.
+ *
+ * Runs in the USB task, like `mode meter` and `fpga scope probe` do for their
+ * state: a key pressed on the generator screen in the same instant races it.
+ * Bench use only. The panel repaints itself (main.c polls siggen_ui_epoch),
+ * and the info bar follows siggen_summary_epoch. */
+static const char *const SIGGEN_WAVE_KEYS[SIGGEN_WAVEFORM_COUNT] = {
+    "sine", "square", "triangle", "sawtooth", "fullrect", "halfrect", "pulse", "noise",
+};
+
+/* Signed decimal, as "-123" / "+45" / "45". */
+static int siggen_parse_signed(const char *p, int32_t *out)
+{
+    int neg = 0;
+    if (*p == '-' || *p == '+') { neg = (*p == '-'); p++; }
+    uint32_t v;
+    if (*p < '0' || *p > '9' || parse_int(p, &v) != 0 || v > 100000u) return -1;
+    *out = neg ? -(int32_t)v : (int32_t)v;
+    return 0;
+}
+
+/* "1000", "432.1", "0.1" -> deci-hertz. One decimal at most: the frequency
+ * grid is 0.1 Hz (signal_gen.h). */
+static int siggen_parse_dhz(const char *p, uint32_t *dhz)
+{
+    uint32_t whole = 0, tenth = 0;
+    int digits = 0;
+    while (*p >= '0' && *p <= '9') {
+        whole = whole * 10u + (uint32_t)(*p++ - '0');
+        if (++digits > 6) return -1;
+    }
+    if (*p == '.') {
+        p++;
+        if (*p < '0' || *p > '9') return -1;
+        tenth = (uint32_t)(*p++ - '0');
+    }
+    if ((digits == 0 && tenth == 0) || (*p != '\0' && *p != ' ' && *p != '\r' && *p != '\n'))
+        return -1;
+    *dhz = whole * 10u + tenth;
+    return 0;
+}
+
+static void siggen_print_status(void)
+{
+    const siggen_config_t *c = siggen_get_config();
+    const siggen_plan_t *pl = siggen_get_plan();
+    const uint32_t dhz = siggen_get_freq_dhz();
+    char fbuf[20];
+
+    usb_debug_printf("siggen wave=%s duty=%u%% output=%s%s dac=%s\r\n",
+                     SIGGEN_WAVE_KEYS[c->waveform < SIGGEN_WAVEFORM_COUNT ? c->waveform : 0],
+                     (unsigned)c->duty_cycle_pct, c->output_enabled ? "ON" : "OFF",
+                     siggen_output_available() ? "" : " (not in this build)",
+                     dac_output_is_running() ? "running" : "stopped");
+    if (siggen_plan_ok() && siggen_format_mhz(fbuf, (int)sizeof fbuf, siggen_actual_mhz()) > 0) {
+        usb_debug_printf("freq req=%lu.%lu Hz actual=%s Hz  N=%u div=%u pr=%u tmr_clk=%lu Hz\r\n",
+                         (unsigned long)(dhz / 10u), (unsigned long)(dhz % 10u), fbuf,
+                         (unsigned)pl->samples, (unsigned)pl->tmr_div, (unsigned)pl->tmr_pr,
+                         (unsigned long)dac_output_timer_clock_hz());
+    } else {
+        usb_debug_printf("freq req=%lu.%lu Hz actual=NO PLAN (OK/on is refused)\r\n",
+                         (unsigned long)(dhz / 10u), (unsigned long)(dhz % 10u));
+    }
+    /* The rendered cycle's extremes are what the DAC pin swings between. */
+    uint16_t n = (siggen_plan_ok() && pl->samples) ? pl->samples : SIGGEN_MAX_SAMPLES;
+    uint16_t lo = 4095u, hi = 0u;
+    for (uint16_t i = 0; i < n; i++) {
+        uint16_t v = siggen_cycle_code(i, n);
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+    }
+    const long amp_codes = lroundf(c->amplitude_vpp * 4095.0f / SIGGEN_VREF_V);
+    const long off_codes = lroundf(c->offset_v * 4095.0f / SIGGEN_VREF_V);
+    const long amp_cv = lroundf(c->amplitude_vpp * 100.0f);
+    const long off_mv = lroundf(c->offset_v * 1000.0f);
+    usb_debug_printf("amp=%ld codes (~%ld.%02ld Vpp)  offset=%+ld codes (~%+ld mV)  "
+                     "cycle codes %u..%u%s\r\n",
+                     amp_codes, amp_cv / 100, amp_cv % 100, off_codes, off_mv,
+                     (unsigned)lo, (unsigned)hi, siggen_is_clipped() ? "  CLIPPED" : "");
+}
+
+static void cmd_siggen(const char *args)
+{
+    while (*args == ' ') args++;
+    const char *v = args;
+    while (*v && *v != ' ') v++;
+    const size_t len = (size_t)(v - args);
+    while (*v == ' ') v++;
+#define SIGGEN_IS(w) (len == sizeof(w) - 1u && strncmp(args, w, len) == 0)
+
+    if (len == 0 || SIGGEN_IS("status")) {
+        siggen_print_status();
+        return;
+    }
+    if (SIGGEN_IS("on") || SIGGEN_IS("off")) {
+        const bool on = SIGGEN_IS("on");
+        siggen_enable(on);
+        if (on && !siggen_get_config()->output_enabled)
+            usb_send_str(siggen_output_available() ? "REFUSED: no rate plan for this frequency\r\n"
+                                                   : "REFUSED: output not in this build\r\n");
+        siggen_print_status();
+        return;
+    }
+    if (SIGGEN_IS("wave")) {
+        for (unsigned i = 0; i < SIGGEN_WAVEFORM_COUNT; i++) {
+            if (strcmp(v, SIGGEN_WAVE_KEYS[i]) == 0 ||
+                (v[0] == (char)('0' + i) && v[1] == '\0')) {
+                siggen_set_waveform((siggen_waveform_t)i);
+                siggen_print_status();
+                return;
+            }
+        }
+        usb_send_str("usage: siggen wave sine|square|triangle|sawtooth|fullrect|halfrect|pulse|noise|0..7\r\n");
+        return;
+    }
+    if (SIGGEN_IS("freq")) {
+        uint32_t dhz;
+        if (siggen_parse_dhz(v, &dhz) != 0) {
+            usb_send_str("usage: siggen freq <Hz, 0.1 .. 25000, one decimal at most>\r\n");
+            return;
+        }
+        siggen_set_freq_dhz(dhz);         /* clamped to 0.1 Hz .. 25 kHz */
+        siggen_print_status();
+        return;
+    }
+    if (SIGGEN_IS("amp") || SIGGEN_IS("offset")) {
+        int32_t codes;
+        const bool amp = SIGGEN_IS("amp");
+        if (siggen_parse_signed(v, &codes) != 0 ||
+            (amp ? (codes < 0 || codes > 4095) : (codes < -2048 || codes > 2048))) {
+            usb_send_str(amp ? "usage: siggen amp <DAC codes peak-to-peak, 0..4095>\r\n"
+                             : "usage: siggen offset <DAC codes from mid-scale, -2048..2048>\r\n");
+            return;
+        }
+        const float volts = (float)codes * SIGGEN_VREF_V / 4095.0f;
+        if (amp) siggen_set_amplitude(volts);
+        else     siggen_set_offset(volts);       /* clamped to +-VREF/2 */
+        siggen_print_status();
+        return;
+    }
+    if (SIGGEN_IS("duty")) {
+        uint32_t pct;
+        if (parse_int(v, &pct) != 0 || pct < 10u || pct > 90u) {
+            usb_send_str("usage: siggen duty <10..90, rounded to 10 %; square and pulse>\r\n");
+            return;
+        }
+        siggen_set_duty_cycle((uint8_t)pct);
+        siggen_print_status();
+        return;
+    }
+#undef SIGGEN_IS
+    usb_send_str("usage: siggen [status|on|off|wave <w>|freq <Hz>|amp <codes>|offset <codes>|duty <%>]\r\n");
+}
+
 /* ── `mask` — waveform pass/fail (docs/specs/scope/mask-pass-fail.md) ──────────
  *
  * Every mutation is a request applied by the acquisition task (scope_mask.h),
@@ -8563,6 +8733,12 @@ static const shell_cmd_t shell_cmds[] = {
           "fpga scope edge [rising|falling] Trigger edge (display soft trigger + MCU edge filter)\r\n"),
     CMD_A("btn", cmd_btn, SC_NEEDARGS,
           "btn <name> [n]                  Inject a button press (not power) into the UI\r\n"),
+    CMD_A("siggen", cmd_siggen, 0,
+          "siggen [status]                 Generator: wave, requested vs exact output Hz, plan, codes\r\n"
+          "siggen on|off                   Output on DAC2/PA5 (GEN jack), as OK on its screen\r\n"
+          "siggen wave <w>|freq <Hz>       sine square triangle sawtooth fullrect halfrect pulse noise\r\n"
+          "siggen amp|offset <codes>       DAC codes: amp 0..4095 p-p, offset -2048..2048 from mid\r\n"
+          "siggen duty <10..90>            Square/pulse duty, 10 % steps\r\n"),
     CMD_A("mask", cmd_mask, 0,
           "mask [status]                   Waveform pass/fail: state, counts, last verdict\r\n"
           "mask teach [n] [ch1|ch2|both]   Teach from the next n good records (default 8)\r\n"

@@ -93,6 +93,11 @@ BENCH_SHELL = (
     # waveform pass/fail mask (upstream EXP-69): teach/tol/clear/stop live in
     # RAM and are applied by the acquisition task; status/dump only read
     "mask",
+    # the signal generator (UX phase 1): settings in RAM (saved with the next
+    # key's settle, like any setting), output never persisted; `on` drives
+    # DAC2/PA5 = the GEN jack only, never DAC1 (the CH1 offset) or a
+    # frontend pin
+    "siggen",
 )
 
 # At --level bench these commands also need their arguments (everything

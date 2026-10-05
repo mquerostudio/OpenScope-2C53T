@@ -108,16 +108,27 @@ Note: Entering an FFT view claims the shared memory pool (88KB). Returning to ti
 
 ## Multimeter Mode
 
-### Sub-mode Navigation
+(UX phase 1 key map, `firmware/src/ui/meter_keys.c`; the bottom bar names the
+keys that act on the current view.)
 
-| Button | Action |
-|--------|--------|
-| **LEFT** | Previous meter sub-mode |
-| **RIGHT** | Next meter sub-mode |
-| **OK** | Cycle layout: Full -> Chart -> Stats -> Full |
-| **AUTO** | Toggle relative/delta mode (REL) — zeros at current reading, shows deviation |
-| **TRIGGER** | Toggle auto-hold (HOLD) — freezes display when reading stabilizes |
-| **SELECT** | Reset min/max/avg tracking (also resets chart and histogram) |
+### Keys
+
+| Button | Full / Chart / Stats | Fuse view |
+|--------|----------------------|-----------|
+| **LEFT / RIGHT** | Previous / next function. Functions this build cannot select (`NOT IN BUILD`) are skipped. Refused, with a popup, during an AUTO scan or a running function change; a key queued during a change is dropped | Fuse type |
+| **UP / DOWN** | Nothing (popup says so) | Fuse rating; on the Scan page UP raises / DOWN lowers the threshold |
+| **OK** | Next view: Full -> Chart -> Stats -> Fuse -> Full | Same |
+| **PRM** | REL on/off: zeros at the live reading (refused with no live reading, and in Continuity/Diode) | Nothing (popup) |
+| **TRIGGER** | HOLD on/off | Nothing (popup) |
+| **SELECT** | Reset min/max/avg ("Stats cleared") | Next fuse page (Detail / Multi / Scan) |
+| **AUTO** | AUTO scan of the functions (again to cancel) | Same |
+| **SAVE** | Debug overlay | Same |
+| **MENU** | Opens the menu (the Mode row switches modes) | Same |
+| **CH1 / CH2 / MOVE** | Nothing; a popup says where they act | Same |
+
+A function change takes ~1.4 s (`SWITCHING` banner). Functions that have never
+been checked on the bench carry a tag (`UNVERIFIED`, `NOT DECODED`) and, in the
+Full view, a line saying why.
 
 ### 11 Sub-modes
 
@@ -130,38 +141,39 @@ Note: Entering an FFT view claims the shared memory pool (88KB). Returning to ti
 5: AC Current (A)
 ```
 
-### 3 Display Layouts
+### 4 Display Layouts
 
 - **Full** — Large digits, bar graph, min/max/avg, range info. Classic DMM.
 - **Chart** — Compact reading on top, scrolling strip chart below with auto-scaling Y axis. Shows measurement trend over time.
 - **Stats** — Compact reading, min/max/avg/peak-to-peak statistics, and histogram of reading distribution.
+- **Fuse** — Fuse current tester (Detail / Multi / Scan pages).
 
 ---
 
 ## Signal Generator Mode
 
-### Waveform & Output
+(UX phase 1 key map, `firmware/src/ui/siggen_form.c`: the menu's grammar. The
+hint line inside the panel names the keys for the focused field.)
 
 | Button | Action |
 |--------|--------|
-| **SELECT** | Cycle waveform type |
-| **OK** | Toggle output ON / OFF |
+| **UP / DOWN** | Previous / next field: Wave, Freq, Ampl, Offset, Duty (Duty only for Square and Pulse) |
+| **LEFT / RIGHT** | Change the field: waveform; frequency digit (with carry, 0.1 Hz .. 25 kHz); amplitude 0.1 V; offset 0.05 V; duty 10 %. Held, Freq/Ampl/Offset speed up x2, x5, x10 |
+| **SELECT** | Next (finer) frequency digit, on the Freq field; wraps from 0.1 Hz to 10 kHz |
+| **OK** | Output ON / OFF (DAC2/PA5, the GEN jack); a popup says why if it cannot start |
+| **PRM** | Frequency presets: 1 -> 10 -> 100 -> 1k -> 10k -> 25k -> 1 Hz |
+| **MENU** | Opens the menu |
+| **Other keys** | Nothing; a popup says why |
+
+The Freq row shows the exact output frequency ("out ... Hz"). Volts carry
+"~" (DAC-pin volts, output stage uncalibrated). OFF is not 0 V at the jack: it
+idles at ~3.2 V DC. Bench: the `siggen` shell command.
 
 ### Waveforms
 
 ```
 Sine -> Square -> Triangle -> Sawtooth -> Full-Rect Sine -> Half-Rect Sine -> Pulse -> Noise
 ```
-
-### Parameters
-
-| Button | Action |
-|--------|--------|
-| **UP** | Increase amplitude (+0.1 Vpp) |
-| **DOWN** | Decrease amplitude (-0.1 Vpp) |
-| **LEFT** | Decrease duty cycle (-5%) |
-| **RIGHT** | Increase duty cycle (+5%) |
-| **PRM** | Cycle frequency presets: 1 -> 10 -> 100 -> 1k -> 10k -> 25k -> 1 Hz |
 
 ---
 
@@ -267,22 +279,24 @@ Shows device info, pool status, heap free, license. **MENU** or **OK** to go bac
 +--------+------------------+------------------+------------------+------------------+
 |  Key   |   Oscilloscope   |    Multimeter    |    Signal Gen    |     Settings     |
 +--------+------------------+------------------+------------------+------------------+
-| MENU   | -> Multimeter    | -> Signal Gen    | -> Settings      | Back / -> Scope  |
+| MENU   | -> Multimeter    | Menu             | Menu             | Back / -> Scope  |
 | CH1    | Coupling DC/AC   |        -         |        -         |        -         |
 | CH2    | Coupling DC/AC   |        -         |        -         |        -         |
-| UP     | V/div up         |        -         | Amplitude up     | Selection up     |
-| DOWN   | V/div down       |        -         | Amplitude down   | Selection down   |
-| LEFT   | Timebase down    | Prev sub-mode    | Duty cycle down  |        -         |
-| RIGHT  | Timebase up      | Next sub-mode    | Duty cycle up    |        -         |
-| OK     | Run/Stop         | Cycle layout     | Output on/off    | Enter / Toggle   |
-| PRM    | Cycle FFT views  |        -         | Freq presets     |        -         |
-| SELECT | Probe 1X/10X     | Reset min/max    | Cycle waveform   | Cycle comp type  |
+| UP     | V/div up         | Fuse rating      | Previous field   | Selection up     |
+| DOWN   | V/div down       | Fuse rating      | Next field       | Selection down   |
+| LEFT   | Timebase down    | Prev function    | Value down       |        -         |
+| RIGHT  | Timebase up      | Next function    | Value up         |        -         |
+| OK     | Run/Stop         | Next view        | Output on/off    | Enter / Toggle   |
+| PRM    | Cycle FFT views  | REL on/off       | Freq presets     |        -         |
+| SELECT | Probe 1X/10X     | Reset min/max    | Next freq digit  | Cycle comp type  |
 | MOVE   | Trigger edge     |        -         |        -         |        -         |
 | TRIGGER| Cursor mode      | Toggle HOLD      |        -         |        -         |
-| AUTO   | FFT auto-config  | Toggle REL       |        -         |        -         |
-| SAVE   | Screenshot       | Screenshot       | Screenshot       | Screenshot       |
+| AUTO   | FFT auto-config  | AUTO scan        |        -         |        -         |
+| SAVE   | Screenshot       | Debug overlay    |        -         | Screenshot       |
 +--------+------------------+------------------+------------------+------------------+
 
 Note: When cursors are active in Oscilloscope mode, UP/DOWN moves the cursor
 and LEFT/RIGHT switches cursor selection (overrides V/div and timebase).
+The Multimeter and Signal Gen columns follow the UX phase 1 key map (2026-10-05);
+the other columns are upstream's and are not updated here.
 ```

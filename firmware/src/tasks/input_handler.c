@@ -13,7 +13,10 @@
  *      proposal 2026-10-02, section 2 (arrows = V/div and time/div unless a
  *      function key borrowed them; the bottom bar and the hint strip say who
  *      has them).
- *   4. Everything else (spectrum/XY views, meter, generator): the switch.
+ *   4. The signal generator and the meter: siggen_key() / meter_key() below,
+ *      which run the pure key maps of siggen_form.c and meter_keys.c. Keys
+ *      they do not own (POWER; AUTO and SAVE in the meter) fall through.
+ *   5. Everything else (spectrum/XY views): the switch.
  * Before all of them: while AUTO (autoset) runs, ANY key cancels it and
  * restores the user's settings (scope_autoset_run.h); POWER then keeps its
  * meaning, every other key does nothing else.
@@ -28,6 +31,9 @@
 #include "scope_cal.h"
 #include "../ui/scope_timebase.h"
 #include "signal_gen.h"
+#include "siggen_ui.h"
+#include "meter_ui.h"
+#include "meter_keys.h"
 #include "theme.h"
 #include "math_channel.h"
 #include "component_test.h"
@@ -579,6 +585,107 @@ static uint8_t scope_time_key(button_id_t b, scope_state_t *ss, uint8_t k)
 }
 
 /* ═══════════════════════════════════════════════════════════════════
+ * Signal generator and meter key maps (UX phase 1 binding)
+ * ═══════════════════════════════════════════════════════════════════ */
+
+/* What siggen_key() / meter_key() return besides a display command. */
+#define KEY_NOT_MINE   0xFEu   /* route to the general switch (POWER; the
+                                * meter's AUTO and SAVE)                     */
+#define KEY_NO_REDRAW  0xFFu   /* handled; nothing to repaint: a popup, which
+                                * the display task ticks (mode_popup.h)      */
+
+/* The generator: siggen_form.c's map. UP/DOWN field, LEFT/RIGHT value (held:
+ * x2/x5/x10 on Freq, Ampl, Offset), SELECT frequency digit, OK output,
+ * PRM frequency preset, MENU menu; every other key says why it does nothing. */
+static uint8_t siggen_key(button_id_t b)
+{
+    /* The hold multiplier, read first: nothing between the dequeue and here
+     * can block, so the latch still holds this event's ordinal
+     * (button_scan.h). A remote/injected press reads 0, i.e. x1. */
+    const uint8_t k = button_accel_step(button_event_repeats(b));
+    const char *popup = NULL;
+
+    switch (siggen_ui_key(b, k, &popup)) {
+    case SIGGEN_KEY_MENU:
+        open_menu_at(UI_MENU_AT_TOP);
+        return DCMD_REDRAW_ALL;
+    case SIGGEN_KEY_DRAW:
+        /* DCMD_DRAW_SIGGEN, not DCMD_REDRAW_ALL: the panel owns rows
+         * 16..223 and repaints them itself, and the display task gates it on
+         * the settings (and the focus) actually moving. The info bar follows
+         * through main.c's info_bar_epoch() (siggen_summary_epoch). */
+        return DCMD_DRAW_SIGGEN;
+    case SIGGEN_KEY_POPUP:
+        if (popup != NULL) scope_show_popup(popup);
+        return KEY_NO_REDRAW;
+    default:
+        return KEY_NOT_MINE;
+    }
+}
+
+/* The meter: meter_keys.c's map. */
+static uint8_t meter_key(button_id_t b)
+{
+    const meter_key_plan_t p = meter_key_plan(b, meter_layout, fuse_view);
+
+    switch (p.what) {
+    case METER_DO_MENU:
+        open_menu_at(UI_MENU_AT_TOP);
+        return DCMD_REDRAW_ALL;
+
+    case METER_DO_FUNCTION: {
+        /* Steps over the functions this build cannot select (NOT IN BUILD),
+         * runs the transition and BLOCKS this task for it (~1.4 s, up to
+         * ~5 s on a wake timeout); refuses during AUTO, during another
+         * task's transition, and for keys queued during the previous change
+         * (meter_ui.h, meter_fn_key_gate). A refusal says why, except a
+         * dropped stale repeat, whose text is "". */
+        const meter_fn_key_t r = meter_ui_change_function(p.dir);
+        if (r == METER_FN_KEY_ACCEPT)
+            return DCMD_DRAW_METER;
+        const char *t = meter_fn_key_text(r);
+        if (t[0] != '\0') scope_show_popup(t);
+        return KEY_NO_REDRAW;
+    }
+
+    case METER_DO_FUSE_TYPE:
+        if (p.dir > 0) fuse_next_type(); else fuse_prev_type();
+        return DCMD_DRAW_METER;
+    case METER_DO_FUSE_RATING:
+        if (p.dir > 0) fuse_next_rating(); else fuse_prev_rating();
+        return DCMD_DRAW_METER;
+    case METER_DO_FUSE_PAGE:
+        fuse_cycle_view();
+        return DCMD_DRAW_METER;
+
+    case METER_DO_REL:
+        /* "REL on" / "REL off" / "REL: no reading" / "REL: n/a here"; the
+         * REL tag on the screen is the lasting state. */
+        scope_show_popup(meter_rel_result_text(meter_ui_rel_toggle()));
+        return DCMD_DRAW_METER;
+    case METER_DO_HOLD:
+        meter_toggle_hold();           /* the HOLD tag on screen */
+        return DCMD_DRAW_METER;
+    case METER_DO_CLEAR:
+        /* The Full view of DC/AC volts shows no MIN/MAX (the wave panel
+         * takes their place), so say it happened. */
+        meter_reset_minmaxavg();
+        scope_show_popup("Stats cleared");
+        return DCMD_DRAW_METER;
+    case METER_DO_VIEW:
+        meter_layout = meter_next_layout(meter_layout);
+        return DCMD_DRAW_METER;
+
+    case METER_DO_REFUSE:
+        scope_show_popup(p.why);
+        return KEY_NO_REDRAW;
+
+    default:
+        return KEY_NOT_MINE;
+    }
+}
+
+/* ═══════════════════════════════════════════════════════════════════
  * Main button dispatcher
  * ═══════════════════════════════════════════════════════════════════ */
 
@@ -642,6 +749,22 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
         goto persist;
     }
 
+    /* The generator and the meter have their own key maps (above). */
+    if (button != BTN_POWER &&
+        (current_mode == MODE_SIGNAL_GEN || current_mode == MODE_MULTIMETER)) {
+        const uint8_t r = (current_mode == MODE_SIGNAL_GEN) ? siggen_key(button)
+                                                            : meter_key(button);
+        if (r != KEY_NOT_MINE) {
+            if (r == KEY_NO_REDRAW) {
+                cmd = 0;                /* "0 if none", input_handler.h */
+            } else {
+                cmd = r;
+                send_cmd(dq, cmd);
+            }
+            goto persist;
+        }
+    }
+
     switch (button) {
 
     /* -- Mode / Navigation ---------------------------------------- */
@@ -668,23 +791,16 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
     /* -- Trigger -------------------------------------------------- */
 
     case BTN_TRIGGER:
-        if (current_mode == MODE_MULTIMETER) {
-            meter_toggle_hold();
-            send_cmd(dq, cmd);
-        } else if (current_mode == MODE_SIGNAL_GEN) {
-            send_cmd(dq, cmd);
-        }
-        /* Spectrum / X-Y views: nothing. It used to cycle the trigger mode
+        /* Meter (HOLD) and generator: meter_key() / siggen_key(). Spectrum / X-Y views: nothing. It used to cycle the trigger mode
          * here with a popup only the time view draws — an invisible change.
          * The trigger lives in the time view and in Menu > Trigger. */
         break;
 
     case BTN_MOVE:
-        /* Cursors are drawn in the time view only; elsewhere MOVE does
-         * nothing (it used to switch on cursors that then hijacked the
-         * spectrum views' arrows — UI map section 8). */
-        if (current_mode != MODE_OSCILLOSCOPE)
-            send_cmd(dq, cmd);
+        /* Cursors are drawn in the time view only; in the spectrum and X-Y
+         * views MOVE does nothing (it used to switch on cursors that then
+         * hijacked their arrows — UI map section 8). Meter and generator:
+         * meter_key() / siggen_key(). */
         break;
 
     /* -- Save (screenshot) ---------------------------------------- */
@@ -712,11 +828,9 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
             cmd = scope_save_key(dq);
             if (cmd != 0u) send_cmd(dq, cmd);
         }
-        /* Signal generator / Settings: SAVE does nothing. The result popup
-         * is drawn only by the scope renderer, so a save there would write
-         * (or fail) with no feedback and leave a stale popup for the next
-         * visit to scope mode (review 2026-10-02). `screen save` saves any
-         * screen from the shell. */
+        /* Signal generator: siggen_key() answers "SAVE: scope only". The
+         * menu owns its keys. `screen save` saves any screen from the
+         * shell. */
         break;
 
     /* -- Auto ----------------------------------------------------- */
@@ -772,44 +886,14 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
              * used to cycle the views blind. */
             open_menu_at(UI_MENU_AT_DISPLAY);
             send_cmd(dq, cmd);
-        } else if (current_mode == MODE_SIGNAL_GEN) {
-            /* Cycle frequency presets: 1 -> 10 -> 100 -> 1k -> 10k -> 25k -> 1 Hz */
-            const siggen_config_t *sc = siggen_get_config();
-            float f = sc->frequency_hz;
-            if (f < 10.0f) f = 10.0f;
-            else if (f < 100.0f) f = 100.0f;
-            else if (f < 1000.0f) f = 1000.0f;
-            else if (f < 10000.0f) f = 10000.0f;
-            else if (f < 25000.0f) f = 25000.0f;
-            else f = 1.0f;
-            siggen_set_frequency(f);
-            /* DCMD_DRAW_SIGGEN, not the default DCMD_REDRAW_ALL: the
-             * generator panel owns rows 16..223 and repaints them itself,
-             * so a full-screen clear + status/info bar repaint on every
-             * adjustment was pure flicker. The display task also gates
-             * DCMD_DRAW_SIGGEN on the settings actually moving, which
-             * REDRAW_ALL cannot be gated on (it is the hard invalidate —
-             * see main.c). Applies to all seven siggen adjustments. */
-            cmd = DCMD_DRAW_SIGGEN;
-            send_cmd(dq, cmd);
         }
+        /* Generator (preset) and meter (REL): siggen_key() / meter_key(). */
         break;
 
     case BTN_SELECT:
-        if (current_mode == MODE_SIGNAL_GEN) {
-            siggen_cycle_waveform();
-            cmd = DCMD_DRAW_SIGGEN;
-            send_cmd(dq, cmd);
-        } else if (current_mode == MODE_MULTIMETER) {
-            if (meter_layout == METER_LAYOUT_FUSE) {
-                fuse_cycle_view();
-            } else {
-                meter_reset_minmaxavg();
-            }
-            send_cmd(dq, cmd);
-        }
+        /* Generator and meter: siggen_key() / meter_key(). */
 #ifdef FEATURE_FFT
-        else if (current_mode == MODE_OSCILLOSCOPE && scope_in_spectrum_view()) {
+        if (current_mode == MODE_OSCILLOSCOPE && scope_in_spectrum_view()) {
             fft_cycle_window();             /* named on the bottom bar */
             send_cmd(dq, cmd);
         }
@@ -823,18 +907,8 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
         if (current_mode == MODE_OSCILLOSCOPE && scope_in_spectrum_view()) {
             fft_adjust_ref_level(5.0f);
             send_cmd(dq, cmd);
-        } else
+        }
 #endif
-        if (current_mode == MODE_MULTIMETER &&
-                 meter_layout == METER_LAYOUT_FUSE) {
-            fuse_prev_rating();
-            send_cmd(dq, cmd);
-        }
-        else if (current_mode == MODE_SIGNAL_GEN) {
-            siggen_amplitude_up();
-            cmd = DCMD_DRAW_SIGGEN;
-            send_cmd(dq, cmd);
-        }
         break;
 
     case BTN_DOWN:
@@ -842,87 +916,37 @@ uint8_t input_handle_button(button_id_t button, QueueHandle_t dq)
         if (current_mode == MODE_OSCILLOSCOPE && scope_in_spectrum_view()) {
             fft_adjust_ref_level(-5.0f);
             send_cmd(dq, cmd);
-        } else
+        }
 #endif
-        if (current_mode == MODE_MULTIMETER &&
-                 meter_layout == METER_LAYOUT_FUSE) {
-            fuse_next_rating();
-            send_cmd(dq, cmd);
-        }
-        else if (current_mode == MODE_SIGNAL_GEN) {
-            siggen_amplitude_down();
-            cmd = DCMD_DRAW_SIGGEN;
-            send_cmd(dq, cmd);
-        }
         break;
 
     /* -- LEFT / RIGHT --------------------------------------------- */
 
     case BTN_LEFT:
-        /* Meter: fuse type or previous sub-mode */
-        if (current_mode == MODE_MULTIMETER) {
-            if (meter_layout == METER_LAYOUT_FUSE) {
-                fuse_prev_type();
-            } else {
-                if (meter_submode == 0)
-                    meter_submode = METER_SUBMODE_COUNT - 1;
-                else
-                    meter_submode--;
-                meter_reset_minmaxavg();
-                fpga_set_meter_mode(meter_submode);
-            }
-            send_cmd(dq, cmd);
-        }
+        /* Meter (function / fuse type) and generator (value): meter_key() /
+         * siggen_key(). */
 #ifdef FEATURE_FFT
-        else if (current_mode == MODE_OSCILLOSCOPE && scope_in_spectrum_view()) {
+        if (current_mode == MODE_OSCILLOSCOPE && scope_in_spectrum_view()) {
             fft_zoom_in();
             send_cmd(dq, cmd);
         }
 #endif
-        else if (current_mode == MODE_SIGNAL_GEN) {
-            siggen_duty_cycle_down();
-            cmd = DCMD_DRAW_SIGGEN;
-            send_cmd(dq, cmd);
-        }
         break;
 
     case BTN_RIGHT:
-        /* Meter: fuse type or next sub-mode */
-        if (current_mode == MODE_MULTIMETER) {
-            if (meter_layout == METER_LAYOUT_FUSE) {
-                fuse_next_type();
-            } else {
-                meter_submode = (meter_submode + 1) % METER_SUBMODE_COUNT;
-                meter_reset_minmaxavg();
-                fpga_set_meter_mode(meter_submode);
-            }
-            send_cmd(dq, cmd);
-        }
 #ifdef FEATURE_FFT
-        else if (current_mode == MODE_OSCILLOSCOPE && scope_in_spectrum_view()) {
+        if (current_mode == MODE_OSCILLOSCOPE && scope_in_spectrum_view()) {
             fft_zoom_out();
             send_cmd(dq, cmd);
         }
 #endif
-        else if (current_mode == MODE_SIGNAL_GEN) {
-            siggen_duty_cycle_up();
-            cmd = DCMD_DRAW_SIGGEN;
-            send_cmd(dq, cmd);
-        }
         break;
 
     /* -- OK ------------------------------------------------------- */
 
     case BTN_OK:
-        if (current_mode == MODE_SIGNAL_GEN) {
-            const siggen_config_t *sc = siggen_get_config();
-            siggen_enable(!sc->output_enabled);
-            cmd = DCMD_DRAW_SIGGEN;
-            send_cmd(dq, cmd);
-        } else if (current_mode == MODE_MULTIMETER) {
-            meter_layout = (meter_layout + 1) % METER_LAYOUT_COUNT;
-            send_cmd(dq, cmd);
-        } else if (current_mode == MODE_OSCILLOSCOPE) {
+        /* Generator (output) and meter (view): siggen_key() / meter_key(). */
+        if (current_mode == MODE_OSCILLOSCOPE) {
             /* RUN/STOP in the spectrum and X-Y views too; the bar there
              * shows STOP in place of the FFT window while stopped. A held
              * mask failure is released instead, as in the time view. */

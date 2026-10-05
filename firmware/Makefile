@@ -38,6 +38,7 @@ C_SOURCES += src/ui/meter_ui.c
 C_SOURCES += src/ui/meter_rel.c
 C_SOURCES += src/ui/meter_stats.c
 C_SOURCES += src/ui/meter_tier.c
+C_SOURCES += src/ui/meter_keys.c
 C_SOURCES += src/ui/siggen_ui.c
 C_SOURCES += src/ui/siggen_form.c
 C_SOURCES += src/ui/settings_ui.c
@@ -562,6 +563,18 @@ $(BUILD_DIR)/test_meter_stats: tests/test_meter_stats.c src/ui/meter_stats.c src
 test-meter-stats: $(BUILD_DIR)/test_meter_stats
 	$<
 
+# The meter's key map and its hint (UX phase 1 binding): every key on every
+# view and fuse page against a spec written out in the test, the hint tokens
+# checked against the map both ways, the hint, "why?" line and popup widths
+# in the device fonts, and the popup tick edges (mode_popup.h). Broken maps,
+# lying hints and a too-wide line are the in-test negative control.
+$(BUILD_DIR)/test_meter_keys: tests/test_meter_keys.c src/ui/meter_keys.c src/ui/meter_keys.h src/ui/mode_popup.h src/ui/meter_tier.c src/ui/meter_tier.h src/ui/ui.h src/drivers/meter_data.c src/drivers/meter_data.h src/drivers/fpga_meter_plan.c src/drivers/fpga_meter_plan.h src/fonts/font_small.c src/fonts/font_medium.c tests/font_px.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -DMETER_DATA_HOST_TESTS -Isrc/ui -Isrc/drivers -Isrc/fonts -Itests $< src/ui/meter_keys.c src/ui/meter_tier.c src/drivers/meter_data.c src/drivers/fpga_meter_plan.c src/fonts/font_small.c src/fonts/font_medium.c -lm -pthread -o $@
+
+.PHONY: test-meter-keys
+test-meter-keys: $(BUILD_DIR)/test_meter_keys
+	$<
+
 $(BUILD_DIR)/test_fpga_meter_plan: tests/test_fpga_meter_plan.c src/drivers/fpga_meter_plan.c src/drivers/fpga_meter_plan.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Isrc/drivers $< src/drivers/fpga_meter_plan.c -o $@
 
@@ -935,7 +948,7 @@ test-screenshot-store: $(BUILD_DIR)/test_screenshot_store
 test-stock-meter-literals:
 	python3 ../scripts/test_stock_meter_literals.py
 
-test-meter: test-meter-data test-meter-auto test-meter-voltage-wave test-fpga-meter-plan test-meter-rel test-meter-tier test-meter-stats test-stock-meter-literals
+test-meter: test-meter-data test-meter-auto test-meter-voltage-wave test-fpga-meter-plan test-meter-rel test-meter-tier test-meter-stats test-meter-keys test-stock-meter-literals
 
 # Redraw gate (B2): counts full-area repaints for the scope/siggen screens
 # against a transcription of the pre-B2 logic. See tests/test_redraw_gate.c.
@@ -1005,14 +1018,15 @@ test-mask-pf: $(BUILD_DIR)/test_mask_pf
 # generator's fields through the real settings_store.c capture/apply.
 SIGGEN_TEST_SRCS = src/dsp/signal_gen.c src/dsp/siggen_plan.c src/ui/siggen_form.c \
                    tests/fake_dac_output.c
-SIGGEN_TEST_HDRS = src/dsp/signal_gen.h src/dsp/siggen_plan.h src/ui/siggen_ui.h \
+SIGGEN_TEST_HDRS = src/dsp/signal_gen.h src/dsp/siggen_plan.h src/ui/siggen_ui.h src/ui/ui.h \
                    src/drivers/dac_output.h tests/fake_dac_output.h tests/font_px.h
 SIGGEN_TEST_INC  = -Isrc/dsp -Isrc/ui -Isrc/drivers -Isrc/util -Isrc/fonts -Itests
 $(BUILD_DIR)/test_siggen: tests/test_siggen.c $(SIGGEN_TEST_SRCS) $(SIGGEN_TEST_HDRS) \
                           src/util/config.c src/drivers/flash_regions.c src/fonts/font_small.c \
-                          | $(BUILD_DIR)
+                          src/fonts/font_medium.c | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -O1 -Wall -Wextra -Werror $(SIGGEN_TEST_INC) $< $(SIGGEN_TEST_SRCS) \
-		src/util/config.c src/drivers/flash_regions.c src/fonts/font_small.c -lm -o $@
+		src/util/config.c src/drivers/flash_regions.c src/fonts/font_small.c \
+		src/fonts/font_medium.c -lm -o $@
 
 $(BUILD_DIR)/test_siggen_nooutput: tests/test_siggen_nooutput.c $(SIGGEN_TEST_SRCS) \
                                    $(SIGGEN_TEST_HDRS) src/fonts/font_small.c | $(BUILD_DIR)
