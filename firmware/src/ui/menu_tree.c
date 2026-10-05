@@ -36,6 +36,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "scope_view_pool.h"
+#include "scope_roll.h"
 #ifdef FEATURE_FFT
 #include "fft.h"
 #define SVP_SAME(a, b) ((int)(a) == (int)(b))
@@ -90,7 +91,7 @@ enum {
     R_M_FREQ, R_M_VPP, R_M_VRMS, R_M_DUTY, R_M_PER, R_M_CH2PP,   /* in SCOPE_BADGE_* order */
     R_CURSORS,
 
-    R_VIEW, R_SCALE, R_PERSIST, R_MATH, R_THEME,
+    R_VIEW, R_SCALE, R_PERSIST, R_MATH, R_ROLL, R_THEME,
 
     R_T_COMP, R_T_RES, R_T_BODE, R_T_MASK,
 
@@ -154,6 +155,7 @@ static const menu_row_t disp_rows[] = {
     ENUMR("Scale",       R_SCALE),
     ENUMR("Persistence", R_PERSIST),
     ENUMR("Math",        R_MATH),
+    ENUMR("Roll",        R_ROLL),
     ENUMR("Theme",       R_THEME),
 };
 /* Waveform pass/fail (docs/specs/scope/mask-pass-fail.md). Teaching moved
@@ -283,6 +285,7 @@ static uint8_t ops_count(uint8_t id)
 #endif
     case R_SCALE:                            return 2u;
     case R_PERSIST:                          return 2u;
+    case R_ROLL:                             return 2u;
     case R_MATH:                             return (uint8_t)(MATH_COUNT + 1);
     case R_THEME:                            return THEME_COUNT;
     case R_SYS_SOUND:                        return 2u;
@@ -347,6 +350,7 @@ static const char *option_label(uint8_t id, uint8_t v, char *buf, size_t n)
     case R_CH1_EN: case R_CH2_EN:
     case R_SYS_SOUND:
     case R_PERSIST:                      return off_on[v ? 1 : 0];
+    case R_ROLL:                         return v ? "Auto" : "Off";
     case R_SYS_BRIGHT:                   return menu_bright_label(v);
     case R_SYS_AUTOOFF:                  return menu_autooff_label(v);
     case R_MK_STOP:                      return off_on[v ? 1 : 0];
@@ -429,6 +433,10 @@ static const char *ops_disabled(uint8_t id)
      * control until one exists. */
     case R_TRIG_SRC:
         return "No hardware path yet (spec D2)";
+    /* UX piece 20: the warm-handoff loop reads whole records with gaps
+     * between them, and no contiguous roll read exists (scope_roll.h). */
+    case R_ROLL:
+        return scope_roll_refusal();
 #ifndef FEATURE_FFT
     case R_VIEW:
         return "FFT views not in this build";
@@ -562,6 +570,10 @@ const char *ui_menu_row_note(const menu_row_t *r)
          * cursor readouts instead, so "Shown" would show nothing. */
         return (scope_state_get()->cursor.mode != CURSOR_OFF)
                ? "Cursors on: their readouts replace the badges" : NULL;
+    case R_ROLL:
+        /* scope_roll.h: record >= 0.5 s to fill at a MEASURED rate, i.e.
+         * codes 0x13 (25.59 ms/div) and 0x14 (63.97 ms/div) today. */
+        return "Would scroll at H=25.59ms and slower";
     case R_PERSIST: case R_MATH:
         return scope_acquisition_ready() ? "DEMO overlay: hidden while capture runs"
                                          : "DEMO: synthetic overlay, not your signal";

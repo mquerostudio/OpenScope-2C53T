@@ -881,6 +881,19 @@ $(BUILD_DIR)/test_scope_stopview: tests/test_scope_stopview.c src/ui/scope_stopv
 test-scope-stopview: $(BUILD_DIR)/test_scope_stopview
 	$<
 
+# Roll mode (UX phase 1, piece 20): the threshold (MEASURED codes whose
+# record takes >= 0.5 s: 0x13, 0x14) against the real timebase table, and the
+# greyed row's reason fitting the menu footer. Negative controls: an unknown
+# rate treated as slow, and a reversed threshold.
+$(BUILD_DIR)/test_scope_roll: tests/test_scope_roll.c src/ui/scope_roll.h src/ui/scope_timebase.c \
+                              src/ui/scope_timebase.h src/fonts/font_small.c | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/ui -Isrc/fonts -Itests $< \
+		src/ui/scope_timebase.c src/fonts/font_small.c -lm -o $@
+
+.PHONY: test-scope-roll
+test-scope-roll: $(BUILD_DIR)/test_scope_roll
+	$<
+
 $(BUILD_DIR)/test_scope_freq: tests/test_scope_freq.c src/ui/scope_freq.c src/ui/scope_freq.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Isrc/ui $< src/ui/scope_freq.c -lm -o $@
 
