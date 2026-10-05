@@ -31,9 +31,9 @@ it has finished handling every earlier key. Firmware without GET_FOCUS gets
 the older, coarser gate: OK/LEFT/RIGHT refused while STATUS reports mode 3,
 because older images' Settings menu rewrote the boot sector on LEFT/RIGHT and
 ran the FPGA SPI Scanner on OK. Also below `unsafe`, SAVE is
-refused unless the scope is in meter mode: everywhere else SAVE writes a
-SCRNnnnn.BMP into the W25Q FAT volume (the effect `screen save` is NEVER_SHELL
-for). At --level unsafe only POWER is filtered. `--allow-raw-shell` is a
+refused unless the scope is in meter or siggen mode (there it writes
+nothing): everywhere else SAVE writes a SCRNnnnn.BMP into the W25Q FAT
+volume (the effect `screen save` is NEVER_SHELL for). At --level unsafe only POWER is filtered. `--allow-raw-shell` is a
 deprecated alias for `--level unsafe`.
 """
 from __future__ import annotations
@@ -291,11 +291,14 @@ class ScopeSession:
         return self._call(run)
 
     #: The modes where SAVE writes nothing: in meter mode it toggles the debug
-    #: overlay. Everywhere else (scope today; nothing in siggen/settings, but
-    #: an older or newer image may differ) it erases and rewrites FAT and
-    #: root-directory sectors of the stock W25Q volume "2:".
-    #: tests/test_gate_premises.py holds input_handler.c to the meter half.
-    SAVE_HARMLESS_MODES = ("meter",)
+    #: overlay; in siggen mode the generator's key map refuses it with the
+    #: popup "SAVE: scope only". Everywhere else (the scope; the menu's mode
+    #: is "settings", where an older or newer image may differ) it erases and
+    #: rewrites FAT and root-directory sectors of the stock W25Q volume "2:".
+    #: tests/test_gate_premises.py premise 3 holds input_handler.c to the
+    #: meter half and siggen_form.c's siggen_key_plan(BTN_SAVE) to the siggen
+    #: half.
+    SAVE_HARMLESS_MODES = ("meter", "siggen")
     #: How long a gated press waits for the scope to finish the keys pressed
     #: before it (GET_FOCUS `settled`). A BUTTON is ACKed once queued, and one
     #: key can hold the input task for up to ~1 s: Trigger > Level parks
@@ -319,7 +322,8 @@ class ScopeSession:
           marked value row. The focus is read right before each such key and
           only once the scope reports `settled` (every earlier key handled),
           so `DOWN OK` is judged on the row DOWN lands on.
-        - SAVE is refused unless the scope is in meter mode: anywhere else it
+        - SAVE is refused unless the scope is in meter or siggen mode (the
+          debug overlay; the popup "SAVE: scope only"): anywhere else it
           writes a SCRNnnnn.BMP into the stock W25Q FAT volume (FAT1/FAT2
           sector 1 and root sector 0 are erased and rewritten), the effect
           `screen save` is never sent over MCP for.
@@ -400,9 +404,10 @@ class ScopeSession:
                     f"{mode} mode, where SAVE writes a SCRNnnnn.BMP file into the "
                     "stock firmware's W25Q FAT volume (it erases and rewrites FAT and "
                     "root-directory sectors) - the effect `screen save` is never sent "
-                    "over MCP for. In meter mode SAVE only toggles the debug overlay "
-                    "and is allowed. Use scope_screenshot to see the screen; start "
-                    "the server with --level unsafe to save files.")
+                    "over MCP for. In meter mode SAVE only toggles the debug overlay, "
+                    "in siggen mode it only says \"SAVE: scope only\"; both are allowed. "
+                    "Use scope_screenshot to see the screen; start the server with "
+                    "--level unsafe to save files.")
         if f is None:                           # firmware without GET_FOCUS
             return self._old_menu_refusal(dev, key)
         return menu_refusal(f, key, self.level)
@@ -556,7 +561,8 @@ def build_server(session: ScopeSession):
         rewrote that flash sector on LEFT/RIGHT and ran an hour-long "FPGA SPI Scanner" on
         OK); there change mode with scope_shell "mode scope" / "mode meter" at --level
         bench, or ask the human. Also below unsafe, SAVE is refused unless the scope is in
-        meter mode (STATUS mode 1, where it only toggles the debug overlay): in scope mode
+        meter or siggen mode (STATUS mode 1, where it only toggles the debug overlay, or 2,
+        where it only shows "SAVE: scope only"): in scope mode
         it writes a SCRNnnnn.BMP file into the stock firmware's W25Q FAT volume - use
         scope_screenshot to see the screen instead. At unsafe nothing but POWER is
         filtered: do not fire those rows unless the human asked for it.
@@ -590,7 +596,7 @@ def parse_args(argv=None) -> argparse.Namespace:
                          "bench (+ scope/acquisition settings and measurement reads), "
                          "unsafe (whole shell, human watching). scope_shell never sends "
                          f"{NEVER_SHELL_WHAT} at any level, and scope_press refuses POWER; "
-                         "below unsafe it also refuses SAVE outside meter mode (a W25Q "
+                         "below unsafe it also refuses SAVE outside meter/siggen mode (a W25Q "
                          "file write) and, in the device menu, the keys that would fire a "
                          "row the firmware marks dangerous (Startup on boot flash write, "
                          "Firmware update reboot, Reset settings); firmware without "

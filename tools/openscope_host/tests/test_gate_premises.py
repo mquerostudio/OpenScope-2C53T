@@ -19,9 +19,13 @@ OK on a marked value row. That is only safe while:
    macros whose #define carries MENU_F_DANGER, or MENU_F_DANGER written in a
    row literal;
 3. the menu owns every key but POWER while it is up (input_handler.c), so
-   the grammar above is the whole story in mode 3; and SAVE in meter mode
-   toggles the debug overlay and requests no screenshot (the one mode where
-   the gate lets SAVE through).
+   the grammar above is the whole story in mode 3; SAVE in meter mode
+   toggles the debug overlay and requests no screenshot; and SAVE in siggen
+   mode is refused by the generator's own key map (siggen_form.c
+   siggen_key_plan(BTN_SAVE) is SIGGEN_DO_REFUSE "SAVE: scope only" on every
+   row, compiled here with siggen_save_check.c), which input_handler.c runs
+   before the general switch. Those are the two modes where the gate lets
+   SAVE through (mcp_server.py SAVE_HARMLESS_MODES).
 
 Each check has negative controls: a deliberately broken navigator, and
 mutated copies of the source text, that must make it fail.
@@ -37,7 +41,9 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
+FW = os.path.join(ROOT, "firmware")
 UI = os.path.join(ROOT, "firmware", "src", "ui")
+SIGGEN_FORM = os.path.join(UI, "siggen_form.c")
 TASKS = os.path.join(ROOT, "firmware", "src", "tasks")
 MENU_TREE = os.path.join(UI, "menu_tree.c")
 INPUT_HANDLER = os.path.join(TASKS, "input_handler.c")
@@ -202,6 +208,86 @@ def input_handler_violations(text: str) -> list:
         bad.append("SAVE in meter mode no longer toggles the debug overlay: re-review "
                    "SAVE_HARMLESS_MODES in mcp_server.py")
     return bad
+
+
+def siggen_route_violations(text: str) -> list:
+    """input_handler.c must hand every generator key but POWER to siggen_key()
+    (the siggen_form.c map) before the general switch, and siggen_key() must
+    not itself write anything."""
+    text = code_only(text)
+    bad = []
+    body = function_body(text, "uint8_t input_handle_button(")
+    if not body:
+        return ["input_handle_button() not found"]
+    route = re.search(r"button\s*!=\s*BTN_POWER\s*&&\s*\(\s*current_mode\s*==\s*MODE_SIGNAL_GEN\b"
+                      r"[^;]*?\?\s*siggen_key\(button\)", body, flags=re.S)
+    general = body.find("switch (button)")
+    if not route or (general >= 0 and route.start() > general):
+        bad.append("siggen mode no longer hands its keys to siggen_key() before the general "
+                   "switch: re-review \"siggen\" in SAVE_HARMLESS_MODES in mcp_server.py")
+    sk = function_body(text, "static uint8_t siggen_key(")
+    if not sk:
+        bad.append("siggen_key() not found")
+    elif DANGER.search(sk):
+        bad.append(f"siggen_key() calls {DANGER.search(sk).group(1)}(): SAVE in siggen mode "
+                   "may write; drop \"siggen\" from SAVE_HARMLESS_MODES in mcp_server.py")
+    return bad
+
+
+class TestSiggenSave(unittest.TestCase):
+    """Premise 3, generator half: siggen_key_plan(BTN_SAVE) refuses, compiled."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.cc = shutil.which("cc") or shutil.which("gcc")
+        if cls.cc is None:
+            raise unittest.SkipTest("no C compiler for siggen_save_check.c")
+        cls.tmp = tempfile.mkdtemp()
+        cls.form = read(SIGGEN_FORM)
+
+    def build_and_run(self, form_path: str) -> subprocess.CompletedProcess:
+        exe = os.path.join(self.tmp, "ssc")
+        inc = []
+        for d in ("src/dsp", "src/ui", "src/drivers", "src/util", "src/fonts", "tests"):
+            inc += ["-I", os.path.join(FW, d)]
+        subprocess.run([self.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", *inc,
+                        os.path.join(HERE, "siggen_save_check.c"),
+                        os.path.join(FW, "src", "dsp", "signal_gen.c"),
+                        os.path.join(FW, "src", "dsp", "siggen_plan.c"),
+                        form_path,
+                        os.path.join(FW, "tests", "fake_dac_output.c"), "-lm", "-o", exe],
+                       check=True)
+        return subprocess.run([exe], capture_output=True, text=True)
+
+    def test_siggen_save_is_refused(self):
+        r = self.build_and_run(SIGGEN_FORM)
+        self.assertEqual(r.returncode, 0, r.stdout)
+
+    def test_a_save_that_acts_is_caught(self):
+        refuse = 'return plan(SIGGEN_DO_REFUSE, 0, "SAVE: scope only");'
+        self.assertEqual(self.form.count(refuse), 1, "SAVE's plan line moved: re-aim the mutants")
+        for name, new in (("falls through to the general switch", "return plan(SIGGEN_DO_NONE, 0, NULL);"),
+                          ("toggles the output", "return plan(SIGGEN_DO_OUTPUT, 0, NULL);")):
+            with self.subTest(mutant=name):
+                path = os.path.join(self.tmp, "siggen_form.c")
+                with open(path, "w") as f:
+                    f.write(self.form.replace(refuse, new, 1))
+                r = self.build_and_run(path)
+                self.assertNotEqual(r.returncode, 0, f"mutant '{name}' was NOT caught")
+
+    def test_siggen_keys_reach_the_generator_map(self):
+        self.assertEqual(siggen_route_violations(read(INPUT_HANDLER)), [])
+
+    def test_a_lost_route_is_caught(self):
+        text = read(INPUT_HANDLER)
+        old = "(current_mode == MODE_SIGNAL_GEN || current_mode == MODE_MULTIMETER)"
+        self.assertEqual(text.count(old), 1)
+        mutant = text.replace(old, "(current_mode == MODE_MULTIMETER)", 1)
+        self.assertTrue(any("siggen_key()" in v for v in siggen_route_violations(mutant)))
+        sig = "static uint8_t siggen_key(button_id_t b)\n{"
+        self.assertEqual(text.count(sig), 1)
+        mutant = text.replace(sig, sig + "\n    (void)screenshot_request();", 1)
+        self.assertTrue(any("SAVE_HARMLESS_MODES" in v for v in siggen_route_violations(mutant)))
 
 
 class TestMenuGrammar(unittest.TestCase):

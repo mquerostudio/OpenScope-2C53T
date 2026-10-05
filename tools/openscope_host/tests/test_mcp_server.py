@@ -411,10 +411,11 @@ class TestShellLevels(unittest.TestCase):
         mode but the meter (review 2026-10-02): below unsafe it is refused
         there, exactly like the `screen save` row it shares an effect with,
         and a sequence is cut at the SAVE with what already acted named. In
-        meter mode it only toggles the debug overlay and is allowed; at unsafe
-        it is allowed everywhere."""
+        meter mode it only toggles the debug overlay and in siggen mode the
+        generator refuses it with a popup: both are allowed; at unsafe it is
+        allowed everywhere."""
         for lvl in ("readonly", "bench"):
-            for mode in (0, 2, 3):                                      # scope, siggen, settings
+            for mode in (0, 3):                                         # scope, settings
                 s, d = session(level=lvl)
                 d.link.L.shim_set_status(mode, 80, 0, 4000, 1000, 0, 0)
                 with self.assertRaises(mcp_server.Refused) as cm:
@@ -433,6 +434,10 @@ class TestShellLevels(unittest.TestCase):
             s, d = session(level=lvl)
             d.link.L.shim_set_status(1, 80, 0, 4000, 1000, 0, 0)         # meter: overlay toggle
             s.press(["SAVE"])
+            s, d = session(level=lvl)
+            d.link.L.shim_set_status(2, 80, 0, 4000, 1000, 0, 0)         # siggen: "SAVE: scope only"
+            s.press(["SAVE"])
+            self.assertEqual(d.link.L.shim_presses(), 1, f"{lvl}: siggen SAVE not pressed")
             self.assertEqual(d.link.L.shim_presses(), 1)
         s, d = session(level="unsafe")
         d.link.L.shim_set_status(0, 80, 0, 4000, 1000, 0, 0)
@@ -900,7 +905,7 @@ class TestLevelsOverMcp(unittest.TestCase):
             self.assertNotIn("Never available over MCP", sh.description)
             press = " ".join(t["scope_press"].description.split())
             self.assertIn("POWER is refused at every server level", press)
-            self.assertIn("SAVE is refused unless the scope is in meter mode", press)
+            self.assertIn("SAVE is refused unless the scope is in meter or siggen mode", press)
             for item in ("the menu works except for the rows the firmware marks dangerous",
                          "and LEFT/RIGHT too on a marked value row",
                          '"Startup on boot" erases and rewrites an MCU flash sector',
