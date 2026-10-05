@@ -243,22 +243,28 @@ def main():
             break
         sc.cmd("btn move")
     s = status(sc)
-    sc.cmd("btn up 2"); sc.cmd("btn right")
-    s2 = status(sc); x2 = hpos(sc)
-    msk = s["focus"] == "mask" and s2["tol"] == (12, 3) and x2 == x0
-    msg.append("mask focus: tol %s col %s" % (s2["tol"], x2))
-    sc.cmd("btn select")
-    stop_on = status(sc)["stop"]
-    msg.append("select->stop %s" % stop_on)
-    sg.amp(AMP * 1.3, 1)
-    t0 = time.time()
-    while not status(sc)["hold"] and time.time() - t0 < 3.0:
-        time.sleep(0.2)
-    held = status(sc)["hold"]
-    sg.amp(AMP, 1); time.sleep(0.5)
-    sc.cmd("btn ok"); time.sleep(0.5)
-    released = not status(sc)["hold"]
-    msg.append("ok: held %s released %s" % (held, released))
+    # Only press the Mask-focus keys IN Mask focus: elsewhere UP/DN change
+    # V/div under the taught mask, SELECT opens Measurements, OK is RUN/STOP.
+    if s["focus"] == "mask":
+        sc.cmd("btn up 2"); sc.cmd("btn right")
+        s2 = status(sc); x2 = hpos(sc)
+        msk = s["focus"] == "mask" and s2["tol"] == (12, 3) and x2 == x0
+        msg.append("mask focus: tol %s col %s" % (s2["tol"], x2))
+        sc.cmd("btn select")
+        stop_on = status(sc)["stop"]
+        msg.append("select->stop %s" % stop_on)
+        sg.amp(AMP * 1.3, 1)
+        t0 = time.time()
+        while not status(sc)["hold"] and time.time() - t0 < 3.0:
+            time.sleep(0.2)
+        held = status(sc)["hold"]
+        sg.amp(AMP, 1); time.sleep(0.5)
+        sc.cmd("btn ok"); time.sleep(0.5)
+        released = not status(sc)["hold"]
+        msg.append("ok: held %s released %s" % (held, released))
+    else:
+        msk = stop_on = held = released = False
+        msg.append("Mask stage not reached (focus %s): its keys not pressed" % s["focus"])
     sc.cmd("btn auto")
     s = status(sc)
     msg.append("auto->%s focus %s" % (s["state"], s["focus"]))

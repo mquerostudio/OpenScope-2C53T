@@ -46,8 +46,8 @@ put it (Display > Measurements can move it). The shell keeps
 ## Budget (`make guest-coldtrace-crumbs`, text / data / bss)
 
 - f104bbe: 657500 / 8 / 226144
-- this branch: 666292 / 8 / 226212 (+8792 text, +68 bss: upstream's mask state;
-  the review fixes of 2026-10-05 cost +960 text, 0 bss)
+- this branch: 666304 / 8 / 226212 (+8804 text, +68 bss: upstream's mask state;
+  the review fixes of 2026-10-05 cost +972 text, 0 bss)
 - `make guest-coldtrace`: upstream main 631232 / 8 / 227900, this branch 665108 / 8 / 227748
   (upstream has no `-crumbs` target)
 
@@ -76,7 +76,8 @@ Verified on the host only. No hardware has run any of it.
   `test-menu`, `test-coupling-row`). `bench_regression.py` runs it unchanged.
 - `scripts/mask_bench.py` leg H is ported to this key map (TRIGGER for position,
   MOVE pressed until `mask status` reports move-focus `mask`, at most 6 times,
-  since the number of presses depends on the cursor mode left set). Not run.
+  since the number of presses depends on the cursor mode left set; the Mask-focus
+  keys are pressed only once it is reached, else leg H fails without them). Not run.
 - The base hint strip does not name AUTO (= mask key for now): the line is
   310/316 px. This goes away when the binding moves mask teaching into the menu.
 - Upstream text kept as-is (decision 6) that contradicts this tree. The PR that
@@ -90,6 +91,7 @@ Verified on the host only. No hardware has run any of it.
     (MOVE -> Position -> Mask): the UX path is the table above.
 - On builds whose PD12/PD13 are not GPIO outputs (plain `make`, `emu`), a
   persisted AC label survives the boot reconcile. That is upstream's behaviour.
-  The menu row and the factory-reset push show such a refusal as NOT SET.
+  The menu row and the factory-reset push show such a refusal as NOT SET; after
+  a reset that reads `DC  DC NOT SET` (asked = label), odd but honest.
 - `fpga_apply_coupling()` is 0-based and `fpga_apply_vdiv()` is 1-based. `fpga.h`
   documents this; the two are worth unifying later.

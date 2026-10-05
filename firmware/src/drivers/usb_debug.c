@@ -8556,7 +8556,7 @@ static const shell_cmd_t shell_cmds[] = {
     CMD_A("fpga scope coupling", cmd_fpga_scope_coupling, 0,
           "fpga scope coupling             Coupling label vs PD12/PD13 relay pins (read-only)\r\n"),
     CMD_A("fpga scope coupling-set", cmd_fpga_scope_coupling_set, SC_NEEDARGS,
-          "fpga scope coupling-set <1|2> dc|ac  Bench: the menu's Coupling row (one relay writer)\r\n"),
+          "fpga scope coupling-set <1|2> dc|ac|gnd  Bench: menu Coupling row (one relay writer; gnd is refused)\r\n"),
     CMD_A("fpga scope probe", cmd_fpga_scope_probe, 0,
           "fpga scope probe [<1|2> 1|10]   Bench: the menu's Probe row (1X/10X)\r\n"),
     CMD_A("fpga scope edge", cmd_fpga_scope_edge, 0,
