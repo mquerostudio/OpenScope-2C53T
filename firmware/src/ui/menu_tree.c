@@ -14,6 +14,7 @@
 
 #include "menu_tree.h"
 #include "menu_keys.h"
+#include "menu_values.h"
 
 #include "scope_state.h"
 #include "theme.h"
@@ -27,6 +28,9 @@
 #include "fpga.h"
 #include "coupling_row.h"
 #include "meter_autoselect.h"
+#include "system_ctl.h"
+#include "auto_shutdown.h"
+#include "sound_light.h"
 #include "at32f403a_407.h"
 #include "FreeRTOS.h"
 #include "task.h"
@@ -56,7 +60,9 @@ static bool       g_level_ok = true;  /* last menu write of reg 0x08 landed */
  * coupling_row.c, shared with the bench shell's `fpga scope coupling-set`. */
 /* Why the last key was refused, shown in the footer until the next key. A
  * refused OPTION (a value of an otherwise usable row) has no other place to
- * say why: the footer shows the row's note, and that is not the reason. */
+ * say why: the footer shows the row's note, and that is not the reason.
+ * Also carries what the last ACTION reported (Reset settings: done, or which
+ * error), with the same lifetime. Always a literal. */
 static const char *g_refusal;
 
 static uint32_t now_ms(void)
@@ -84,6 +90,7 @@ enum {
 
     R_T_COMP, R_T_RES, R_T_BODE,
 
+    R_SYS_SOUND, R_SYS_BRIGHT, R_SYS_AUTOOFF,
     R_SYS_STARTUP, R_SYS_FWUPD, R_SYS_RESET, R_SYS_ABOUT, R_SYS_BATT,
 };
 
@@ -157,7 +164,17 @@ static const menu_row_t tools_rows[] = {
 #define FWUPD_CONSEQUENCE "Reboots into the update bootloader"
 #endif
 
+/* Order of the UX proposal, section 3: sound and light, auto power-off, the
+ * three rows that need a confirmation, About, Battery. Nine rows: the list
+ * scrolls (and draws its scroll bar) past the seventh. */
 static const menu_row_t sys_rows[] = {
+    /* Persisted through the ordinary settings save (settings_store capture/
+     * apply carry sound_enabled, display_brightness and auto_shutdown_mins):
+     * the input task's settle timer writes them, and closing the menu
+     * flushes. */
+    ENUMR("Sound",           R_SYS_SOUND),
+    { "Brightness",     MENU_ROW_ENUM, R_SYS_BRIGHT,  MENU_SYS_BRIGHT_FLAGS,  NULL, NULL },
+    { "Auto power-off", MENU_ROW_ENUM, R_SYS_AUTOOFF, MENU_SYS_AUTOOFF_FLAGS, NULL, NULL },
     /* Consequence text chosen at run time: it names the mode it switches TO
      * (ui_menu_row_consequence). */
     CONF("Startup on boot",  R_SYS_STARTUP, "Writes MCU flash"),
@@ -237,6 +254,9 @@ static uint8_t ops_count(uint8_t id)
     case R_PERSIST:                          return 2u;
     case R_MATH:                             return (uint8_t)(MATH_COUNT + 1);
     case R_THEME:                            return THEME_COUNT;
+    case R_SYS_SOUND:                        return 2u;
+    case R_SYS_BRIGHT:                       return SOUND_LIGHT_BRIGHTNESS_LEVELS;
+    case R_SYS_AUTOOFF:                      return AUTO_SHUTDOWN_OPTION_COUNT;
     default:                                 return 0u;
     }
 }
@@ -270,6 +290,9 @@ static uint8_t ops_get(uint8_t id)
     case R_PERSIST:                      return persist_enabled ? 1u : 0u;
     case R_MATH:                         return math_enabled ? (uint8_t)(math_op + 1u) : 0u;
     case R_THEME:                        return (uint8_t)theme_get_id();
+    case R_SYS_SOUND:                    return sound_light_buzzer_enabled() ? 1u : 0u;
+    case R_SYS_BRIGHT:                   return menu_bright_index(sound_light_get_brightness());
+    case R_SYS_AUTOOFF:                  return menu_autooff_index(auto_shutdown_get_minutes());
     default:                             return 0u;
     }
 }
@@ -281,7 +304,10 @@ static const char *option_label(uint8_t id, uint8_t v, char *buf, size_t n)
     case R_MODE:                         return (v < 3u) ? mode_labels[v] : "?";
     case R_CH1_BW: case R_CH2_BW:        return COUPLING_ROW_BW_VALUE;   /* greyed: ops_disabled */
     case R_CH1_EN: case R_CH2_EN:
+    case R_SYS_SOUND:
     case R_PERSIST:                      return off_on[v ? 1 : 0];
+    case R_SYS_BRIGHT:                   return menu_bright_label(v);
+    case R_SYS_AUTOOFF:                  return menu_autooff_label(v);
     case R_SCALE:                        return (v < 2u) ? scale_labels[v] : "?";
     case R_CH1_PROBE: case R_CH2_PROBE:  return (v < PROBE_COUNT) ? probe_labels[v] : "?";
     case R_CH1_COUP: case R_CH2_COUP:
@@ -348,16 +374,6 @@ static const char *ops_disabled(uint8_t id)
 #else
         return NULL;
 #endif
-    case R_SYS_RESET:
-        /* No reset exists on this branch. It is ux/leaf-system's
-         * system_settings_reset() (tasks/system_ctl.h), which returns a
-         * settings_reset_result_t and also pushes the reset's timebase, V/div,
-         * trigger level and coupling relays to the hardware. Wiring point, when that merges:
-         * drop this line, and in run_action() call system_settings_reset(),
-         * keep the result and show settings_reset_result_name(result) in the
-         * footer (SETTINGS_RESET_OK is 0). Until then the row is greyed
-         * with no call behind it, so OK can never reach anything. */
-        return "Pending: not implemented yet";
     default:
         return NULL;
     }
@@ -428,16 +444,11 @@ const char *ui_menu_row_value(const menu_row_t *r, char *buf, size_t n)
             return BUILD_WARM_HANDOFF ? "Scope (fixed)" : startup_mode_name(startup_mode);
         return NULL;
     case MENU_ROW_INFO:
-        if (r->id == R_SYS_BATT) {
-            const uint16_t mv = battery_read_mv();
-            if (mv == 0u) return "no reading yet";
-            if (battery_is_charging())
-                snprintf(buf, n, "CHG  %u.%02uV", mv / 1000u, (mv % 1000u) / 10u);
-            else
-                snprintf(buf, n, "%u%%  %u.%02uV", (unsigned)battery_percent(),
-                         mv / 1000u, (mv % 1000u) / 10u);
-            return buf;
-        }
+        if (r->id == R_SYS_BATT)
+            /* On USB the ADC reads the charger rail, not the cell
+             * (menu_values.h): no volts are claimed then. */
+            return menu_battery_value(battery_read_mv(), battery_is_charging() != 0u,
+                                      battery_percent(), buf, n);
         return NULL;
     default:
         return NULL;
@@ -487,6 +498,16 @@ const char *ui_menu_row_note(const menu_row_t *r)
         return "Real calculator. 'Measured' is DEMO";
     case R_SYS_ABOUT:
         return "Build, MCU, memory";
+    case R_SYS_SOUND:
+        return menu_note(MENU_NOTE_SOUND);
+    case R_SYS_BRIGHT:
+        return menu_note(MENU_NOTE_BRIGHT);
+    case R_SYS_AUTOOFF:
+        return menu_note(MENU_NOTE_AUTOOFF);
+    case R_SYS_RESET:
+        return menu_note(MENU_NOTE_RESET);
+    case R_SYS_BATT:
+        return menu_battery_note(battery_is_charging() != 0u);
     default:
         return NULL;
     }
@@ -617,6 +638,14 @@ static uint8_t apply_value(uint8_t id, uint8_t v)
         theme_set((theme_id_t)v);
         status_bar_invalidate();
         return DCMD_REDRAW_ALL;      /* every colour on screen changed */
+    /* System. The hardware follows on its own: the buzzer task reads
+     * sound_light_buzzer_enabled() before each beep, and the input task's
+     * idle pass right after this press (system_idle_service) pushes the
+     * brightness to PB8. The auto power-off timer reads its timeout each
+     * tick; this press is itself activity, so the window restarts. */
+    case R_SYS_SOUND:   sound_light_set_buzzer(v != 0u);                          break;
+    case R_SYS_BRIGHT:  (void)sound_light_set_brightness(menu_bright_percent(v)); break;
+    case R_SYS_AUTOOFF: (void)auto_shutdown_set_minutes(menu_autooff_minutes(v)); break;
     default:
         break;
     }
@@ -654,10 +683,27 @@ static uint8_t run_action(uint8_t id)
         dfu_request_reboot();
         return DCMD_REDRAW_ALL;      /* not reached */
 
-    case R_SYS_RESET:
-        /* Unreachable: ops_disabled() greys the row (see the wiring point
-         * there), and the navigator re-checks that at the second OK. */
-        return UI_MENU_NO_REDRAW;
+    case R_SYS_RESET: {
+        /* system_settings_reset() (tasks/system_ctl.h), not the bare
+         * settings_factory_reset(): the hardware also follows the defaults
+         * the way the buttons make it follow a change -- V/div relays,
+         * coupling relays, timebase and trigger level on the first idle pass
+         * with the scope current (after the menu closes back into it), the
+         * meter submode, the backlight. It blocks this (input) task for the
+         * settings-log erase, as the leaf documents.
+         *
+         * No screenshot_store_lock() here: this is not a reset or power-off
+         * (scripts/test_screenshot_store.py RESET_CALL), and the settings log
+         * and the screenshot volume share the W25Q only through flash_fs's
+         * mutex, which already serialises the two. Holding the store lock
+         * would make this task wait up to 10 s behind a save for nothing.
+         *
+         * The footer says what happened until the next key. */
+        const settings_reset_result_t res = system_settings_reset();
+        g_refusal = menu_reset_footer(res);
+        status_bar_invalidate();
+        return DCMD_REDRAW_ALL;      /* the theme may have changed */
+    }
 
     default:
         return UI_MENU_NO_REDRAW;

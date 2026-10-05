@@ -30,6 +30,10 @@
 #include "../src/ui/menu.h"
 #include "../src/ui/menu_keys.h"
 #include "../src/ui/scope_view_pool.h"
+#include "../src/ui/menu_values.h"
+#include "../src/util/auto_shutdown.h"
+#include "../src/util/sound_light.h"
+#include "../src/fonts/font.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -584,6 +588,240 @@ static void test_negative_controls(void)
     CHECK(caught > 0, "negative control: a frozen window must be detected");
 }
 
+
+/* ═══════════════════════════════════════════════════════════════════
+ * Binding A (2026-10-05): the System rows that reach hardware --
+ * menu_values.c, the code menu_tree.c runs for Sound / Brightness /
+ * Auto power-off / Reset settings / Battery.
+ * ═══════════════════════════════════════════════════════════════════ */
+
+/* font_string_width() without font.c (which needs the LCD): the same sum. */
+static unsigned width_px(const char *s, const font_t *f)
+{
+    unsigned w = 0;
+    for (; *s; s++) {
+        uint8_t code = (uint8_t)*s;
+        if (code < f->first_char || code > f->last_char) { w += f->height / 3u; continue; }
+        uint8_t idx = f->charmap[code - f->first_char];
+        w += (idx < f->num_glyphs) ? f->advances[idx] : (unsigned)(f->height / 3u);
+    }
+    return w;
+}
+
+/* Does "label  < value >" fit a menu row (settings_ui.c draw_row)? */
+static int row_fits(const char *label, const char *value)
+{
+    char shown[48];
+    snprintf(shown, sizeof shown, "< %s >", value);
+    return width_px(label, &font_medium) + 8u + width_px(shown, &font_medium)
+           <= MENU_ROW_TEXT_MAX_PX;
+}
+
+/* One System row driven through the REAL navigator, with the device's row
+ * flags and ops that read/write the leaf's own state through menu_values.c
+ * exactly as menu_tree.c's ops_get / apply_value do. */
+enum { ID_BRIGHT = 60, ID_AUTOOFF };
+static const menu_row_t sys_test_rows[] = {
+    { "Brightness",     MENU_ROW_ENUM, ID_BRIGHT,  MENU_SYS_BRIGHT_FLAGS,  NULL, NULL },
+    { "Auto power-off", MENU_ROW_ENUM, ID_AUTOOFF, MENU_SYS_AUTOOFF_FLAGS, NULL, NULL },
+};
+static const menu_page_t sys_test_page = { "System", sys_test_rows, 2 };
+
+static uint8_t sys_count(uint8_t id)
+{
+    return (id == ID_BRIGHT) ? SOUND_LIGHT_BRIGHTNESS_LEVELS : AUTO_SHUTDOWN_OPTION_COUNT;
+}
+static uint8_t sys_get(uint8_t id)
+{
+    return (id == ID_BRIGHT) ? menu_bright_index(sound_light_get_brightness())
+                             : menu_autooff_index(auto_shutdown_get_minutes());
+}
+static const menu_ops_t sys_ops = { NULL, sys_count, sys_get, NULL };
+
+static void sys_press(menu_nav_t *n, menu_key_t k)
+{
+    menu_fx_t fx = menu_input(n, &sys_ops, k);
+    if (fx.kind != MENU_FX_VALUE) return;
+    if (fx.id == ID_BRIGHT)  (void)sound_light_set_brightness(menu_bright_percent(fx.value));
+    if (fx.id == ID_AUTOOFF) (void)auto_shutdown_set_minutes(menu_autooff_minutes(fx.value));
+}
+
+/* The row must step exactly as the leaf's own step function does (clamp vs
+ * wrap) from every value, both directions. Returns the mismatches. */
+static int sys_row_mismatches(const menu_page_t *pg)
+{
+    int bad = 0;
+    for (int dir = -1; dir <= 1; dir += 2) {
+        for (uint8_t i = 0; i < SOUND_LIGHT_BRIGHTNESS_LEVELS; i++) {
+            menu_nav_t n;
+            menu_open(&n, pg);
+            (void)sound_light_set_brightness(sound_light_brightness_level(i));
+            const uint8_t want = sound_light_step_brightness(dir);   /* leaf's rule */
+            (void)sound_light_set_brightness(sound_light_brightness_level(i));
+            sys_press(&n, dir > 0 ? MENU_KEY_RIGHT : MENU_KEY_LEFT);
+            if (sound_light_get_brightness() != want) bad++;
+        }
+        for (uint8_t i = 0; i < AUTO_SHUTDOWN_OPTION_COUNT; i++) {
+            menu_nav_t n;
+            menu_open(&n, pg);
+            menu_input(&n, &sys_ops, MENU_KEY_DOWN);                 /* row 1 */
+            (void)auto_shutdown_set_minutes(auto_shutdown_option(i));
+            const uint8_t want = auto_shutdown_step(dir);
+            (void)auto_shutdown_set_minutes(auto_shutdown_option(i));
+            sys_press(&n, dir > 0 ? MENU_KEY_RIGHT : MENU_KEY_LEFT);
+            if (auto_shutdown_get_minutes() != want) bad++;
+        }
+    }
+    return bad;
+}
+
+static void test_system_rows(void)
+{
+    /* Index <-> value round trip over every option, labels from the leaf. */
+    for (uint8_t i = 0; i < AUTO_SHUTDOWN_OPTION_COUNT; i++) {
+        CHECK(menu_autooff_index(menu_autooff_minutes(i)) == i, "auto-off option %u round trip", i);
+        CHECK(strcmp(menu_autooff_label(i), auto_shutdown_label(auto_shutdown_option(i))) == 0,
+              "auto-off label %u", i);
+        CHECK(row_fits("Auto power-off", menu_autooff_label(i)), "auto-off row %u too wide", i);
+    }
+    /* The options the proposal names, in order. */
+    static const uint8_t want_min[] = { 0, 5, 15, 30, 60 };
+    CHECK(AUTO_SHUTDOWN_OPTION_COUNT == 5u, "five auto-off options");
+    for (uint8_t i = 0; i < 5u; i++)
+        CHECK(menu_autooff_minutes(i) == want_min[i], "auto-off option %u is %u min", i, want_min[i]);
+    for (uint8_t i = 0; i < SOUND_LIGHT_BRIGHTNESS_LEVELS; i++) {
+        CHECK(menu_bright_index(menu_bright_percent(i)) == i, "brightness level %u round trip", i);
+        CHECK(menu_bright_percent(i) == (uint8_t)(25u * (i + 1u)), "brightness level %u is %u%%",
+              i, 25u * (i + 1u));
+        CHECK(strcmp(menu_bright_label(i), sound_light_brightness_label(sound_light_brightness_level(i))) == 0,
+              "brightness label %u", i);
+    }
+    /* A stored value that is no option reads as the leaf reads it: auto-off
+     * Off (never another timeout), brightness 100 % (never dimmer). 80 / 30
+     * is what every pre-2026-10-02 record holds. */
+    CHECK(menu_autooff_index(7u) == 0u && menu_autooff_index(255u) == 0u,
+          "unknown auto-off minutes must read as Off");
+    CHECK(strcmp(menu_autooff_label(menu_autooff_index(7u)), "Off") == 0, "unknown auto-off label");
+    CHECK(menu_bright_percent(menu_bright_index(80u)) == 100u, "brightness 80 must read as 100%%");
+    CHECK(menu_bright_percent(menu_bright_index(0u)) == 100u, "brightness 0 must read as 100%%");
+
+    /* Through the navigator, with the device's flags. */
+    CHECK(sys_row_mismatches(&sys_test_page) == 0,
+          "Brightness / Auto power-off rows step differently from the leaves");
+
+    /* NEGATIVE CONTROL: the same rows with the flags swapped (Brightness
+     * wrapping 100 % -> 25 %, auto-off stopping at 60) must be caught. */
+    static const menu_row_t swapped_rows[] = {
+        { "Brightness",     MENU_ROW_ENUM, ID_BRIGHT,  MENU_SYS_AUTOOFF_FLAGS, NULL, NULL },
+        { "Auto power-off", MENU_ROW_ENUM, ID_AUTOOFF, MENU_SYS_BRIGHT_FLAGS,  NULL, NULL },
+    };
+    static const menu_page_t swapped_page = { "System", swapped_rows, 2 };
+    CHECK(sys_row_mismatches(&swapped_page) >= 2,
+          "negative control: swapped clamp/wrap flags must be detected");
+
+    /* The auto-off note says what holds it (the task's wording). */
+    CHECK(strstr(menu_note(MENU_NOTE_AUTOOFF), "Held while on USB or charging") != NULL,
+          "auto-off note: \"%s\"", menu_note(MENU_NOTE_AUTOOFF));
+
+    (void)sound_light_set_brightness(100u);
+    (void)auto_shutdown_set_minutes(0u);
+}
+
+static void test_reset_footer(void)
+{
+    const settings_reset_result_t all[] = {
+        SETTINGS_RESET_OK, SETTINGS_RESET_NO_STORAGE,
+        SETTINGS_RESET_WRITES_DISABLED, SETTINGS_RESET_ERASE_FAILED,
+    };
+    for (unsigned i = 0; i < 4; i++) {
+        const char *t = menu_reset_footer(all[i]);
+        CHECK(t != NULL && t[0] != '\0', "result %u has no footer", i);
+        for (unsigned j = 0; j < i; j++)
+            CHECK(strcmp(t, menu_reset_footer(all[j])) != 0,
+                  "results %u and %u read the same: \"%s\"", i, j, t);
+    }
+    CHECK(strstr(menu_reset_footer(SETTINGS_RESET_OK), "NOT") == NULL &&
+          strstr(menu_reset_footer(SETTINGS_RESET_OK), "FAIL") == NULL, "OK must not read as a failure");
+    CHECK(strstr(menu_reset_footer(SETTINGS_RESET_ERASE_FAILED), "FAILED") != NULL &&
+          strstr(menu_reset_footer(SETTINGS_RESET_ERASE_FAILED), "kept") != NULL,
+          "erase failure must say it failed and the settings were kept");
+    CHECK(strstr(menu_reset_footer(SETTINGS_RESET_NO_STORAGE), "NOT saved") != NULL &&
+          strstr(menu_reset_footer(SETTINGS_RESET_WRITES_DISABLED), "NOT saved") != NULL,
+          "defaults that cannot persist must say NOT saved");
+    CHECK(menu_reset_footer((settings_reset_result_t)99) != NULL, "unknown result");
+}
+
+/* The pre-binding battery row, transcribed, for the negative control: on USB
+ * it printed the charger rail as if it were the cell ("CHG  4.98V"). */
+static const char *old_battery_value(uint16_t mv, bool chg, uint8_t pct, char *buf, size_t n)
+{
+    if (mv == 0u) return "no reading yet";
+    if (chg) snprintf(buf, n, "CHG  %u.%02uV", mv / 1000u, (mv % 1000u) / 10u);
+    else     snprintf(buf, n, "%u%%  %u.%02uV", (unsigned)pct, mv / 1000u, (mv % 1000u) / 10u);
+    return buf;
+}
+
+/* A battery formatter claims a cell voltage on USB when its text has a
+ * "V" reading in it. Counted over a sweep; 0 is the requirement. */
+static int usb_volt_claims(const char *(*fn)(uint16_t, bool, uint8_t, char *, size_t))
+{
+    int bad = 0;
+    char buf[24];
+    for (uint32_t mv = 0; mv <= 5500u; mv += 37u) {
+        const char *t = fn((uint16_t)mv, true, 100u, buf, sizeof buf);
+        if (strchr(t, 'V') != NULL) bad++;
+    }
+    return bad;
+}
+
+static void test_battery_row(void)
+{
+    char buf[24];
+    CHECK(strcmp(menu_battery_value(0u, false, 0u, buf, sizeof buf), "no reading yet") == 0,
+          "no reading yet");
+    CHECK(strcmp(menu_battery_value(3950u, false, 87u, buf, sizeof buf), "87%  3.95V") == 0,
+          "on battery: \"%s\"", buf);
+    CHECK(strcmp(menu_battery_value(4205u, false, 100u, buf, sizeof buf), "100%  4.20V") == 0,
+          "truncated volts: \"%s\"", buf);
+    CHECK(strcmp(menu_battery_value(3009u, false, 3u, buf, sizeof buf), "3%  3.00V") == 0,
+          "leading zero in the centivolts: \"%s\"", buf);
+    /* On USB: never a voltage, whatever the ADC said; even before any cell
+     * sample (mv 0) it is the USB text, not "no reading yet". */
+    CHECK(strcmp(menu_battery_value(4980u, true, 100u, buf, sizeof buf), "on USB: not measured") == 0,
+          "on USB");
+    CHECK(strcmp(menu_battery_value(0u, true, 0u, buf, sizeof buf), "on USB: not measured") == 0,
+          "on USB before a cell sample");
+    CHECK(usb_volt_claims(menu_battery_value) == 0, "a USB battery text claims volts");
+    CHECK(usb_volt_claims(old_battery_value) > 0,
+          "negative control: the old \"CHG 4.98V\" row must be caught");
+    CHECK(menu_battery_note(true) != NULL &&
+          strcmp(menu_battery_note(true), "Unplug USB to read the cell") == 0, "USB note");
+    CHECK(menu_battery_note(false) == NULL, "no note on battery");
+    /* Widths: the widest values in the row. The row is INFO (never "< >"),
+     * but the check is the stricter one. */
+    CHECK(row_fits("Battery", menu_battery_value(4980u, true, 100u, buf, sizeof buf)), "USB text width");
+    CHECK(row_fits("Battery", menu_battery_value(4299u, false, 100u, buf, sizeof buf)), "100%% width");
+}
+
+/* Every literal fits the footer line (font_small); and the check can fail. */
+static void test_value_texts_fit(void)
+{
+    const char *const *t;
+    const unsigned n = menu_values_all_texts(&t);
+    CHECK(n > 0u, "text table");
+    for (unsigned i = 0; i < n; i++) {
+        CHECK(t[i] != NULL, "text %u missing", i);
+        if (t[i] == NULL) continue;
+        CHECK(width_px(t[i], &font_small) <= MENU_FOOTER_MAX_PX,
+              "\"%s\" is %u px, footer holds %u", t[i], width_px(t[i], &font_small),
+              MENU_FOOTER_MAX_PX);
+    }
+    CHECK(width_px("Defaults loaded, NOT saved: no storage, and this sentence runs on", &font_small)
+          > MENU_FOOTER_MAX_PX, "negative control: an over-long footer must be rejected");
+    CHECK(!row_fits("Auto power-off", "Off for ever and ever"),
+          "negative control: an over-long row value must be rejected");
+}
+
 int main(void)
 {
     test_open_close();
@@ -596,6 +834,10 @@ int main(void)
     test_submenu_and_back();
     test_open_at_shortcut();
     test_negative_controls();
+    test_system_rows();
+    test_reset_footer();
+    test_battery_row();
+    test_value_texts_fit();
 
     if (failures == 0) {
         printf("test_menu: all %d checks passed\n", checks);
