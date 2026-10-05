@@ -35,6 +35,12 @@ _Static_assert(offsetof(device_config_t, scope_badge_hide)    == 11,
                "scope_badge_hide must occupy the old offset-11 padding byte");
 _Static_assert(offsetof(device_config_t, scope_trigger_level) == 12,
                "v3 layout moved: bump CONFIG_VERSION");
+/* display_font / display_icons fill the old 22-23 hole the same way. */
+_Static_assert(offsetof(device_config_t, siggen_waveform) == 21 &&
+               offsetof(device_config_t, display_font)    == 22 &&
+               offsetof(device_config_t, display_icons)   == 23 &&
+               offsetof(device_config_t, siggen_frequency) == 24,
+               "display_font/display_icons must occupy the old offset-22/23 padding");
 _Static_assert(offsetof(device_config_t, checksum) == 52 && sizeof(device_config_t) == 56,
                "v3 record size changed: bump CONFIG_VERSION");
 

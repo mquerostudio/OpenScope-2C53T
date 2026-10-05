@@ -14,6 +14,7 @@
 #include "lcd.h"
 #include "font.h"
 #include "theme.h"
+#include "icons.h"
 #include "scope_state.h"
 #include "scope_measure.h"
 #include "scope_cal.h"
@@ -247,13 +248,21 @@ static void draw_trigger_status(const scope_state_t *ss, const theme_t *th)
         color = th->success;
     }
 
-    /* Draw badge at top-right of waveform area */
-    uint16_t bw = 44;
+    /* Draw badge at top-right of waveform area. With icons (Menu > Display
+     * > Icons) a play triangle or a stop square precedes the word, which
+     * stays: "Auto" / "Trig'd" / "Ready" are not icons. Fits the 44-px box
+     * in both font families (tests/test_icons.c, SCOPE_TRIG_BADGE_W). */
+    uint16_t bw = SCOPE_TRIG_BADGE_W;
     uint16_t bx = LCD_WIDTH - bw - 2;
     uint16_t by = SCOPE_TOP + 2;
     lcd_fill_rect(bx, by, bw, 14, th->background);
-    font_draw_string_right(LCD_WIDTH - 4, by + 1, label,
-                           color, th->background, &font_small);
+    const uint16_t tw = font_draw_string_right(LCD_WIDTH - 4, by + 1, label,
+                                               color, th->background, &font_small);
+    if (icons_enabled()) {
+        const icon_id_t ic = ss->running ? ICON_RUN : ICON_STOP;
+        (void)icon_draw((uint16_t)(LCD_WIDTH - 4 - tw - SB_ICON_GAP - icon_width(ic)),
+                        (uint16_t)(by + 1), (uint8_t)font_small.height, ic, color, color);
+    }
 }
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -264,11 +273,22 @@ static void draw_run_stop(const scope_state_t *ss, const theme_t *th)
 {
     if (!ss->running) {
         /* Prominent STOP badge top-center */
-        uint16_t bw = 40;
+        uint16_t bw = icons_enabled() ? SCOPE_STOP_BADGE_W_ICONS : SCOPE_STOP_BADGE_W;
         uint16_t bx = (LCD_WIDTH - bw) / 2;
         lcd_fill_rect(bx, SCOPE_TOP + 2, bw, 16, th->warning);
-        font_draw_string_center(LCD_WIDTH / 2, SCOPE_TOP + 4, "STOP",
-                                th->background, th->warning, &font_small);
+        if (icons_enabled()) {
+            /* [square][gap]STOP, centred as one (tests/test_icons.c). */
+            const uint16_t w = (uint16_t)(icon_width(ICON_STOP) + SB_ICON_GAP +
+                                          font_string_width("STOP", &font_small));
+            const uint16_t x0 = (uint16_t)(LCD_WIDTH / 2 - w / 2);
+            (void)icon_draw(x0, SCOPE_TOP + 4, (uint8_t)font_small.height, ICON_STOP,
+                            th->background, th->background);
+            font_draw_string((uint16_t)(x0 + icon_width(ICON_STOP) + SB_ICON_GAP), SCOPE_TOP + 4,
+                             "STOP", th->background, th->warning, &font_small);
+        } else {
+            font_draw_string_center(LCD_WIDTH / 2, SCOPE_TOP + 4, "STOP",
+                                    th->background, th->warning, &font_small);
+        }
     }
 }
 

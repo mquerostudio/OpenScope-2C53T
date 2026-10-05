@@ -25,8 +25,6 @@
 #include "mode_popup.h"
 #include "font_px.h"
 
-extern const font_t font_small;
-extern const font_t font_medium;
 
 static int failed = 0, checks = 0;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { failed++;                 \
@@ -360,7 +358,8 @@ static void test_popup_step(void)
     CHECK(popup_sequence_bad(mut_erase_every_idle) > 0, "mutant: erase every idle not caught");
 }
 
-int main(void)
+/* Body of the test, run once per font family (main below). */
+static int test_body(void)
 {
     printf("=== meter key map host tests ===\n");
     test_plan();
@@ -369,4 +368,9 @@ int main(void)
     test_popup_step();
     printf("=== %d checks, %d failed ===\n", checks, failed);
     return failed ? 1 : 0;
+}
+
+int main(void)
+{
+    return font_test_each_family(test_body);
 }

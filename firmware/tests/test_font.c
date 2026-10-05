@@ -1,5 +1,22 @@
 /*
- * Test: Font system - struct integrity and string width calculation
+ * Test: Font system - struct integrity and string width calculation, for BOTH
+ * families (Menu > Display > Font: Classic and Modern, 2026-10-05).
+ *
+ *   - every table well-formed: charmap indices in range, offsets packed
+ *     glyph after glyph (offset[i+1] - offset[i] == height * bytes_per_row),
+ *     advance >= width, every non-space glyph has ink;
+ *   - the two families share the cell: same height, same baseline row per
+ *     size (the last ink row of 'H'), same character coverage (xlarge is the
+ *     25-char digits subset in both) -- so switching moves no layout;
+ *   - Modern digits are tabular (one advance for 0-9) so readouts do not
+ *     jitter; NEGATIVE CONTROL: the checker must reject Classic small, whose
+ *     '1' is narrower than its '0';
+ *   - NEGATIVE CONTROL for the table checker: a hand-broken copy of a font
+ *     (one offset off by one byte) must be rejected;
+ *   - the family switch: the font_small macro follows font_family_set(), an
+ *     out-of-range id falls back to Classic, the names are the menu's.
+ *
+ * Run: make test-font
  */
 
 #include <stdio.h>
@@ -129,9 +146,141 @@ static void test_right_aligned_edge_label(void)
     ASSERT(dropped >= 1, "old rule would not have reproduced the bench defect");
 }
 
-int main(void)
+/* ── Both families ──────────────────────────────────────────────── */
+
+static int glyph_idx(const font_t *f, char c)
 {
-    printf("=== Font System Tests ===\n\n");
+    uint8_t code = (uint8_t)c;
+    if (code < f->first_char || code > f->last_char) return -1;
+    uint8_t i = f->charmap[code - f->first_char];
+    return (i == 0xFF || i >= f->num_glyphs) ? -1 : i;
+}
+
+/* Returns NULL when well-formed, else what is wrong. */
+static const char *table_problem(const font_t *f)
+{
+    if (!f->data || !f->offsets || !f->widths || !f->advances || !f->charmap || f->num_glyphs == 0)
+        return "null table";
+    for (unsigned c = f->first_char; c <= f->last_char; c++) {
+        uint8_t i = f->charmap[c - f->first_char];
+        if (i != 0xFF && i >= f->num_glyphs) return "charmap index out of range";
+    }
+    for (unsigned i = 0; i < f->num_glyphs; i++) {
+        unsigned bpr = (f->widths[i] + 7u) / 8u;
+        if (f->widths[i] == 0) return "zero-width glyph";
+        if (f->advances[i] < f->widths[i]) return "advance narrower than glyph";
+        if (i + 1u < f->num_glyphs &&
+            (unsigned)(f->offsets[i + 1] - f->offsets[i]) != f->height * bpr)
+            return "offsets not packed glyph after glyph";
+    }
+    return NULL;
+}
+
+static int glyph_has_ink(const font_t *f, int i)
+{
+    unsigned n = f->height * ((f->widths[i] + 7u) / 8u);
+    for (unsigned b = 0; b < n; b++)
+        if (f->data[f->offsets[i] + b]) return 1;
+    return 0;
+}
+
+/* Lowest row with ink in glyph c: the baseline for 'H' (flat bottom). */
+static int bottom_row(const font_t *f, char c)
+{
+    int i = glyph_idx(f, c);
+    if (i < 0) return -1;
+    unsigned bpr = (f->widths[i] + 7u) / 8u;
+    for (int r = f->height - 1; r >= 0; r--)
+        for (unsigned b = 0; b < bpr; b++)
+            if (f->data[f->offsets[i] + r * bpr + b]) return r;
+    return -1;
+}
+
+static int digits_tabular(const font_t *f)
+{
+    int i0 = glyph_idx(f, '0');
+    if (i0 < 0) return 0;
+    for (char c = '1'; c <= '9'; c++) {
+        int i = glyph_idx(f, c);
+        if (i < 0 || f->advances[i] != f->advances[i0]) return 0;
+    }
+    return 1;
+}
+
+static void test_families(void)
+{
+    char buf[96];
+    const font_family_t *cl = font_family_by_id(FONT_FAMILY_CLASSIC);
+    const font_family_t *mo = font_family_by_id(FONT_FAMILY_MODERN);
+    TEST("two families, both described");
+    ASSERT(cl && mo && FONT_FAMILY_COUNT == 2 && !font_family_by_id(FONT_FAMILY_COUNT), "family table");
+
+    const font_t *const fc[4] = { cl->small, cl->medium, cl->large, cl->xlarge };
+    const font_t *const fm[4] = { mo->small, mo->medium, mo->large, mo->xlarge };
+    static const char *const sz[4] = { "small", "medium", "large", "xlarge" };
+    for (int k = 0; k < 4; k++) {
+        const font_t *fams[2] = { fc[k], fm[k] };
+        for (int j = 0; j < 2; j++) {
+            const char *why = table_problem(fams[j]);
+            snprintf(buf, sizeof buf, "%s %s: table well-formed", j ? "modern" : "classic", sz[k]);
+            TEST(buf);
+            ASSERT(why == NULL, why ? why : "");
+            int blank = 0;
+            for (unsigned c = fams[j]->first_char; c <= fams[j]->last_char; c++) {
+                int i = glyph_idx(fams[j], (char)c);
+                if (i >= 0 && c != ' ' && !glyph_has_ink(fams[j], i)) blank++;
+            }
+            snprintf(buf, sizeof buf, "%s %s: every non-space glyph has ink", j ? "modern" : "classic", sz[k]);
+            TEST(buf);
+            ASSERT(blank == 0, "blank glyph");
+        }
+        snprintf(buf, sizeof buf, "%s: same cell height in both (%u)", sz[k], fc[k]->height);
+        TEST(buf);
+        ASSERT(fc[k]->height == fm[k]->height, "height differs: layout would move");
+        snprintf(buf, sizeof buf, "%s: same baseline row in both (%d)", sz[k], bottom_row(fc[k], 'H'));
+        TEST(buf);
+        ASSERT(bottom_row(fc[k], 'H') >= 0 && bottom_row(fc[k], 'H') == bottom_row(fm[k], 'H'),
+               "baseline differs: text would sit off in its box");
+        int cover = 1;
+        for (unsigned c = 32; c < 127; c++)
+            if ((glyph_idx(fc[k], (char)c) >= 0) != (glyph_idx(fm[k], (char)c) >= 0)) cover = 0;
+        snprintf(buf, sizeof buf, "%s: same character coverage in both", sz[k]);
+        TEST(buf);
+        ASSERT(cover, "a character exists in one family only");
+        snprintf(buf, sizeof buf, "modern %s: digits are tabular", sz[k]);
+        TEST(buf);
+        ASSERT(digits_tabular(fm[k]), "digit advances differ: readouts would jitter");
+    }
+
+    TEST("negative control: tabular check rejects classic small");
+    ASSERT(!digits_tabular(cl->small), "checker accepted proportional digits");
+
+    /* Negative control for the table checker: one offset off by a byte. */
+    static uint16_t bad_offsets[256];
+    font_t bad = *mo->small;
+    for (unsigned i = 0; i < bad.num_glyphs; i++) bad_offsets[i] = bad.offsets[i];
+    bad_offsets[10] = (uint16_t)(bad_offsets[10] + 1u);
+    bad.offsets = bad_offsets;
+    TEST("negative control: table checker rejects a shifted offset");
+    ASSERT(table_problem(&bad) != NULL, "checker accepted a broken table");
+}
+
+static void test_family_switch(void)
+{
+    font_family_set(FONT_FAMILY_MODERN);
+    TEST("font_small follows the active family");
+    ASSERT(&font_small == &font_modern_small && &font_xlarge == &font_modern_xlarge &&
+           font_family_get() == FONT_FAMILY_MODERN, "macro did not follow");
+    font_family_set(200);
+    TEST("out-of-range family id selects Classic");
+    ASSERT(&font_small == &font_classic_small && font_family_get() == FONT_FAMILY_CLASSIC, "no fallback");
+    TEST("family names are the menu's");
+    ASSERT(strcmp(font_family_name(0), "Classic") == 0 && strcmp(font_family_name(1), "Modern") == 0 &&
+           strcmp(font_family_name(9), "?") == 0, "names");
+}
+
+static int test_body(void)
+{
 
     printf("[Font struct integrity]\n");
     test_font_struct(&font_small,  "font_small",  12);
@@ -148,6 +297,23 @@ int main(void)
     printf("\n[Edge clipping]\n");
     test_right_aligned_edge_label();
 
+    return 0;
+}
+
+int main(void)
+{
+    printf("=== Font System Tests ===\n\n");
+    printf("[Families]\n");
+    test_families();
+    test_family_switch();
+    /* The original checks, in each family (the heights asserted below are
+     * the shared cell heights). */
+    for (uint8_t fam = 0; fam < FONT_FAMILY_COUNT; fam++) {
+        font_family_set(fam);
+        printf("\n##### font family: %s #####\n", font_family_name(fam));
+        test_body();
+    }
+    font_family_set(FONT_FAMILY_CLASSIC);
     printf("\n=== Results: %d/%d passed ===\n", tests_passed, tests_run);
     return (tests_passed == tests_run) ? 0 : 1;
 }

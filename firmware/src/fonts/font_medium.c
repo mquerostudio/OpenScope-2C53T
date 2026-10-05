@@ -1,4 +1,4 @@
-/* Auto-generated font: font_medium
+/* Auto-generated font: font_medium (exported as font_classic_medium since 2026-10-05: the Classic family, font_family.c)
  * Source: SFNS.ttf, 16px
  * Height: 16px, 95 glyphs
  * Generator: scripts/generate_font.py
@@ -1751,7 +1751,7 @@ static const uint8_t font_medium_charmap[95] = {
     80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 
 };
 
-const font_t font_medium = {
+const font_t font_classic_medium = {
     .height     = 16,
     .first_char = 32,  /* ' ' */
     .last_char  = 126,  /* '~' */

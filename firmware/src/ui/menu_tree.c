@@ -18,6 +18,8 @@
 
 #include "scope_state.h"
 #include "theme.h"
+#include "font.h"
+#include "icons.h"
 #include "math_channel.h"
 #include "component_test.h"
 #include "persistence.h"
@@ -92,7 +94,7 @@ enum {
     R_M_FREQ, R_M_VPP, R_M_VRMS, R_M_DUTY, R_M_PER, R_M_CH2PP,   /* in SCOPE_BADGE_* order */
     R_CURSORS,
 
-    R_VIEW, R_SCALE, R_PERSIST, R_MATH, R_ROLL, R_DECODE, R_DEC_RATE, R_THEME,
+    R_VIEW, R_SCALE, R_PERSIST, R_MATH, R_ROLL, R_DECODE, R_DEC_RATE, R_THEME, R_FONT, R_ICONS,
 
     R_T_COMP, R_T_RES, R_T_BODE, R_T_MASK,
 
@@ -160,6 +162,10 @@ static const menu_row_t disp_rows[] = {
     ENUMR("Decode",      R_DECODE),
     ENUMR("Bit rate",    R_DEC_RATE),
     ENUMR("Theme",       R_THEME),
+    /* UX phase 2 round 2 (2026-10-05): two more looks to compare, each
+     * persisted, each defaulting to today's (Classic, Off). */
+    ENUMR("Font",        R_FONT),
+    ENUMR("Icons",       R_ICONS),
 };
 /* Waveform pass/fail (docs/specs/scope/mask-pass-fail.md). Teaching moved
  * here from the AUTO key (which is autoset now); MOVE's Mask stage in the
@@ -296,6 +302,8 @@ static uint8_t ops_count(uint8_t id)
     }
     case R_MATH:                             return (uint8_t)(MATH_COUNT + 1);
     case R_THEME:                            return THEME_COUNT;
+    case R_FONT:                             return FONT_FAMILY_COUNT;
+    case R_ICONS:                            return 2u;
     case R_SYS_SOUND:                        return 2u;
     case R_SYS_BRIGHT:                       return SOUND_LIGHT_BRIGHTNESS_LEVELS;
     case R_SYS_AUTOOFF:                      return AUTO_SHUTDOWN_OPTION_COUNT;
@@ -347,6 +355,8 @@ static uint8_t ops_get(uint8_t id)
     }
     case R_MATH:                         return math_enabled ? (uint8_t)(math_op + 1u) : 0u;
     case R_THEME:                        return theme_menu_pos(theme_get_id());
+    case R_FONT:                         return font_family_get();
+    case R_ICONS:                        return icons_enabled() ? 1u : 0u;
     case R_SYS_SOUND:                    return sound_light_buzzer_enabled() ? 1u : 0u;
     case R_SYS_BRIGHT:                   return menu_bright_index(sound_light_get_brightness());
     case R_SYS_AUTOOFF:                  return menu_autooff_index(auto_shutdown_get_minutes());
@@ -406,6 +416,8 @@ static const char *option_label(uint8_t id, uint8_t v, char *buf, size_t n)
 #endif
     case R_MATH:                         return v ? math_channel_name((math_op_t)(v - 1u)) : "Off";
     case R_THEME:                        return (v < THEME_COUNT) ? theme_name(theme_menu_order(v)) : "?";
+    case R_FONT:                         return font_family_name(v);
+    case R_ICONS:                        return off_on[v ? 1 : 0];
     default:                             return NULL;
     }
 }
@@ -786,6 +798,17 @@ static uint8_t apply_value(uint8_t id, uint8_t v)
         theme_set(theme_menu_order(v));
         status_bar_invalidate();
         return DCMD_REDRAW_ALL;      /* every colour on screen changed */
+    case R_FONT:
+        /* Same cell heights and baselines in both families (font.h), so
+         * nothing moves; every glyph changes, so everything is repainted --
+         * the status bar too (its title is drawn once per invalidate). */
+        font_family_set(v);
+        status_bar_invalidate();
+        return DCMD_REDRAW_ALL;
+    case R_ICONS:
+        icons_set_enabled(v != 0u);
+        status_bar_invalidate();
+        return DCMD_REDRAW_ALL;
     /* System. The hardware follows on its own: the buzzer task reads
      * sound_light_buzzer_enabled() before each beep, and the input task's
      * idle pass right after this press (system_idle_service) pushes the

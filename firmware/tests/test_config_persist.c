@@ -43,6 +43,8 @@
 #include "scope_state.h"
 #include "math_channel.h"
 #include "ui.h"        /* METER_SUBMODE_COUNT / METER_LAYOUT_* and the globals */
+#include "font.h"      /* font_family_get/set (Menu > Display > Font)  */
+#include "icons.h"     /* icons_enabled (Menu > Display > Icons)       */
 
 /* ═══════════════════════════════════════════════════════════════════
  * Globals that live in main.c on the device. settings_store.c reads and
@@ -1148,6 +1150,99 @@ static void test_golden_records_from_the_base_image(void)
     CHECK(scope_state_get()->timebase_idx != 15, "negative control: its timebase was applied");
 }
 
+
+/* GOLDEN record from 072b917 (ux/visual-1, the image before display_font /
+ * display_icons existed), captured on 2026-10-05 BEFORE config.h changed:
+ * that tree's config.c, config_init_defaults() then every live field set to
+ * a non-default value (vdiv 5/7, timebase 12, Normal, falling, badges 0x05,
+ * level -35, CH1 AC, CH2 off, siggen 0x21 2500 Hz 1.5 V 0.25 V, 75 %, auto
+ * off 15, buzzer off, theme 4 Outdoor, CH1 10x, math on op 2, meter 3 /
+ * layout 1), checksum stamped, config_serialize(). Offsets 22/23 -- the
+ * padding the two new fields now occupy -- are 0x00 in it. */
+static const uint8_t golden_visual1_v3[56] = {
+    0x32, 0x43, 0x53, 0x4F, 0x03, 0x00, 0x05, 0x07,
+    0x0C, 0x01, 0x01, 0x05, 0xDD, 0xFF, 0x01, 0x00,
+    0x01, 0x00, 0x01, 0x00, 0x00, 0x21, 0x00, 0x00,
+    0x00, 0x40, 0x1C, 0x45, 0x00, 0x00, 0xC0, 0x3F,
+    0x00, 0x00, 0x80, 0x3E, 0x4B, 0x00, 0x00, 0x01,
+    0x0F, 0x00, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00,
+    0x01, 0x02, 0x03, 0x01, 0xFE, 0x05, 0x00, 0x00,
+};
+
+/* Restamp the byte-sum checksum of a raw record after editing it. */
+static void restamp(uint8_t *rec)
+{
+    uint32_t sum = 0;
+    for (unsigned i = 0; i < offsetof(device_config_t, checksum); i++) sum += rec[i];
+    memcpy(rec + offsetof(device_config_t, checksum), &sum, sizeof sum);
+}
+
+/* Menu > Display > Font / Icons live in the old 22-23 padding (config.h):
+ *   1. a record written by the image before them loads, every old field
+ *      intact, and comes up Classic with icons Off (today's look);
+ *   2. Modern + icons survive a power cycle through the real store;
+ *   3. out-of-range bytes apply as Classic / Off, never as a guess;
+ *   NEGATIVE CONTROL: the golden record with byte 22 changed and the
+ *   checksum NOT restamped must be refused. */
+static void test_font_and_icons_live_in_the_old_padding(void)
+{
+    font_family_set(FONT_FAMILY_MODERN);       /* make "came up Classic" a real change */
+    icons_set_enabled(true);
+    boot_on_record(golden_visual1_v3);
+    const scope_state_t *ss = scope_state_get();
+    CHECK(settings_store_get_status()->load_result == CONFIG_LOAD_OK,
+          "the 072b917 record must load (got \"%s\")",
+          config_load_result_name(settings_store_get_status()->load_result));
+    CHECK(ss->ch1.vdiv_idx == 5 && ss->ch2.vdiv_idx == 7 && ss->timebase_idx == 12,
+          "old scope fields not applied");
+    CHECK(ss->trigger.mode == TRIG_NORMAL && ss->trigger.edge == TRIG_FALLING &&
+          ss->trigger.level == -35 && ss->badge_hide == 0x05u, "old trigger/badge fields not applied");
+    CHECK(ss->ch1.coupling == COUPLING_AC && !ss->ch2.enabled && ss->ch1.probe == PROBE_10X,
+          "old channel fields not applied");
+    CHECK(theme_get_id() == THEME_OUTDOOR, "old theme not applied (%d)", (int)theme_get_id());
+    CHECK(math_enabled && math_op == 2 && meter_submode == 3 && meter_layout == 1,
+          "old math/meter fields not applied");
+    CHECK(font_family_get() == FONT_FAMILY_CLASSIC, "an old record must come up Classic");
+    CHECK(!icons_enabled(), "an old record must come up with icons Off");
+    device_config_t cap;
+    config_init_defaults(&cap);
+    settings_store_capture(&cap);
+    CHECK(memcmp(&cap, golden_visual1_v3, sizeof cap) == 0,
+          "capture after loading the old record must reproduce it byte for byte");
+
+    /* 2. Modern + icons, settle, power cycle. */
+    font_family_set(FONT_FAMILY_MODERN);
+    icons_set_enabled(true);
+    settings_store_note_change(10000);
+    CHECK(settings_store_service(13000), "the font/icons change was not written");
+    font_family_set(FONT_FAMILY_CLASSIC);
+    icons_set_enabled(false);
+    power_cycle();
+    settings_store_init();
+    CHECK(font_family_get() == FONT_FAMILY_MODERN, "Modern did not survive a power cycle");
+    CHECK(icons_enabled(), "icons On did not survive a power cycle");
+
+    /* 3. Out of range -> today's look. */
+    uint8_t rec[56];
+    memcpy(rec, golden_visual1_v3, sizeof rec);
+    rec[22] = 7u;
+    rec[23] = 0xFFu;
+    restamp(rec);
+    boot_on_record(rec);
+    CHECK(settings_store_get_status()->load_result == CONFIG_LOAD_OK, "restamped record must load");
+    CHECK(font_family_get() == FONT_FAMILY_CLASSIC, "family 7 must apply as Classic");
+    CHECK(!icons_enabled(), "icons 0xFF must apply as Off");
+
+    /* NEGATIVE CONTROL. */
+    memcpy(rec, golden_visual1_v3, sizeof rec);
+    rec[22] = 1u;                                  /* Modern, checksum stale */
+    font_family_set(FONT_FAMILY_CLASSIC);
+    boot_on_record(rec);
+    CHECK(settings_store_get_status()->load_result != CONFIG_LOAD_OK,
+          "negative control: an edited record with a stale checksum must not load");
+    CHECK(font_family_get() == FONT_FAMILY_CLASSIC, "negative control: its family was applied");
+}
+
 /* ═══════════════════════════════════════════════════════════════════
  * main
  * ═══════════════════════════════════════════════════════════════════ */
@@ -1184,6 +1279,7 @@ int main(void)
     run("live settings survive a power cycle", test_live_settings_survive_a_power_cycle);
     run("badge mask lives in the old padding byte", test_badge_mask_lives_in_the_old_padding_byte);
     run("golden records from the base image load", test_golden_records_from_the_base_image);
+    run("font and icons live in the old 22-23 padding", test_font_and_icons_live_in_the_old_padding);
     run("presses that change nothing never write", test_presses_that_change_nothing_never_write);
     run("a change undone before settling costs nothing",
         test_a_change_undone_before_settling_costs_nothing);

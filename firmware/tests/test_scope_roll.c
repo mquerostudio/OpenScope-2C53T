@@ -21,7 +21,6 @@
 #include <stdio.h>
 #include <string.h>
 
-extern const font_t font_small;
 
 static int failures = 0;
 static int checks = 0;
@@ -60,7 +59,8 @@ static uint32_t rolled(policy_fn fn)
     return m;
 }
 
-int main(void)
+/* Body of the test, run once per font family (main below). */
+static int test_body(void)
 {
     printf("test_scope_roll: roll threshold and refusal (UX piece 20)\n");
     const uint32_t want = (1u << 0x13) | (1u << 0x14);
@@ -96,4 +96,9 @@ int main(void)
     }
     printf("test_scope_roll: all %d checks passed\n", checks);
     return 0;
+}
+
+int main(void)
+{
+    return font_test_each_family(test_body);
 }

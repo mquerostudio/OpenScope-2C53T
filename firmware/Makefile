@@ -132,6 +132,14 @@ C_SOURCES += src/fonts/font_small.c
 C_SOURCES += src/fonts/font_medium.c
 C_SOURCES += src/fonts/font_large.c
 C_SOURCES += src/fonts/font_xlarge.c
+C_SOURCES += src/fonts/font_family.c
+C_SOURCES += src/ui/ui_style.c
+C_SOURCES += src/ui/icons_data.c
+C_SOURCES += src/ui/icon_draw.c
+C_SOURCES += src/fonts/font_modern_small.c
+C_SOURCES += src/fonts/font_modern_medium.c
+C_SOURCES += src/fonts/font_modern_large.c
+C_SOURCES += src/fonts/font_modern_xlarge.c
 
 # FFT / DSP module
 ifneq ($(findstring FFT,$(FEATURES)),)
@@ -211,6 +219,15 @@ C_INCLUDES += -Isrc/util
 C_INCLUDES += -Isrc/decode
 C_INCLUDES += -Isrc/modules
 C_INCLUDES += -Isrc/fonts
+
+# Every font table of both families (Menu > Display > Font) plus the family
+# selector, for host tests that measure strings: they check the fit in BOTH
+# families (font.h: font_small etc. follow font_family_active).
+FONT_TABLE_SRCS = src/fonts/font_family.c src/ui/ui_style.c \
+                  src/fonts/font_small.c src/fonts/font_medium.c \
+                  src/fonts/font_large.c src/fonts/font_xlarge.c \
+                  src/fonts/font_modern_small.c src/fonts/font_modern_medium.c \
+                  src/fonts/font_modern_large.c src/fonts/font_modern_xlarge.c
 C_INCLUDES += -Isrc
 C_INCLUDES += -I$(AT32_DRV)/inc
 C_INCLUDES += -I$(AT32_CMSIS)/device_support
@@ -571,8 +588,8 @@ test-meter-stats: $(BUILD_DIR)/test_meter_stats
 # checked against the map both ways, the hint, "why?" line and popup widths
 # in the device fonts, and the popup tick edges (mode_popup.h). Broken maps,
 # lying hints and a too-wide line are the in-test negative control.
-$(BUILD_DIR)/test_meter_keys: tests/test_meter_keys.c src/ui/meter_keys.c src/ui/meter_keys.h src/ui/mode_popup.h src/ui/meter_tier.c src/ui/meter_tier.h src/ui/ui.h src/drivers/meter_data.c src/drivers/meter_data.h src/drivers/fpga_meter_plan.c src/drivers/fpga_meter_plan.h src/fonts/font_small.c src/fonts/font_medium.c tests/font_px.h | $(BUILD_DIR)
-	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -DMETER_DATA_HOST_TESTS -Isrc/ui -Isrc/drivers -Isrc/fonts -Itests $< src/ui/meter_keys.c src/ui/meter_tier.c src/drivers/meter_data.c src/drivers/fpga_meter_plan.c src/fonts/font_small.c src/fonts/font_medium.c -lm -pthread -o $@
+$(BUILD_DIR)/test_meter_keys: tests/test_meter_keys.c src/ui/meter_keys.c src/ui/meter_keys.h src/ui/mode_popup.h src/ui/meter_tier.c src/ui/meter_tier.h src/ui/ui.h src/drivers/meter_data.c src/drivers/meter_data.h src/drivers/fpga_meter_plan.c src/drivers/fpga_meter_plan.h $(FONT_TABLE_SRCS) tests/font_px.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -DMETER_DATA_HOST_TESTS -Isrc/ui -Isrc/drivers -Isrc/fonts -Itests $< src/ui/meter_keys.c src/ui/meter_tier.c src/drivers/meter_data.c src/drivers/fpga_meter_plan.c $(FONT_TABLE_SRCS) -lm -pthread -o $@
 
 .PHONY: test-meter-keys
 test-meter-keys: $(BUILD_DIR)/test_meter_keys
@@ -720,7 +737,7 @@ test-scope-timebase: $(BUILD_DIR)/test_scope_timebase
 # values and texts (UX binding A) are tested as the device runs them.
 MENU_TEST_SRCS = src/ui/menu.c src/ui/menu_values.c \
                  src/util/auto_shutdown.c src/util/sound_light.c \
-                 src/fonts/font_small.c src/fonts/font_medium.c
+                 $(FONT_TABLE_SRCS)
 $(BUILD_DIR)/test_menu: tests/test_menu.c $(MENU_TEST_SRCS) src/ui/menu.h src/ui/menu_keys.h \
                         src/ui/menu_values.h src/ui/ui.h src/ui/scope_view_pool.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/ui -Isrc/util -Isrc/dsp -Isrc/drivers -Isrc/fonts \
@@ -749,8 +766,34 @@ $(BUILD_DIR)/test_coupling_row: tests/test_coupling_row.c src/ui/coupling_row.c 
 test-coupling-row: $(BUILD_DIR)/test_coupling_row
 	$<
 
-$(BUILD_DIR)/test_hints: tests/test_hints.c src/ui/hints.c src/ui/hints.h src/fonts/font_small.c | $(BUILD_DIR)
-	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/ui -Isrc/fonts $< src/ui/hints.c src/fonts/font_small.c -o $@
+# Font tables of both families (Menu > Display > Font): well-formed, same
+# cell height and baseline per size, same coverage, tabular Modern digits,
+# the family switch, and the renderer's width/clipping checks in each family.
+# Negative controls: a shifted offset and Classic's proportional digits must
+# be rejected.
+$(BUILD_DIR)/test_font: tests/test_font.c src/fonts/font.c src/fonts/font.h $(FONT_TABLE_SRCS) | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/fonts -Isrc/drivers $< src/fonts/font.c $(FONT_TABLE_SRCS) -o $@
+
+.PHONY: test-font
+test-font: $(BUILD_DIR)/test_font
+	$<
+
+# Status icons (Menu > Display > Icons): table well-formed (sizes, byte
+# counts, ink, padding), every icon drawn somewhere, badge/tag fits in both
+# font families; negative controls inside. Also checks icons_data.c is what
+# scripts/generate_icons.py generates from its ASCII art.
+$(BUILD_DIR)/test_icons: tests/test_icons.c src/ui/icons.h src/ui/icons_data.c src/ui/scope_readout.h \
+                         $(FONT_TABLE_SRCS) tests/font_px.h | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/ui -Isrc/fonts -Itests $< src/ui/icons_data.c \
+		$(FONT_TABLE_SRCS) -o $@
+
+.PHONY: test-icons
+test-icons: $(BUILD_DIR)/test_icons
+	python3 ../scripts/generate_icons.py --check
+	$<
+
+$(BUILD_DIR)/test_hints: tests/test_hints.c src/ui/hints.c src/ui/hints.h $(FONT_TABLE_SRCS) | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/ui -Isrc/fonts $< src/ui/hints.c $(FONT_TABLE_SRCS) -o $@
 
 # The hint strip (UX phase 1, piece 2): every string measured in the device's
 # own font_small advances and required to fit the 316-px line (font.c drops a
@@ -830,7 +873,7 @@ test-scope-autoset: $(BUILD_DIR)/test_scope_autoset
 SCOPE_WHY_TEST_SRCS = src/ui/scope_why.c src/ui/scope_probe.c src/ui/scope_cal.c src/ui/scope_state.c \
                       src/ui/scope_timebase.c src/ui/scope_cursor.c src/ui/scope_freq.c \
                       src/ui/scope_measure.c src/ui/scope_autoset.c \
-                      src/fonts/font_small.c src/fonts/font_large.c
+                      $(FONT_TABLE_SRCS)
 $(BUILD_DIR)/test_scope_why: tests/test_scope_why.c src/ui/scope_why.h $(SCOPE_WHY_TEST_SRCS) | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/ui -Isrc/fonts $< \
 		$(SCOPE_WHY_TEST_SRCS) -lm -o $@
@@ -844,7 +887,7 @@ test-scope-why: $(BUILD_DIR)/test_scope_why
 # per tick, every ending's restore, the "stay in AUTO" exception, popup
 # widths. Negative controls inside.
 .PHONY: test-scope-autoset-run
-SCOPE_AS_RUN_TEST_SRCS = src/ui/scope_autoset_run.c $(SCOPE_WHY_TEST_SRCS) src/fonts/font_medium.c
+SCOPE_AS_RUN_TEST_SRCS = src/ui/scope_autoset_run.c $(SCOPE_WHY_TEST_SRCS)
 $(BUILD_DIR)/test_scope_autoset_run: tests/test_scope_autoset_run.c src/ui/scope_autoset_run.h \
                                      $(SCOPE_AS_RUN_TEST_SRCS) | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/ui -Isrc/fonts $< \
@@ -858,7 +901,7 @@ test-scope-autoset-run: $(BUILD_DIR)/test_scope_autoset_run
 # state line with AC over every label combination, the PC mark. Widths from
 # the device's own font tables. Negative controls N1-N5 inside.
 .PHONY: test-scope-readout
-SCOPE_READOUT_TEST_SRCS = src/ui/scope_readout.c src/ui/scope_stopview.c $(SCOPE_WHY_TEST_SRCS)
+SCOPE_READOUT_TEST_SRCS = src/ui/scope_readout.c src/ui/scope_stopview.c src/ui/icons_data.c $(SCOPE_WHY_TEST_SRCS)
 $(BUILD_DIR)/test_scope_readout: tests/test_scope_readout.c src/ui/scope_readout.h \
                                  $(SCOPE_READOUT_TEST_SRCS) | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/ui -Isrc/fonts -Itests $< \
@@ -887,9 +930,9 @@ test-scope-stopview: $(BUILD_DIR)/test_scope_stopview
 # greyed row's reason fitting the menu footer. Negative controls: an unknown
 # rate treated as slow, and a reversed threshold.
 $(BUILD_DIR)/test_scope_roll: tests/test_scope_roll.c src/ui/scope_roll.h src/ui/scope_timebase.c \
-                              src/ui/scope_timebase.h src/fonts/font_small.c | $(BUILD_DIR)
+                              src/ui/scope_timebase.h $(FONT_TABLE_SRCS) | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/ui -Isrc/fonts -Itests $< \
-		src/ui/scope_timebase.c src/fonts/font_small.c -lm -o $@
+		src/ui/scope_timebase.c $(FONT_TABLE_SRCS) -lm -o $@
 
 .PHONY: test-scope-roll
 test-scope-roll: $(BUILD_DIR)/test_scope_roll
@@ -905,7 +948,7 @@ test-scope-roll: $(BUILD_DIR)/test_scope_roll
 # target.
 SCOPE_DECODE_TEST_SRCS = src/ui/scope_decode.c src/ui/scope_stopview.c src/ui/scope_timebase.c \
                          src/decode/decode_uart.c src/decode/decode_i2c.c \
-                         src/decode/decode_spi.c src/decode/decode_can.c src/fonts/font_small.c
+                         src/decode/decode_spi.c src/decode/decode_can.c $(FONT_TABLE_SRCS)
 $(BUILD_DIR)/test_scope_decode: tests/test_scope_decode.c src/ui/scope_decode.h \
                                 $(SCOPE_DECODE_TEST_SRCS) | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -Isrc/ui -Isrc/decode -Isrc/dsp -Isrc/fonts -Itests \
@@ -945,12 +988,13 @@ $(BUILD_DIR)/test_config_persist: tests/test_config_persist.c src/util/config.c 
                                   src/ui/theme.c src/ui/scope_state.c \
                                   src/ui/scope_cal.c src/ui/scope_timebase.c \
                                   src/util/auto_shutdown.c src/util/sound_light.c \
-                                  src/dsp/signal_gen.c src/dsp/siggen_plan.c tests/fake_dac_output.c | $(BUILD_DIR)
+                                  src/dsp/signal_gen.c src/dsp/siggen_plan.c tests/fake_dac_output.c \
+                                  src/ui/ui_style.c | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O1 -DSETTINGS_PERSIST_WRITES=1 \
-		-Isrc/util -Isrc/drivers -Isrc/ui -Isrc/dsp -Itests \
+		-Isrc/util -Isrc/drivers -Isrc/ui -Isrc/dsp -Isrc/fonts -Itests \
 		$< src/util/config.c src/util/settings_store.c src/drivers/flash_regions.c \
 		src/ui/theme.c src/ui/scope_state.c src/ui/scope_cal.c src/ui/scope_timebase.c \
-		src/util/auto_shutdown.c src/util/sound_light.c \
+		src/util/auto_shutdown.c src/util/sound_light.c src/ui/ui_style.c \
 		src/dsp/signal_gen.c src/dsp/siggen_plan.c tests/fake_dac_output.c -lm -o $@
 
 test-config-persist: $(BUILD_DIR)/test_config_persist
@@ -963,11 +1007,12 @@ test-config-persist: $(BUILD_DIR)/test_config_persist
 SETTINGS_RESET_SRCS = src/util/config.c src/util/settings_store.c src/drivers/flash_regions.c \
                       src/ui/theme.c src/ui/scope_state.c src/ui/scope_cal.c src/ui/scope_timebase.c \
                       src/util/auto_shutdown.c src/util/sound_light.c \
-                      src/dsp/signal_gen.c src/dsp/siggen_plan.c tests/fake_dac_output.c
+                      src/dsp/signal_gen.c src/dsp/siggen_plan.c tests/fake_dac_output.c \
+                      src/ui/ui_style.c
 $(BUILD_DIR)/test_settings_reset: tests/test_settings_reset.c $(SETTINGS_RESET_SRCS) \
                                   src/util/config.h src/util/settings_store.h | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -Wall -Wextra -Werror -O1 -DSETTINGS_PERSIST_WRITES=1 \
-		-Isrc/util -Isrc/drivers -Isrc/ui -Isrc/dsp -Itests $< $(SETTINGS_RESET_SRCS) -lm -o $@
+		-Isrc/util -Isrc/drivers -Isrc/ui -Isrc/dsp -Isrc/fonts -Itests $< $(SETTINGS_RESET_SRCS) -lm -o $@
 
 .PHONY: test-settings-reset
 test-settings-reset: $(BUILD_DIR)/test_settings_reset
@@ -1044,9 +1089,9 @@ test-meter: test-meter-data test-meter-auto test-meter-voltage-wave test-fpga-me
 # path's. Negative controls N1-N6 inside.
 .PHONY: test-scope-plot
 $(BUILD_DIR)/test_scope_plot: tests/test_scope_plot.c src/ui/scope_plot.h src/ui/ui.h \
-                              src/ui/scope_state.h src/fonts/font_small.c | $(BUILD_DIR)
+                              src/ui/scope_state.h $(FONT_TABLE_SRCS) | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/ui -Isrc/drivers -Isrc/fonts $< \
-		src/fonts/font_small.c -o $@
+		$(FONT_TABLE_SRCS) -o $@
 
 test-scope-plot: $(BUILD_DIR)/test_scope_plot
 	$<
@@ -1121,26 +1166,24 @@ SIGGEN_TEST_HDRS = src/dsp/signal_gen.h src/dsp/siggen_plan.h src/ui/siggen_ui.h
                    src/drivers/dac_output.h tests/fake_dac_output.h tests/font_px.h
 SIGGEN_TEST_INC  = -Isrc/dsp -Isrc/ui -Isrc/drivers -Isrc/util -Isrc/fonts -Itests
 $(BUILD_DIR)/test_siggen: tests/test_siggen.c $(SIGGEN_TEST_SRCS) $(SIGGEN_TEST_HDRS) \
-                          src/util/config.c src/drivers/flash_regions.c src/fonts/font_small.c \
-                          src/fonts/font_medium.c | $(BUILD_DIR)
+                          src/util/config.c src/drivers/flash_regions.c $(FONT_TABLE_SRCS) | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -O1 -Wall -Wextra -Werror $(SIGGEN_TEST_INC) $< $(SIGGEN_TEST_SRCS) \
-		src/util/config.c src/drivers/flash_regions.c src/fonts/font_small.c \
-		src/fonts/font_medium.c -lm -o $@
+		src/util/config.c src/drivers/flash_regions.c $(FONT_TABLE_SRCS) -lm -o $@
 
 $(BUILD_DIR)/test_siggen_nooutput: tests/test_siggen_nooutput.c $(SIGGEN_TEST_SRCS) \
-                                   $(SIGGEN_TEST_HDRS) src/fonts/font_small.c | $(BUILD_DIR)
+                                   $(SIGGEN_TEST_HDRS) $(FONT_TABLE_SRCS) | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -O1 -Wall -Wextra -Werror -DSIGGEN_OUTPUT_ENABLE=0 $(SIGGEN_TEST_INC) \
-		$< $(SIGGEN_TEST_SRCS) src/fonts/font_small.c -lm -o $@
+		$< $(SIGGEN_TEST_SRCS) $(FONT_TABLE_SRCS) -lm -o $@
 
 $(BUILD_DIR)/test_siggen_persist: tests/test_siggen_persist.c $(SIGGEN_TEST_SRCS) $(SIGGEN_TEST_HDRS) \
                                   src/util/config.c src/util/settings_store.c \
                                   src/drivers/flash_regions.c src/ui/theme.c src/ui/scope_state.c \
                                   src/ui/scope_cal.c src/ui/scope_timebase.c \
-                                  src/util/auto_shutdown.c src/util/sound_light.c | $(BUILD_DIR)
+                                  src/util/auto_shutdown.c src/util/sound_light.c src/ui/ui_style.c | $(BUILD_DIR)
 	$(HOST_CC) -std=c11 -O1 -Wall -Wextra -Werror $(SIGGEN_TEST_INC) $< $(SIGGEN_TEST_SRCS) \
 		src/util/config.c src/util/settings_store.c src/drivers/flash_regions.c \
 		src/ui/theme.c src/ui/scope_state.c src/ui/scope_cal.c src/ui/scope_timebase.c \
-		src/util/auto_shutdown.c src/util/sound_light.c -lm -o $@
+		src/util/auto_shutdown.c src/util/sound_light.c src/ui/ui_style.c -lm -o $@
 
 .PHONY: test-siggen
 test-siggen: $(BUILD_DIR)/test_siggen $(BUILD_DIR)/test_siggen_nooutput $(BUILD_DIR)/test_siggen_persist

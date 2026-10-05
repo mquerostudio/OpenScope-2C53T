@@ -161,6 +161,23 @@ scope_rd_bar_fit_t scope_rd_bar_fit(const scope_rd_bar_in_t *in);
 #define SB_PC_GAP         8u
 #define SB_PC_TEXT      "PC"
 #define SB_GEN_TEXT     "GEN"
+/* Icons (Menu > Display > Icons, icons.h). The PC and GEN boxes are the
+ * wider of the tag text and its icon, in BOTH modes, so switching icons moves
+ * nothing; the icon is right-aligned in the box. With icons the battery is
+ * [icon][gap][digits] ("85", no '%': the battery says what the number is),
+ * charging [bolt][gap][battery], critical [warning][gap]"LOW"; all end at
+ * SB_BATT_RIGHT. tests/test_icons.c checks each stays clear of the model
+ * name, in both font families. */
+#define SB_ICON_GAP       2u
+/* Plot-area badges (scope_ui.c): the trigger state top-right, STOP top-centre. */
+#define SCOPE_TRIG_BADGE_W 44u
+#define SCOPE_STOP_BADGE_W 40u
+#define SCOPE_STOP_BADGE_W_ICONS 46u   /* [square][gap]STOP needs 40 in Classic */
+#define SB_BATT_ICON_TEXT "100"            /* widest level number */
+static inline uint16_t sb_box_w(uint16_t text_w, uint16_t icon_w)
+{
+    return (text_w > icon_w) ? text_w : icon_w;
+}
 uint16_t scope_rd_pc_right(uint16_t w_model);
 uint16_t scope_rd_gen_right(uint16_t w_model, uint16_t w_pc);
 

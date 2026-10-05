@@ -20,6 +20,8 @@
 #include "ui.h"
 #include "auto_shutdown.h"
 #include "sound_light.h"
+#include "font.h"     /* font_family_set/get (ui_style.c) */
+#include "icons.h"    /* icons_set_enabled (ui_style.c)    */
 
 #include <string.h>
 
@@ -97,6 +99,8 @@ void settings_store_capture(device_config_t *cfg)
     cfg->scope_badge_hide      = (uint8_t)(ss->badge_hide & SCOPE_BADGE_ALL);
 
     cfg->theme        = (uint8_t)theme_get_id();
+    cfg->display_font  = font_family_get();
+    cfg->display_icons = icons_enabled() ? 1u : 0u;
     cfg->math_enabled = math_enabled ? 1u : 0u;
     cfg->math_op      = math_op;
 
@@ -144,6 +148,11 @@ void settings_store_apply(const device_config_t *cfg)
     ss->badge_hide      = (uint8_t)(cfg->scope_badge_hide & SCOPE_BADGE_ALL);
 
     theme_set((theme_id_t)clamp_idx(cfg->theme, THEME_COUNT, THEME_DEFAULT));   /* ids: theme.h */
+    /* Font / Icons (2026-10-05, the old 22-23 padding): 0 is today's look
+     * and every record from before the fields holds 0. Anything else out of
+     * range is today's look too -- never a guess at a family or a mode. */
+    font_family_set(clamp_idx(cfg->display_font, FONT_FAMILY_COUNT, FONT_FAMILY_CLASSIC));
+    icons_set_enabled(cfg->display_icons == 1u);
 
     math_enabled = (cfg->math_enabled != 0u);
     math_op      = clamp_idx(cfg->math_op, MATH_COUNT, 0);

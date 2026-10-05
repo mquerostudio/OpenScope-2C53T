@@ -116,6 +116,15 @@ typedef struct {
                                   * duty as a signed offset from 50 % in 10 %
                                   * steps; Sine at 50 % packs to 0, the
                                   * default (signal_gen.c pack_wave_duty) */
+    /* Menu > Display > Font and > Icons (UX phase 2 round 2, 2026-10-05).
+     * Added WITHOUT a version bump, like scope_badge_hide: these two bytes
+     * are the old alignment hole at offsets 22-23 before the float below, so
+     * the size and every other offset are unchanged (asserted in config.c).
+     * The zero-init invariant means every older record carries 0 here, and
+     * 0 is exactly today's look: Classic font (font_family_id_t 0), icons
+     * Off. Anything else out of range applies as 0 (settings_store.c). */
+    uint8_t  display_font;       /* font_family_id_t (font.h)              */
+    uint8_t  display_icons;      /* 0 = text tags, 1 = icons (icons.h)     */
     float    siggen_frequency;
     float    siggen_amplitude;
     float    siggen_offset;

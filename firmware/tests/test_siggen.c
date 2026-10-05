@@ -1024,7 +1024,8 @@ static void test_form_hints(void)
     CHECK(strstr(siggen_ui_hint(), "SEL:") == NULL, "ampl hint offers SEL: %s", siggen_ui_hint());
 }
 
-int main(void)
+/* Body of the test, run once per font family (main below). */
+static int test_body(void)
 {
     printf("=== signal generator host tests (SIGGEN_OUTPUT_ENABLE=%d) ===\n", SIGGEN_OUTPUT_ENABLE);
     test_tmr_clock_rule();
@@ -1057,4 +1058,9 @@ int main(void)
     test_ui_key_effects();
     printf("=== %d checks, %d failed ===\n", checks, tests_failed);
     return tests_failed ? 1 : 0;
+}
+
+int main(void)
+{
+    return font_test_each_family(test_body);
 }

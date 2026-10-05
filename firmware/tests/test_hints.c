@@ -22,6 +22,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include "font_px.h"   /* font_test_each_family() */
 
 static int failures = 0;
 static int checks = 0;
@@ -354,7 +355,8 @@ static void test_negative_control(void)
           "negative control: the give-back checker must reject the old cursor strip");
 }
 
-int main(void)
+/* Body of the test, run once per font family (main below). */
+static int test_body(void)
 {
     test_every_hint_fits();
     test_scope_time_view();
@@ -372,4 +374,9 @@ int main(void)
     }
     printf("test_hints: %d of %d check(s) FAILED\n", failures, checks);
     return 1;
+}
+
+int main(void)
+{
+    return font_test_each_family(test_body);
 }

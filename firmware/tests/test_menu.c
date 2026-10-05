@@ -37,6 +37,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include "font_px.h"   /* font_test_each_family() */
 
 static int failures = 0;
 static int checks = 0;
@@ -990,13 +991,20 @@ static void test_value_texts_fit(void)
               "\"%s\" is %u px, footer holds %u", t[i], width_px(t[i], &font_small),
               MENU_FOOTER_MAX_PX);
     }
+    /* Menu > Display > Font / Icons (2026-10-05): every value, in the family
+     * being measured (test_body runs once per family). */
+    for (uint8_t f = 0; f < FONT_FAMILY_COUNT; f++)
+        CHECK(row_fits("Font", font_family_name(f)), "Font row value \"%s\" does not fit",
+              font_family_name(f));
+    CHECK(row_fits("Icons", "Off") && row_fits("Icons", "On"), "Icons row values do not fit");
     CHECK(width_px("Defaults loaded, NOT saved: no storage, and this sentence runs on", &font_small)
           > MENU_FOOTER_MAX_PX, "negative control: an over-long footer must be rejected");
     CHECK(!row_fits("Auto power-off", "Off for ever and ever"),
           "negative control: an over-long row value must be rejected");
 }
 
-int main(void)
+/* Body of the test, run once per font family (main below). */
+static int test_body(void)
 {
     test_open_close();
     test_wrap_and_scroll();
@@ -1021,4 +1029,9 @@ int main(void)
     }
     printf("test_menu: %d of %d check(s) FAILED\n", failures, checks);
     return 1;
+}
+
+int main(void)
+{
+    return font_test_each_family(test_body);
 }

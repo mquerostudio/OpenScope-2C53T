@@ -45,6 +45,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include "font_px.h"   /* font_test_each_family() */
 
 static int failures = 0;
 
@@ -494,7 +495,8 @@ static void test_autoset_reasons(void)
     CHECK(scope_why_autoset(&o) == SCOPE_WHY_NO_CAPTURE, "real step without a record");
 }
 
-int main(void)
+/* Body of the test, run once per font family (main below). */
+static int test_body(void)
 {
     test_text();
     test_vdiv_matches_the_label();
@@ -512,4 +514,9 @@ int main(void)
     }
     printf("test_scope_why: %d FAILURES\n", failures);
     return 1;
+}
+
+int main(void)
+{
+    return font_test_each_family(test_body);
 }

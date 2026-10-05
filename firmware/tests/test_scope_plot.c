@@ -30,8 +30,8 @@
 #include <string.h>
 
 #include "scope_plot.h"
+#include "font_px.h"   /* font_test_each_family() */
 
-extern const font_t font_small;
 
 static int checks = 0, failed = 0;
 
@@ -478,7 +478,8 @@ static void check_text_px(void)
     CHECK(d == 0, "%d pixels differ", d);
 }
 
-int main(void)
+/* Body of the test, run once per font family (main below). */
+static int test_body(void)
 {
     printf("scope_plot.h -- visible plot, one transform, cursor layer\n");
     printf("================================================================\n");
@@ -498,4 +499,9 @@ int main(void)
     }
     printf("FAIL -- %d of %d checks failed\n", failed, checks);
     return 1;
+}
+
+int main(void)
+{
+    return font_test_each_family(test_body);
 }

@@ -30,10 +30,68 @@ typedef struct {
  * Available fonts (defined in generated .c files)
  * ======================================================================== */
 
-extern const font_t font_small;    /* ~12px - status bars, labels */
-extern const font_t font_medium;   /* ~16px - general UI text */
-extern const font_t font_large;    /* ~24px - channel labels, measurements */
-extern const font_t font_xlarge;   /* ~48px - DMM main reading */
+/*
+ * TWO FAMILIES, ONE SET OF NAMES (UX phase 2 round 2, 2026-10-05).
+ *
+ * Menu > Display > Font switches between "Classic" (the original SFNS/Menlo
+ * renders) and "Modern" (DM Sans, SIL OFL 1.1 -- see README.md and
+ * LICENSE-DMSans-OFL.txt). Every size of both families has the SAME cell
+ * height and baseline row (12/8, 16/11, 24/18, 39/36), so no layout moves.
+ *
+ * The UI keeps writing `&font_small`, `font_small.height`, etc.: those names
+ * are macros over the ACTIVE family (font_family_current, one byte of RAM
+ * owned by src/ui/ui_style.c so the settings code can set it without
+ * linking any font table; the tables and the family descriptors are const,
+ * in flash, font_family.c). So every
+ * width measured at run time (centring, right alignment, the fit decisions in
+ * status_bar.c / meter_ui.c / menu) follows the family by itself. Code that
+ * must name one family explicitly (host tests) uses font_classic_* /
+ * font_modern_*.
+ *
+ * Consequence: `&font_small` is not an address constant any more; it cannot
+ * initialise a static. Store the pointer at run time.
+ */
+extern const font_t font_classic_small;    /* 12 px - status bars, labels   */
+extern const font_t font_classic_medium;   /* 16 px - general UI text       */
+extern const font_t font_classic_large;    /* 24 px - labels, measurements  */
+extern const font_t font_classic_xlarge;   /* 39 px - DMM main reading (digits subset) */
+extern const font_t font_modern_small;
+extern const font_t font_modern_medium;
+extern const font_t font_modern_large;
+extern const font_t font_modern_xlarge;    /* same 25-char digits subset as Classic */
+
+/* Family ids are PERSISTED (device_config_t.display_font): 0 must stay
+ * Classic, the look of every record written before the field existed. */
+typedef enum {
+    FONT_FAMILY_CLASSIC = 0,
+    FONT_FAMILY_MODERN,
+    FONT_FAMILY_COUNT
+} font_family_id_t;
+
+typedef struct {
+    const font_t *small;
+    const font_t *medium;
+    const font_t *large;
+    const font_t *xlarge;
+    const char   *name;      /* Menu > Display > Font value label */
+} font_family_t;
+
+/* font_family.c (flash). */
+extern const font_family_t font_family_table[FONT_FAMILY_COUNT];
+/* ui_style.c (RAM); always < FONT_FAMILY_COUNT (font_family_set clamps). */
+extern uint8_t font_family_current;
+
+#define font_small  (*font_family_table[font_family_current].small)
+#define font_medium (*font_family_table[font_family_current].medium)
+#define font_large  (*font_family_table[font_family_current].large)
+#define font_xlarge (*font_family_table[font_family_current].xlarge)
+
+/* Select the active family; an id out of range selects Classic (ui_style.c). */
+void font_family_set(uint8_t id);
+uint8_t font_family_get(void);
+/* Any family's descriptor (NULL out of range) and display name ("?"). */
+const font_family_t *font_family_by_id(uint8_t id);
+const char *font_family_name(uint8_t id);
 
 /* ========================================================================
  * Rendering functions

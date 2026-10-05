@@ -30,6 +30,8 @@ extern void system_clock_config(void);
 #include "input_handler.h"
 #include "system_ctl.h"
 #include "theme.h"
+#include "icons.h"      /* icons_enabled(): a redraw-epoch term */
+#include "font.h"       /* font_family_get(): a redraw-epoch term */
 #include "math_channel.h"
 #include "component_test.h"
 #include "persistence.h"
@@ -354,7 +356,9 @@ static uint32_t g_info_bar_epoch;
 static uint32_t info_bar_epoch(void)
 {
     uint32_t h = REDRAW_EPOCH_SEED;
-    h = redraw_epoch_mix(h, (uint32_t)current_mode | ((uint32_t)theme_get_id() << 8));
+    h = redraw_epoch_mix(h, (uint32_t)current_mode | ((uint32_t)theme_get_id() << 8)
+                            | ((uint32_t)font_family_get() << 16)
+                            | ((uint32_t)icons_enabled() << 24));
     /* The hint strip (UX piece 2) is a string literal chosen from the mode,
      * view, arrow owner, run state, cursor and menu row — its address is an
      * exact term for all of that. */
@@ -399,7 +403,9 @@ static uint32_t scope_ui_epoch(const scope_state_t *s)
 {
     uint32_t h = REDRAW_EPOCH_SEED;
 
-    h = redraw_epoch_mix(h, (uint32_t)theme_get_id());
+    /* Theme, font family and icons: Menu > Display (the look of every item). */
+    h = redraw_epoch_mix(h, (uint32_t)theme_get_id() | ((uint32_t)font_family_get() << 8)
+                            | ((uint32_t)icons_enabled() << 16));
     h = redraw_epoch_mix(h, (uint32_t)active_channel);
     h = redraw_epoch_mix(h, (uint32_t)s->timebase_idx
                             | ((uint32_t)s->running << 8));
@@ -468,7 +474,9 @@ static uint32_t siggen_ui_epoch(void)
     uint32_t h = REDRAW_EPOCH_SEED;
     const siggen_config_t *c = siggen_get_config();
 
-    h = redraw_epoch_mix(h, (uint32_t)theme_get_id());
+    /* Theme, font family and icons: Menu > Display (the look of every item). */
+    h = redraw_epoch_mix(h, (uint32_t)theme_get_id() | ((uint32_t)font_family_get() << 8)
+                            | ((uint32_t)icons_enabled() << 16));
     if (c == NULL) return h;
 
     h = redraw_epoch_mix(h, (uint32_t)c->waveform

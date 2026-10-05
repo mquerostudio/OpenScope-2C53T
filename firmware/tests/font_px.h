@@ -8,6 +8,7 @@
 #define TEST_FONT_PX_H
 
 #include <stdint.h>
+#include <stdio.h>
 #include "font.h"
 
 static inline unsigned font_px(const char *str, const font_t *f)
@@ -19,6 +20,27 @@ static inline unsigned font_px(const char *str, const font_t *f)
         w += (idx != 0xFF && idx < f->num_glyphs) ? f->advances[idx] : f->height / 3u;
     }
     return w;
+}
+
+/*
+ * Run a test body once per font family (Menu > Display > Font, 2026-10-05).
+ * `font_small` & co. are macros over the active family (font.h), so every
+ * width the body measures -- through font_px(), a local copy of the sum, or
+ * the production code's own font_string_width() -- is measured in Classic
+ * and then in Modern: a string that fits only one family fails. Leaves the
+ * Classic family active. Returns non-zero if any pass returned non-zero.
+ */
+static inline int font_test_each_family(int (*body)(void))
+{
+    int rc = 0;
+    for (uint8_t fam = 0; fam < FONT_FAMILY_COUNT; fam++) {
+        font_family_set(fam);
+        printf("\n##### font family: %s #####\n", font_family_name(fam));
+        if (body() != 0)
+            rc = 1;
+    }
+    font_family_set(FONT_FAMILY_CLASSIC);
+    return rc;
 }
 
 #endif

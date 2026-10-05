@@ -6,6 +6,7 @@
 #include "lcd.h"
 #include "font.h"
 #include "theme.h"
+#include "icons.h"
 #include "scope_state.h"
 #include "scope_cal.h"
 #include "scope_timebase.h"
@@ -29,6 +30,98 @@
 /* Track whether status bar has been drawn once (first draw needs full clear) */
 static uint8_t status_bar_drawn = 0;
 
+/*
+ * Battery with icons (Menu > Display > Icons): everything right-aligned to
+ * SB_BATT_RIGHT inside one box that is cleared first, so a shorter state
+ * leaves no ghost of a longer one. The box is the widest of the three states
+ * (scope_readout.h; tests/test_icons.c keeps it clear of "2C53T").
+ *   normal    [battery, filled to the level][gap]"85"  (level colour)
+ *   charging  [bolt][gap][battery outline]              (success)
+ *   critical  [warning][gap]"LOW", flashing             (warning) -- the word
+ *             stays: a warning sign alone does not say what is low.
+ */
+static uint16_t s_batt_key = 0xFFFFu;   /* what the icon battery shows now */
+
+static void draw_battery_icons(const theme_t *th)
+{
+    /* Repaint only on a change (the box is cleared first, so an unchanged
+     * repaint every second would blink): state, level, flash phase. */
+    const uint16_t key = battery_is_critical() ? (uint16_t)(0x200u | (uptime_seconds & 1u))
+                       : battery_is_charging() ? 0x100u : (uint16_t)battery_percent();
+    if (key == s_batt_key)
+        return;
+    s_batt_key = key;
+    const uint16_t bg = th->status_bar_bg;
+    const uint16_t h = font_small.height;
+    const uint16_t gap = SB_ICON_GAP;
+    const uint16_t wb = icon_width(ICON_BATTERY);
+    uint16_t box = (uint16_t)(wb + gap + font_string_width(SB_BATT_ICON_TEXT, &font_small));
+    const uint16_t box_chg = (uint16_t)(icon_width(ICON_BOLT) + gap + wb);
+    const uint16_t box_low = (uint16_t)(icon_width(ICON_WARNING) + gap +
+                                        font_string_width("LOW", &font_small));
+    if (box_chg > box) box = box_chg;
+    if (box_low > box) box = box_low;
+    lcd_fill_rect((uint16_t)(SB_BATT_RIGHT - box), 2, box, h, bg);
+
+    if (battery_is_critical()) {
+        const uint16_t c = (uptime_seconds & 1) ? th->warning : bg;
+        const uint16_t tw = font_string_width("LOW", &font_small);
+        font_draw_string_right(SB_BATT_RIGHT, 2, "LOW", c, bg, &font_small);
+        (void)icon_draw((uint16_t)(SB_BATT_RIGHT - tw - gap - icon_width(ICON_WARNING)), 2, h,
+                        ICON_WARNING, c, bg);
+        return;
+    }
+    if (battery_is_charging()) {
+        const uint16_t xb = (uint16_t)(SB_BATT_RIGHT - wb);
+        (void)icon_draw(xb, 2, h, ICON_BATTERY, th->success, bg);
+        (void)icon_draw((uint16_t)(xb - gap - icon_width(ICON_BOLT)), 2, h, ICON_BOLT,
+                        th->success, bg);
+        return;
+    }
+    const uint8_t pct = battery_percent();
+    const uint16_t col = (pct <= 15) ? th->warning : (pct <= 30) ? th->caution : th->success;
+    char buf[8];
+    snprintf(buf, sizeof(buf), "%u", (unsigned)pct);
+    const uint16_t tw = font_string_width(buf, &font_small);
+    font_draw_string_right(SB_BATT_RIGHT, 2, buf, col, bg, &font_small);
+    const uint16_t xb = (uint16_t)(SB_BATT_RIGHT - tw - gap - wb);
+    (void)icon_draw(xb, 2, h, ICON_BATTERY, col, bg);
+    /* The level: the icon's 10x6 inside (columns 1..10, rows 1..6 of the
+     * 14x8 bitmap) less a 1-px margin = 8 columns x 4 rows, filled from the
+     * left in proportion, at least one column above 0 %. */
+    const uint16_t top = (uint16_t)(2u + (h - icon_table[ICON_BATTERY].h) / 2u);
+    uint16_t fill = (uint16_t)((pct * 8u + 50u) / 100u);
+    if (fill == 0u && pct > 0u) fill = 1u;
+    if (fill > 8u) fill = 8u;
+    if (fill)
+        lcd_fill_rect((uint16_t)(xb + 2u), (uint16_t)(top + 2u), fill, 4u, col);
+}
+
+/* A top-bar tag in its fixed box [right - box_w, right): the text or the
+ * icon right-aligned, opaque, the rest of the box filled -- every pixel of the
+ * box written once with its final colour, so the 1 s repaint does not blink;
+ * when `on` is false the box is cleared. */
+static void sb_tag(uint16_t right, uint16_t box_w, bool on, bool icons, icon_id_t icon,
+                   const char *text, uint16_t fg, const theme_t *th)
+{
+    const uint16_t bg = th->status_bar_bg;
+    const uint16_t h = font_small.height;
+    if (!on) {
+        lcd_fill_rect((uint16_t)(right - box_w), 2, box_w, h, bg);
+        return;
+    }
+    uint16_t w;
+    if (icons) {
+        w = icon_width(icon);
+        (void)icon_draw((uint16_t)(right - w), 2, (uint8_t)h, icon, fg, bg);
+    } else {
+        w = font_string_width(text, &font_small);
+        font_draw_string_right(right, 2, text, fg, bg, &font_small);
+    }
+    if (box_w > w)
+        lcd_fill_rect((uint16_t)(right - box_w), 2, (uint16_t)(box_w - w), h, bg);
+}
+
 /* Draw the top status bar */
 void draw_status_bar(void)
 {
@@ -37,6 +130,7 @@ void draw_status_bar(void)
     /* Full clear only on first draw or mode change */
     if (!status_bar_drawn) {
         lcd_fill_rect(0, 0, LCD_WIDTH, 16, th->status_bar_bg);
+        s_batt_key = 0xFFFFu;   /* the icon battery repaints on the new bar */
         /* Title in primary text, model in secondary: neither names a
          * channel, so neither borrows a trace colour (it was CH2 cyan). */
         font_draw_string(4, 2, "OpenScope", th->text_primary, th->status_bar_bg, &font_small);
@@ -51,14 +145,13 @@ void draw_status_bar(void)
      * Left of the model name, where no mode name reaches (host test); the
      * 1 s status tick repaints it, so it follows a plug or unplug within 1 s.
      * Opaque text over its own fixed box, so clearing it leaves no ghost. */
+    const bool icons = icons_enabled();
     {
-        const uint16_t pw = font_string_width(SB_PC_TEXT, &font_small);
+        /* Box = the wider of "PC" and its icon in both modes (sb_box_w). */
+        const uint16_t pw = sb_box_w(font_string_width(SB_PC_TEXT, &font_small),
+                                     icon_width(ICON_PC));
         const uint16_t pr = scope_rd_pc_right(font_string_width("2C53T", &font_small));
-        if (usb_debug_connected())
-            font_draw_string_right(pr, 2, SB_PC_TEXT, th->highlight, th->status_bar_bg,
-                                   &font_small);
-        else
-            lcd_fill_rect((uint16_t)(pr - pw), 2, pw, font_small.height, th->status_bar_bg);
+        sb_tag(pr, pw, usb_debug_connected(), icons, ICON_PC, SB_PC_TEXT, th->highlight, th);
     }
 
     /* "GEN" while the generator drives DAC2/PA5 (dac_output_is_running(),
@@ -70,14 +163,12 @@ void draw_status_bar(void)
      * mode name, PC and the model); opaque text or a clear, so no ghost; the
      * 1 s status tick repaints it, so it follows OK within 1 s. */
     {
-        const uint16_t gw = font_string_width(SB_GEN_TEXT, &font_small);
+        const uint16_t gw = sb_box_w(font_string_width(SB_GEN_TEXT, &font_small),
+                                     icon_width(ICON_GEN));
         const uint16_t gr = scope_rd_gen_right(font_string_width("2C53T", &font_small),
-                                               font_string_width(SB_PC_TEXT, &font_small));
-        if (dac_output_is_running())
-            font_draw_string_right(gr, 2, SB_GEN_TEXT, th->caution, th->status_bar_bg,
-                                   &font_small);
-        else
-            lcd_fill_rect((uint16_t)(gr - gw), 2, gw, font_small.height, th->status_bar_bg);
+                                               sb_box_w(font_string_width(SB_PC_TEXT, &font_small),
+                                                        icon_width(ICON_PC)));
+        sb_tag(gr, gw, dac_output_is_running(), icons, ICON_GEN, SB_GEN_TEXT, th->caution, th);
     }
 
     /* Mode indicator (pad to fixed width to overwrite old text). Highlight,
@@ -87,7 +178,9 @@ void draw_status_bar(void)
                      th->highlight, th->status_bar_bg, &font_small);
 
     /* Battery status */
-    {
+    if (icons) {
+        draw_battery_icons(th);
+    } else {
         char buf[12];
         if (battery_is_critical()) {
             /* Flash LOW warning — alternates red/dark each second */
@@ -235,18 +328,44 @@ const char *ui_hint_now(void)
  * 2026-10-05; it used to be inverted in the item's own colour, so the
  * marker changed colour with whatever owned the arrows). Returns the x
  * after it. */
+static uint16_t bar_item_icon(uint16_t x, const char *text, icon_id_t before,
+                              icon_id_t after, uint16_t col, bool boxed, const theme_t *th);
+
 static uint16_t bar_item(uint16_t x, const char *text, uint16_t col, bool boxed,
                          const theme_t *th)
 {
+    return bar_item_icon(x, text, ICON_COUNT, ICON_COUNT, col, boxed, th);
+}
+
+/* Width an icon adds to a state-line item: the icon and its gap; 0 for
+ * ICON_COUNT (none). */
+static uint16_t icon_extra(icon_id_t id)
+{
+    return (id < ICON_COUNT) ? (uint16_t)(icon_width(id) + SB_ICON_GAP) : 0u;
+}
+
+/* bar_item() with an optional icon before and/or after the text (ICON_COUNT =
+ * none; Menu > Display > Icons). Same box, same colours: the icon is drawn
+ * transparently in the item's text colour over the box just painted. */
+static uint16_t bar_item_icon(uint16_t x, const char *text, icon_id_t before,
+                              icon_id_t after, uint16_t col, bool boxed, const theme_t *th)
+{
     const uint16_t ib = th->status_bar_bg;
-    const uint16_t w = font_string_width(text, &font_small);
-    if (boxed) {
+    const uint16_t w = (uint16_t)(font_string_width(text, &font_small) + icon_extra(before) +
+                                  icon_extra(after));
+    const uint16_t fg = boxed ? th->accent_text : col;
+    const uint16_t bg = boxed ? th->accent : ib;
+    if (boxed)
         lcd_fill_rect(x, SCOPE_BAR_TOP + 1, (uint16_t)(w + 6), 13, th->accent);
-        font_draw_string((uint16_t)(x + 3), SCOPE_BAR_STATE_Y, text, th->accent_text, th->accent,
-                         &font_small);
-    } else {
-        font_draw_string((uint16_t)(x + 3), SCOPE_BAR_STATE_Y, text, col, ib, &font_small);
+    uint16_t cx = (uint16_t)(x + 3);
+    if (before < ICON_COUNT) {
+        (void)icon_draw(cx, SCOPE_BAR_STATE_Y, (uint8_t)font_small.height, before, fg, bg);
+        cx = (uint16_t)(cx + icon_extra(before));
     }
+    cx = (uint16_t)(cx + font_draw_string(cx, SCOPE_BAR_STATE_Y, text, fg, bg, &font_small));
+    if (after < ICON_COUNT)
+        (void)icon_draw((uint16_t)(cx + SB_ICON_GAP), SCOPE_BAR_STATE_Y,
+                        (uint8_t)font_small.height, after, fg, bg);
     return (uint16_t)(x + w + 8);
 }
 
@@ -279,19 +398,36 @@ static void draw_scope_time_bar(const theme_t *th)
      * STOP first (it stays on the trace and in the hint strip), then the short
      * "1:" prefix. Host-tested over every label combination.
      */
+    /* Icons (Menu > Display > Icons): the coupling becomes an icon after the
+     * channel's V/div -- AC and DC both, DC being the one the text omits --
+     * the edge an icon after the trigger mode, STOP gets a square before
+     * the word. The fit below is computed with the icons' widths. */
+    const bool icons = icons_enabled();
     char it_long[2][SCOPE_RD_ITEM_MAX], it_short[2][SCOPE_RD_ITEM_MAX];
     char tr[SCOPE_RD_ITEM_MAX], hb[SCOPE_RD_ITEM_MAX];
+    icon_id_t coup_icon[2] = { ICON_COUNT, ICON_COUNT };
     for (uint8_t ch = 1; ch <= 2; ch++) {
         const channel_state_t *cs = (ch == 1) ? &ss->ch1 : &ss->ch2;
         char vd[12];
         scope_cal_range_label(ch, cs->vdiv_idx, vd, sizeof(vd));
         const bool ac = (cs->coupling == COUPLING_AC);
-        scope_rd_channel_item(ch, cs->enabled, vd, ac, true,  it_long[ch - 1], SCOPE_RD_ITEM_MAX);
-        scope_rd_channel_item(ch, cs->enabled, vd, ac, false, it_short[ch - 1], SCOPE_RD_ITEM_MAX);
+        if (icons && cs->enabled)
+            coup_icon[ch - 1] = ac ? ICON_COUPLING_AC : ICON_COUPLING_DC;
+        scope_rd_channel_item(ch, cs->enabled, vd, ac && !icons, true,  it_long[ch - 1],
+                              SCOPE_RD_ITEM_MAX);
+        scope_rd_channel_item(ch, cs->enabled, vd, ac && !icons, false, it_short[ch - 1],
+                              SCOPE_RD_ITEM_MAX);
     }
-    /* Trigger mode and edge ('^' rising, 'v' falling: font_small is ASCII). */
-    snprintf(tr, sizeof(tr), "%s %c", trigger_mode_labels[ss->trigger.mode],
-             (ss->trigger.edge == TRIG_FALLING) ? 'v' : '^');
+    /* Trigger mode and edge ('^' rising, 'v' falling: font_small is ASCII;
+     * with icons, the edge icon after the mode). */
+    const icon_id_t edge_icon = !icons ? ICON_COUNT
+                              : (ss->trigger.edge == TRIG_FALLING) ? ICON_EDGE_FALL : ICON_EDGE_RISE;
+    if (icons)
+        snprintf(tr, sizeof(tr), "%s", trigger_mode_labels[ss->trigger.mode]);
+    else
+        snprintf(tr, sizeof(tr), "%s %c", trigger_mode_labels[ss->trigger.mode],
+                 (ss->trigger.edge == TRIG_FALLING) ? 'v' : '^');
+    const icon_id_t stop_icon = icons ? ICON_STOP : ICON_COUNT;
     /* Timebase, DERIVED from the measured sample rate and the renderer's 32
      * samples per division (scope_timebase.h); "--" with no measured rate. */
     /* In STOP the arrows zoom and pan the frozen record (piece 6): H= is
@@ -312,25 +448,29 @@ static void draw_scope_time_bar(const theme_t *th)
     scope_rd_bar_in_t fin;
     fin.lcd_w = LCD_WIDTH;
     for (int i = 0; i < 2; i++) {
-        fin.ch_long[i]  = font_string_width(it_long[i], &font_small);
-        fin.ch_short[i] = font_string_width(it_short[i], &font_small);
+        fin.ch_long[i]  = (uint16_t)(font_string_width(it_long[i], &font_small) +
+                                     icon_extra(coup_icon[i]));
+        fin.ch_short[i] = (uint16_t)(font_string_width(it_short[i], &font_small) +
+                                     icon_extra(coup_icon[i]));
     }
-    fin.trig = font_string_width(tr, &font_small);
-    fin.stop = ss->running ? 0u : font_string_width("STOP", &font_small);
+    fin.trig = (uint16_t)(font_string_width(tr, &font_small) + icon_extra(edge_icon));
+    fin.stop = ss->running ? 0u : (uint16_t)(font_string_width("STOP", &font_small) +
+                                             icon_extra(stop_icon));
     fin.h    = font_string_width(hb, &font_small);
     const scope_rd_bar_fit_t fit = scope_rd_bar_fit(&fin);
 
     for (uint8_t ch = 1; ch <= 2; ch++) {
         const channel_state_t *cs = (ch == 1) ? &ss->ch1 : &ss->ch2;
         const uint16_t col = cs->enabled ? ((ch == 1) ? th->ch1 : th->ch2) : th->text_secondary;
-        x = bar_item(x, fit.long_prefix ? it_long[ch - 1] : it_short[ch - 1], col,
-                     base && !stop_view && active_channel == (uint8_t)(ch - 1u), th);
+        x = bar_item_icon(x, fit.long_prefix ? it_long[ch - 1] : it_short[ch - 1],
+                          ICON_COUNT, coup_icon[ch - 1], col,
+                          base && !stop_view && active_channel == (uint8_t)(ch - 1u), th);
     }
     /* Boxed while TRIGGER owns the arrows. */
-    x = bar_item(x, tr, th->trigger, focus == SCOPE_FOCUS_TRIGGER, th);
+    x = bar_item_icon(x, tr, ICON_COUNT, edge_icon, th->trigger, focus == SCOPE_FOCUS_TRIGGER, th);
     /* STOP, when the fit kept it (bar_fit's rung 0). */
     if (fit.stop)
-        x = bar_item(x, "STOP", th->warning, false, th);
+        x = bar_item_icon(x, "STOP", stop_icon, ICON_COUNT, th->warning, false, th);
     /* H=, right-aligned; boxed in the base state, where LEFT/RIGHT change it. */
     (void)bar_item((uint16_t)(LCD_WIDTH - fin.h - 8), hb, th->text_primary, base, th);
     (void)x;

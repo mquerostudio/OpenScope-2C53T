@@ -53,7 +53,7 @@ FW = REPO / "firmware"
 
 BASE_CFLAGS = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-O1"]
 MUTANT_CFLAGS = ["-std=c11", "-Wall", "-Wextra", "-O1"]   # a mutant may leave an unused name
-INCLUDES = ("src/util", "src/drivers", "src/ui", "src/dsp", "tests")
+INCLUDES = ("src/util", "src/drivers", "src/ui", "src/dsp", "src/fonts", "tests")
 
 
 @dataclass(frozen=True)
@@ -78,6 +78,8 @@ SETTINGS_RESET_SRCS = (
     "src/dsp/signal_gen.c",
     "src/dsp/siggen_plan.c",
     "tests/fake_dac_output.c",
+    # display_font / display_icons (Menu > Display > Font, Icons) since 2026-10-05
+    "src/ui/ui_style.c",
 )
 
 SUITES = {

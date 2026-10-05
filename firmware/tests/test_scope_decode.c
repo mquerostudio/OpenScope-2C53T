@@ -37,7 +37,6 @@
 #include <stdio.h>
 #include <string.h>
 
-extern const font_t font_small;
 
 static int failures = 0;
 static int checks = 0;
@@ -397,7 +396,8 @@ static void check_pool(void)
     printf("   sdec_work_t %u B of %u\n", (unsigned)sizeof(sdec_work_t), (unsigned)SHMEM_NEED_DECODE);
 }
 
-int main(void)
+/* Body of the test, run once per font family (main below). */
+static int test_body(void)
 {
     printf("test_scope_decode: decode of the frozen record (UX piece 21, synthetic)\n");
     check_uart();
@@ -412,4 +412,9 @@ int main(void)
     }
     printf("test_scope_decode: all %d checks passed\n", checks);
     return 0;
+}
+
+int main(void)
+{
+    return font_test_each_family(test_body);
 }

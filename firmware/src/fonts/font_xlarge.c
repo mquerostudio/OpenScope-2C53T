@@ -1,4 +1,4 @@
-/* Auto-generated font: font_xlarge
+/* Auto-generated font: font_xlarge (exported as font_classic_xlarge since 2026-10-05: the Classic family, font_family.c)
  * Source: Menlo.ttc, 48px
  * Height: 39px, 25 glyphs
  * Generator: scripts/generate_font.py
@@ -1058,7 +1058,7 @@ static const uint8_t font_xlarge_charmap[91] = {
     255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 21, 
 };
 
-const font_t font_xlarge = {
+const font_t font_classic_xlarge = {
     .height     = 39,
     .first_char = 32,  /* ' ' */
     .last_char  = 122,  /* 'z' */

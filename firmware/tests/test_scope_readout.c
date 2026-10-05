@@ -32,6 +32,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "icons.h"     /* Menu > Display > Icons: the state line with icons */
 #include "font_px.h"
 #include "scope_readout.h"
 #include "scope_state.h"
@@ -41,7 +42,6 @@
 #include "scope_why.h"
 #include "scope_stopview.h"
 
-extern const font_t font_small, font_large;
 
 static int checks = 0, failed = 0;
 
@@ -298,7 +298,13 @@ static void check_counter(void)
 
 typedef struct { uint16_t l, s; } chw_t;
 
-static int bar_misfits(bool with_short_rung, bool report, unsigned *rungs)
+/* With `icons` the items are drawn as status_bar.c draws them with Menu >
+ * Display > Icons on: the coupling (AC or DC) an icon after the V/div
+ * instead of " AC", the edge an icon after the mode, a square before STOP;
+ * each icon costs its width + SB_ICON_GAP. */
+static uint16_t icon_cost(icon_id_t id) { return (uint16_t)(icon_width(id) + SB_ICON_GAP); }
+
+static int bar_misfits_ex(bool with_short_rung, bool report, unsigned *rungs, bool icons)
 {
     /* every channel item, per channel */
     static chw_t items[2][VDIV_COUNT * 2 * 2 + 1];
@@ -309,9 +315,11 @@ static int bar_misfits(bool with_short_rung, bool report, unsigned *rungs)
             for (int p = 0; p < 2; p++)
                 for (int ac = 0; ac < 2; ac++) {
                     scope_probe_range_label((uint8_t)ch, (uint8_t)r, (probe_t)p, vd, sizeof vd);
-                    scope_rd_channel_item((uint8_t)ch, true, vd, ac, true, a, sizeof a);
-                    scope_rd_channel_item((uint8_t)ch, true, vd, ac, false, b, sizeof b);
-                    items[ch - 1][nitems[ch - 1]++] = (chw_t){ ws(a), ws(b) };
+                    scope_rd_channel_item((uint8_t)ch, true, vd, ac && !icons, true, a, sizeof a);
+                    scope_rd_channel_item((uint8_t)ch, true, vd, ac && !icons, false, b, sizeof b);
+                    const uint16_t ic = icons ? icon_cost(ac ? ICON_COUPLING_AC : ICON_COUPLING_DC) : 0u;
+                    items[ch - 1][nitems[ch - 1]++] = (chw_t){ (uint16_t)(ws(a) + ic),
+                                                               (uint16_t)(ws(b) + ic) };
                 }
         scope_rd_channel_item((uint8_t)ch, false, NULL, false, true, a, sizeof a);
         scope_rd_channel_item((uint8_t)ch, false, NULL, false, false, b, sizeof b);
@@ -323,8 +331,13 @@ static int bar_misfits(bool with_short_rung, bool report, unsigned *rungs)
     int nt = 0;
     for (int m = 0; m < TRIG_COUNT; m++)
         for (int e = 0; e < TRIG_EDGE_COUNT; e++) {
-            snprintf(a, sizeof a, "%s %c", trigger_mode_labels[m], e ? 'v' : '^');
-            trig[nt++] = ws(a);
+            if (icons) {
+                snprintf(a, sizeof a, "%s", trigger_mode_labels[m]);
+                trig[nt++] = (uint16_t)(ws(a) + icon_cost(e ? ICON_EDGE_FALL : ICON_EDGE_RISE));
+            } else {
+                snprintf(a, sizeof a, "%s %c", trigger_mode_labels[m], e ? 'v' : '^');
+                trig[nt++] = ws(a);
+            }
         }
     for (int c = 0; c < TIMEBASE_COUNT; c++) {
         scope_timebase_label((uint8_t)c, vd, sizeof vd);
@@ -348,7 +361,7 @@ static int bar_misfits(bool with_short_rung, bool report, unsigned *rungs)
                         in.ch_long[0] = items[0][i].l; in.ch_short[0] = items[0][i].s;
                         in.ch_long[1] = items[1][j].l; in.ch_short[1] = items[1][j].s;
                         in.trig = trig[t];
-                        in.stop = run ? 0u : ws("STOP");
+                        in.stop = run ? 0u : (uint16_t)(ws("STOP") + (icons ? icon_cost(ICON_STOP) : 0u));
                         in.h = hw[c][run ? 0 : 1];
                         if (!with_short_rung) { in.ch_short[0] = in.ch_long[0]; in.ch_short[1] = in.ch_long[1]; }
                         scope_rd_bar_fit_t f = scope_rd_bar_fit(&in);
@@ -372,6 +385,11 @@ static int bar_misfits(bool with_short_rung, bool report, unsigned *rungs)
     return bad;
 }
 
+static int bar_misfits(bool with_short_rung, bool report, unsigned *rungs)
+{
+    return bar_misfits_ex(with_short_rung, report, rungs, false);
+}
+
 static void check_state_line(void)
 {
     printf("5. state line fits for every label combination\n");
@@ -380,6 +398,13 @@ static void check_state_line(void)
     CHECK(bad == 0, "%d combinations overflow", bad);
     printf("   rungs taken: full %u, without STOP %u, short prefix %u\n", rungs[0], rungs[1], rungs[2]);
     CHECK(rungs[2] > 0, "the short rung is never needed? (AC worst case should need it)");
+    unsigned irungs[3] = { 0, 0, 0 };
+    int ibad = bar_misfits_ex(true, true, irungs, true);
+    CHECK(ibad == 0, "with icons: %d combinations overflow", ibad);
+    printf("   with icons, rungs taken: full %u, without STOP %u, short prefix %u\n",
+           irungs[0], irungs[1], irungs[2]);
+    int n4i = bar_misfits_ex(false, false, NULL, true);
+    CHECK(n4i > 0, "N4 with icons: a line without the short rung fitted everywhere -- blind");
     int n4 = bar_misfits(false, false, NULL);
     CHECK(n4 > 0, "N4: a line without the short rung fitted everywhere -- check is blind");
     printf("   N4 no short-prefix rung: %d overflows (caught)\n", n4);
@@ -408,7 +433,7 @@ static void check_pc(void)
     /* [l, r) spans with a 4-px margin */
 #define CLEAR_OF(l1, r1, l2, r2) ((r1) + 4u <= (l2) || (r2) + 4u <= (l1))
     const uint16_t pr = scope_rd_pc_right(wm);
-    const uint16_t pl = (uint16_t)(pr - ws(SB_PC_TEXT));
+    const uint16_t pl = (uint16_t)(pr - sb_box_w(ws(SB_PC_TEXT), icon_width(ICON_PC)));
     CHECK(CLEAR_OF(pl, pr, SB_MODE_X, mode_end), "PC [%u,%u) runs into the mode name [%u,%u)",
           pl, pr, SB_MODE_X, mode_end);
     CHECK(CLEAR_OF(pl, pr, model_l, SB_MODEL_RIGHT), "PC [%u,%u) runs into 2C53T [%u,%u)",
@@ -419,11 +444,28 @@ static void check_pc(void)
     CHECK(!CLEAR_OF(n5l, n5r, model_l, SB_MODEL_RIGHT), "N5: overlap with 2C53T not detected");
     /* and the battery text never reaches back to the model name */
     CHECK(SB_BATT_RIGHT - ws(" LOW") > SB_MODEL_RIGHT, "battery text overlaps 2C53T");
+    /* ... nor with icons (status_bar.c draw_battery_icons: the widest of its
+     * three states), with the same 4-px margin. */
+    {
+        uint16_t box = (uint16_t)(icon_width(ICON_BATTERY) + SB_ICON_GAP + ws(SB_BATT_ICON_TEXT));
+        const uint16_t chg = (uint16_t)(icon_width(ICON_BOLT) + SB_ICON_GAP + icon_width(ICON_BATTERY));
+        const uint16_t low = (uint16_t)(icon_width(ICON_WARNING) + SB_ICON_GAP + ws("LOW"));
+        if (chg > box) box = chg;
+        if (low > box) box = low;
+        printf("   icon battery box [%u,%u)\n", SB_BATT_RIGHT - box, SB_BATT_RIGHT);
+        CHECK(CLEAR_OF((unsigned)(SB_BATT_RIGHT - box), SB_BATT_RIGHT, model_l, SB_MODEL_RIGHT),
+              "icon battery box [%u,%u) runs into 2C53T", SB_BATT_RIGHT - box, SB_BATT_RIGHT);
+        /* N8: the same box with a '%' sign (what the text mode prints) must
+         * be caught: that is why the icon mode drops it. */
+        const uint16_t pbox = (uint16_t)(icon_width(ICON_BATTERY) + SB_ICON_GAP + ws("100%"));
+        CHECK(!CLEAR_OF((unsigned)(SB_BATT_RIGHT - pbox), SB_BATT_RIGHT, model_l, SB_MODEL_RIGHT),
+              "N8: icon + \"100%%\" overlapping 2C53T not detected");
+    }
 
     /* GEN (the generator drives PA5, any mode): its own box, left of PC,
      * clear of the widest mode name, of PC and of the model name. */
-    const uint16_t gr = scope_rd_gen_right(wm, ws(SB_PC_TEXT));
-    const uint16_t gl = (uint16_t)(gr - ws(SB_GEN_TEXT));
+    const uint16_t gr = scope_rd_gen_right(wm, sb_box_w(ws(SB_PC_TEXT), icon_width(ICON_PC)));
+    const uint16_t gl = (uint16_t)(gr - sb_box_w(ws(SB_GEN_TEXT), icon_width(ICON_GEN)));
     printf("   mode name ends %u, GEN [%u,%u), PC [%u,%u), 2C53T [%u,%u)\n",
            mode_end, gl, gr, pl, pr, model_l, SB_MODEL_RIGHT);
     CHECK(gr > gl && gl > SB_MODE_X, "GEN box [%u,%u) is degenerate", gl, gr);
@@ -440,7 +482,8 @@ static void check_pc(void)
     CHECK(!CLEAR_OF(n7l, n7r, SB_MODE_X, mode_end), "N7: GEN touching the mode name not detected");
 }
 
-int main(void)
+/* Body of the test, run once per font family (main below). */
+static int test_body(void)
 {
     printf("scope_readout -- badge text, why-not, counter, state line, PC\n");
     printf("================================================================\n");
@@ -457,4 +500,9 @@ int main(void)
     }
     printf("FAIL -- %d of %d checks failed\n", failed, checks);
     return 1;
+}
+
+int main(void)
+{
+    return font_test_each_family(test_body);
 }

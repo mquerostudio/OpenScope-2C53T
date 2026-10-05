@@ -32,6 +32,7 @@
 #include "lcd.h"
 #include "font.h"
 #include "theme.h"
+#include "icons.h"
 #include "meter_data.h"
 #include "fpga.h"
 #include "meter_voltage_wave.h"
@@ -1544,12 +1545,29 @@ void meter_toggle_hold(void)
  * ═══════════════════════════════════════════════════════════════════ */
 
 /* One indicator box in the small font; returns the next free x. */
+static uint16_t draw_tag_icon(uint16_t x, uint16_t y, const char *text,
+                              uint16_t fg, uint16_t bg, icon_id_t icon);
+
 static uint16_t draw_tag(uint16_t x, uint16_t y, const char *text,
                          uint16_t fg, uint16_t bg)
 {
-    uint16_t w = (uint16_t)(font_string_width(text, &font_small) + 4U);
+    return draw_tag_icon(x, y, text, fg, bg, ICON_COUNT);
+}
+
+/* draw_tag() with an icon before the text when Menu > Display > Icons is On
+ * (ICON_COUNT = none). The word stays: a padlock alone could be read as a
+ * locked range, a warning sign alone says nothing about what is wrong. */
+static uint16_t draw_tag_icon(uint16_t x, uint16_t y, const char *text,
+                              uint16_t fg, uint16_t bg, icon_id_t icon)
+{
+    const bool ic = (icon < ICON_COUNT) && icons_enabled();
+    const uint16_t iw = ic ? (uint16_t)(icon_width(icon) + 2U) : 0U;
+    uint16_t w = (uint16_t)(font_string_width(text, &font_small) + 4U + iw);
     lcd_fill_rect(x, y, w, 13, bg);
-    font_draw_string(x + 2, y + 1, text, fg, bg, &font_small);
+    if (ic)
+        (void)icon_draw((uint16_t)(x + 2), (uint16_t)(y + 1), (uint8_t)font_small.height,
+                        icon, fg, fg);
+    font_draw_string((uint16_t)(x + 2 + iw), y + 1, text, fg, bg, &font_small);
     return (uint16_t)(x + w + 4U);
 }
 
@@ -1592,7 +1610,7 @@ static void draw_meter_indicators(const theme_t *th, uint8_t mode,
          * `background`, theme.h). Waiting: a quiet panel tag. It used to be
          * `background` on grid_center, unreadable in the red theme. */
         if (meter_hold_locked)
-            x = draw_tag(x, y, "HOLD", th->background, th->warning);
+            x = draw_tag_icon(x, y, "HOLD", th->background, th->warning, ICON_LOCK);
         else
             x = draw_tag(x, y, "hold", th->text_secondary, th->panel_bg);
     }
@@ -1604,7 +1622,7 @@ static void draw_meter_indicators(const theme_t *th, uint8_t mode,
 
     const char *tag = meter_ui_submode_tag(mode);
     if (tag[0] != '\0') {
-        x = draw_tag(x, y, tag, th->background, th->warning);
+        x = draw_tag_icon(x, y, tag, th->background, th->warning, ICON_WARNING);
     }
 
     const char *banner = meter_autoselect_is_running() ? "AUTO SCAN" :

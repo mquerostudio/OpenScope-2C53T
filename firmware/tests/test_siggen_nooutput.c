@@ -20,7 +20,8 @@ static int failed = 0, checks = 0;
     printf("  FAIL (line %d): ", __LINE__); printf(__VA_ARGS__); printf("\n"); } \
 } while (0)
 
-int main(void)
+/* Body of the test, run once per font family (main below). */
+static int test_body(void)
 {
     printf("=== siggen with output compiled out ===\n");
     fake_dac_reset();
@@ -58,4 +59,9 @@ int main(void)
     CHECK(siggen_plan_ok() && siggen_actual_mhz() > 0u, "plan must still be computed");
     printf("=== %d checks, %d failed ===\n", checks, failed);
     return failed ? 1 : 0;
+}
+
+int main(void)
+{
+    return font_test_each_family(test_body);
 }
