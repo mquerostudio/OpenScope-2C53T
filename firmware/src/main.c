@@ -898,6 +898,13 @@ bool input_task_idle(void)
     return s_input_waiting != 0u;
 }
 
+#ifdef EMULATOR_BUILD
+/* Emulator key mailbox: Renode has no model of the 4x3 key matrix, so a host
+ * script writes a button id + 1 here (`sysbus WriteByte <&g_emu_key> n`) and
+ * the input task injects it exactly as a remote BUTTON frame would. */
+volatile uint8_t g_emu_key __attribute__((used)) = 0;
+#endif
+
 static void vInputTask(void *pvParameters)
 {
     (void)pvParameters;
@@ -906,6 +913,14 @@ static void vInputTask(void *pvParameters)
     for (;;) {
         button_id_t pressed;
         BaseType_t got;
+
+#ifdef EMULATOR_BUILD
+        if (g_emu_key != 0u) {
+            const uint8_t k = (uint8_t)(g_emu_key - 1u);
+            g_emu_key = 0u;
+            (void)button_scan_inject(k);
+        }
+#endif
 
         /* Block until TMR3 ISR confirms a debounced button press */
         s_input_waiting = 1u;
@@ -1361,7 +1376,12 @@ unsigned int system_core_clock = 240000000;
 
 void SystemInit(void)
 {
-    /* Stub — do nothing in emulator mode. */
+    /* Stub for the emulator, except for the one thing every build needs: the
+     * FPU. The HAL's SystemInit grants CP10/CP11 full access (CPACR bits
+     * 20..23); without it the first VFP instruction takes a NOCP usage fault
+     * (CFSR 0x00080000), which is how Renode stopped right after the splash. */
+    *(volatile uint32_t *)0xE000ED88u |= (0xFu << 20);
+    __asm volatile ("dsb\n\tisb" ::: "memory");
 }
 
 void system_clock_config(void)
