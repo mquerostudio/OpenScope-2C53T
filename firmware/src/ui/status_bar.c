@@ -15,6 +15,8 @@
 #include "menu.h"
 #include "hints.h"
 #include "scope_mask.h"
+#include "scope_readout.h"
+#include "usb_debug.h"
 #include "at32f403a_407.h"
 #include <stdio.h>
 #include <string.h>
@@ -31,14 +33,30 @@ void draw_status_bar(void)
     if (!status_bar_drawn) {
         lcd_fill_rect(0, 0, LCD_WIDTH, 16, th->status_bar_bg);
         font_draw_string(4, 2, "OpenScope", th->ch2, th->status_bar_bg, &font_small);
-        font_draw_string_right(LCD_WIDTH - 50, 2, "2C53T",
+        font_draw_string_right(SB_MODEL_RIGHT, 2, "2C53T",
                                th->text_primary, th->status_bar_bg, &font_small);
         status_bar_drawn = 1;
     }
 
+    /* "PC" while a USB host has the port configured (UX §7). From
+     * usb_debug_connected() (CDC CONFIGURED), never from battery_is_charging()
+     * ("PB1 above 4300 mV"): a wall charger trips that with no host at all.
+     * Left of the model name, where no mode name reaches (host test); the
+     * 1 s status tick repaints it, so it follows a plug or unplug within 1 s.
+     * Opaque text over its own fixed box, so clearing it leaves no ghost. */
+    {
+        const uint16_t pw = font_string_width(SB_PC_TEXT, &font_small);
+        const uint16_t pr = scope_rd_pc_right(font_string_width("2C53T", &font_small));
+        if (usb_debug_connected())
+            font_draw_string_right(pr, 2, SB_PC_TEXT, th->highlight, th->status_bar_bg,
+                                   &font_small);
+        else
+            lcd_fill_rect((uint16_t)(pr - pw), 2, pw, font_small.height, th->status_bar_bg);
+    }
+
     /* Mode indicator (pad to fixed width to overwrite old text) */
     const char *mode_names[] = { "SCOPE ", "METER ", "SIGGEN", "MENU  " };
-    font_draw_string(120, 2, mode_names[current_mode],
+    font_draw_string(SB_MODE_X, 2, mode_names[current_mode],
                      th->success, th->status_bar_bg, &font_small);
 
     /* Battery status */
@@ -193,7 +211,6 @@ static void draw_scope_time_bar(const theme_t *th)
 {
     const scope_state_t *ss = scope_state_get();
     const uint16_t ib = th->status_bar_bg;
-    char buf[24];
 
     lcd_fill_rect(0, SCOPE_BAR_TOP, LCD_WIDTH, LCD_HEIGHT - SCOPE_BAR_TOP, ib);
 
@@ -209,51 +226,60 @@ static void draw_scope_time_bar(const theme_t *th)
      * table; "--" where uncalibrated, "~" where provisional. The ACTIVE
      * channel — the one UP/DN change in the base state — is boxed.
      *
-     * Coupling is NOT printed here. Since the upstream EXP-70 merge it is
-     * real (Menu > Channel > Coupling drives the PD12/PD13 relay through
-     * fpga_apply_coupling and shows the result), but this line has no room
-     * for it: the worst case measured below is already 3 px short. Where it
-     * goes on the bar is the binding's decision (open item).
+     * Coupling: " AC" after a channel in AC (2026-10-05). It is real since the
+     * upstream EXP-70 merge: Menu > Channel > Coupling drives the PD12/PD13
+     * relay through fpga_apply_coupling() and the label moves only on a
+     * readback-verified landing (coupling_row.c), so ss->chN.coupling is what
+     * is in force. DC, the default, is not printed; there is no third state.
+     * The line no longer always fits, so scope_rd_bar_fit() degrades it:
+     * STOP first (it stays on the trace and in the hint strip), then the short
+     * "1:" prefix. Host-tested over every label combination.
      */
+    char it_long[2][SCOPE_RD_ITEM_MAX], it_short[2][SCOPE_RD_ITEM_MAX];
+    char tr[SCOPE_RD_ITEM_MAX], hb[SCOPE_RD_ITEM_MAX];
     for (uint8_t ch = 1; ch <= 2; ch++) {
         const channel_state_t *cs = (ch == 1) ? &ss->ch1 : &ss->ch2;
-        const uint16_t col = cs->enabled ? ((ch == 1) ? th->ch1 : th->ch2) : th->text_secondary;
-        if (cs->enabled) {
-            char vd[12];
-            scope_cal_range_label(ch, cs->vdiv_idx, vd, sizeof(vd));
-            snprintf(buf, sizeof(buf), "CH%u %s", (unsigned)ch, vd);
-        } else {
-            snprintf(buf, sizeof(buf), "CH%u off", (unsigned)ch);
-        }
-        x = bar_item(x, buf, col, base && active_channel == (uint8_t)(ch - 1u), th);
+        char vd[12];
+        scope_cal_range_label(ch, cs->vdiv_idx, vd, sizeof(vd));
+        const bool ac = (cs->coupling == COUPLING_AC);
+        scope_rd_channel_item(ch, cs->enabled, vd, ac, true,  it_long[ch - 1], SCOPE_RD_ITEM_MAX);
+        scope_rd_channel_item(ch, cs->enabled, vd, ac, false, it_short[ch - 1], SCOPE_RD_ITEM_MAX);
     }
-
-    /* Trigger mode and edge ('^' rising, 'v' falling: font_small is ASCII).
-     * Boxed while TRIGGER owns the arrows. */
-    snprintf(buf, sizeof(buf), "%s %c", trigger_mode_labels[ss->trigger.mode],
+    /* Trigger mode and edge ('^' rising, 'v' falling: font_small is ASCII). */
+    snprintf(tr, sizeof(tr), "%s %c", trigger_mode_labels[ss->trigger.mode],
              (ss->trigger.edge == TRIG_FALLING) ? 'v' : '^');
-    x = bar_item(x, buf, th->trigger, focus == SCOPE_FOCUS_TRIGGER, th);
-
     /* Timebase, DERIVED from the measured sample rate and the renderer's 32
-     * samples per division (scope_timebase.h); "--" with no measured rate.
-     * Boxed in the base state, where LEFT/RIGHT change it. Right-aligned. */
+     * samples per division (scope_timebase.h); "--" with no measured rate. */
     {
         char tb[12];
         scope_timebase_label(ss->timebase_idx, tb, sizeof(tb));
-        snprintf(buf, sizeof(buf), "H=%s", tb);
-        const uint16_t w = font_string_width(buf, &font_small);
-        const uint16_t hx = (uint16_t)(LCD_WIDTH - w - 8);
-        (void)bar_item(hx, buf, th->text_primary, base, th);
-
-        /* STOP does NOT always fit. Measured over every range, trigger and
-         * timebase label in font_small (review 2026-10-02), the worst case
-         * "CH1 ~415mV | CH2 ~279mV | Normal v | STOP | H=25.59ms" is 3 px
-         * short, so this guard drops STOP there rather than overprint H=.
-         * STOP stays visible on the trace (draw_run_stop) and in the hint
-         * strip ("STOPPED ..."). */
-        if (!ss->running && x + font_string_width("STOP", &font_small) + 6 <= hx)
-            (void)bar_item(x, "STOP", th->warning, false, th);
+        snprintf(hb, sizeof(hb), "H=%s", tb);
     }
+    scope_rd_bar_in_t fin;
+    fin.lcd_w = LCD_WIDTH;
+    for (int i = 0; i < 2; i++) {
+        fin.ch_long[i]  = font_string_width(it_long[i], &font_small);
+        fin.ch_short[i] = font_string_width(it_short[i], &font_small);
+    }
+    fin.trig = font_string_width(tr, &font_small);
+    fin.stop = ss->running ? 0u : font_string_width("STOP", &font_small);
+    fin.h    = font_string_width(hb, &font_small);
+    const scope_rd_bar_fit_t fit = scope_rd_bar_fit(&fin);
+
+    for (uint8_t ch = 1; ch <= 2; ch++) {
+        const channel_state_t *cs = (ch == 1) ? &ss->ch1 : &ss->ch2;
+        const uint16_t col = cs->enabled ? ((ch == 1) ? th->ch1 : th->ch2) : th->text_secondary;
+        x = bar_item(x, fit.long_prefix ? it_long[ch - 1] : it_short[ch - 1], col,
+                     base && active_channel == (uint8_t)(ch - 1u), th);
+    }
+    /* Boxed while TRIGGER owns the arrows. */
+    x = bar_item(x, tr, th->trigger, focus == SCOPE_FOCUS_TRIGGER, th);
+    /* STOP, when the fit kept it (bar_fit's rung 0). */
+    if (fit.stop)
+        x = bar_item(x, "STOP", th->warning, false, th);
+    /* H=, right-aligned; boxed in the base state, where LEFT/RIGHT change it. */
+    (void)bar_item((uint16_t)(LCD_WIDTH - fin.h - 8), hb, th->text_primary, base, th);
+    (void)x;
 
     const char *h = ui_hint_now();
     if (h != NULL)

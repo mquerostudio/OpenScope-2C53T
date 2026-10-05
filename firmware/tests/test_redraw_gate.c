@@ -547,6 +547,99 @@ static void check_mutant(const char *name, gate_kind_t kind,
     }
 }
 
+/* ═══════════════════════════════════════════════════════════════════
+ * F1 (2026-10-05): cursors no longer force the clear-and-repaint path.
+ *
+ * Drives the real gate with the real predicate (scope_live_ok) the way
+ * main.c's periodic path does: scope entry, cursors on, then 100 ticks with
+ * a capture on every other tick (~10 Hz of the ~34 Hz cap). After entry the
+ * scope must not take one FULL; every capture must be served INCREMENTAL.
+ * Negative controls: the pre-F1 predicate (cursor term) and a predicate that
+ * ignores acq_ready must both be caught.
+ * ═══════════════════════════════════════════════════════════════════ */
+typedef enum { LIVE_PRED_REAL, LIVE_PRED_OLD_CURSOR, LIVE_PRED_NO_ACQ } live_pred_t;
+
+static bool live_pred(live_pred_t p, bool view_time, bool acq, int cursor_mode)
+{
+    switch (p) {
+    case LIVE_PRED_OLD_CURSOR: return scope_live_ok(view_time, acq) && cursor_mode == 0;
+    case LIVE_PRED_NO_ACQ:     return view_time;
+    default:                   return scope_live_ok(view_time, acq);
+    }
+}
+
+typedef struct { unsigned full, inc, data; } cur_tally_t;
+
+static cur_tally_t run_cursor_scenario(live_pred_t p, int cursor_mode, bool acq)
+{
+    redraw_gate_t g = { 0, 0, 0, false, false };
+    cur_tally_t t = { 0, 0, 0 };
+    const uint32_t epoch = 0x1234u;            /* cursors on, nothing else moves */
+    for (uint32_t f = 0; f <= 100; f++) {
+        redraw_query_t q;
+        memset(&q, 0, sizeof q);
+        q.frame = f;
+        q.epoch = epoch;
+        q.new_data = (f > 0u) && (f % 2u == 0u);
+        q.incremental_ok = live_pred(p, true, acq, cursor_mode);
+        q.animating = !acq;
+        q.full_min_frames = 4;
+        q.anim_tick_frames = 20;
+        q.idle_tick_frames = q.incremental_ok ? 20 : 100;
+        redraw_action_t a = redraw_gate_step(&g, &q);
+        if (f == 0u) continue;                  /* scope entry: one FULL, by design */
+        if (q.new_data) t.data++;
+        if (a == REDRAW_FULL) t.full++;
+        if (a == REDRAW_INCREMENTAL) t.inc++;
+    }
+    return t;
+}
+
+static int check_cursor_live(void)
+{
+    int bad = 0;
+    printf("\nF1 — cursor mode on the live compositor:\n\n");
+    for (int mode = 1; mode <= 3; mode++) {
+        cur_tally_t t = run_cursor_scenario(LIVE_PRED_REAL, mode, true);
+        const bool ok = (t.full == 0u) && (t.inc >= t.data);
+        printf("  %s: cursor mode %d: %u FULL, %u INCREMENTAL for %u captures\n",
+               ok ? "ok" : "FAIL", mode, t.full, t.inc, t.data);
+        checks_run++;
+        if (!ok) { checks_failed++; bad++; }
+    }
+    /* Negative control 1: the pre-F1 predicate takes arm 4, one FULL per
+     * SCOPE_FULL_MIN_FRAMES while data is pending -- ~25 in 100 ticks. */
+    {
+        cur_tally_t t = run_cursor_scenario(LIVE_PRED_OLD_CURSOR, 1, true);
+        const bool caught = (t.full > 0u) && (t.inc == 0u);
+        printf("  %s: pre-F1 predicate (cursor term) caught: %u FULL in 100 ticks\n",
+               caught ? "ok" : "FAIL", t.full);
+        checks_run++;
+        if (!caught || t.full < 20u) { checks_failed++; bad++; }
+    }
+    /* Negative control 2: before any capture the demo trace animates on the
+     * full path; a predicate that ignores acq_ready would serve it from the
+     * compositor (which reads FPGA buffers that hold nothing). */
+    {
+        cur_tally_t real = run_cursor_scenario(LIVE_PRED_REAL, 0, false);
+        cur_tally_t mut  = run_cursor_scenario(LIVE_PRED_NO_ACQ, 0, false);
+        const bool ok = (real.inc == 0u) && (mut.inc > 0u);
+        printf("  %s: pre-data: real predicate %u INCREMENTAL, acq-blind mutant %u\n",
+               ok ? "ok" : "FAIL", real.inc, mut.inc);
+        checks_run++;
+        if (!ok) { checks_failed++; bad++; }
+    }
+    /* Only the time view composites. */
+    {
+        const bool ok = !scope_live_ok(false, true) && scope_live_ok(true, true) &&
+                        !scope_live_ok(true, false);
+        printf("  %s: scope_live_ok truth table\n", ok ? "ok" : "FAIL");
+        checks_run++;
+        if (!ok) { checks_failed++; bad++; }
+    }
+    return bad;
+}
+
 int main(void)
 {
     printf("redraw gate — scope/siggen repaint accounting\n");
@@ -554,6 +647,7 @@ int main(void)
     printf("\nmeasured behaviour (pre-B2 model vs redraw_gate.h):\n\n");
 
     int real_failures = run_all_checks(true);
+    real_failures += check_cursor_live();
 
     printf("\nnegative controls — broken gates must be caught:\n\n");
 

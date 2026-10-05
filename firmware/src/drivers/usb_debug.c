@@ -2463,6 +2463,14 @@ static void cmd_screen_dumpbin(const char *args)
     uint32_t crc = 0;
     const uint8_t *bits = lcd_shadow_bits();
 
+    /* One frame, not a scan (F1, 2026-10-05): hold the display still for the
+     * dump -- one modal reference, taken only when nobody else holds the
+     * screen, after the frame in flight has finished -- and give it back
+     * afterwards. Header and trailer CRCs then agree on a live screen too.
+     * When a modal owner (POWER overlay, SAVE) already holds it, the dump
+     * reads the screen as before and the CRCs say whether it was still. */
+    const bool frozen = ui_freeze_begin();
+
     for (uint32_t row = 0; row < h; row++) {
         uint32_t sy = y + row;
         memset(out_row, 0, row_len);
@@ -2501,12 +2509,15 @@ static void cmd_screen_dumpbin(const char *args)
         usb_send_bytes(out_row, (uint16_t)row_len);
     }
 
-    /* The header CRC is of a first pass; on a live screen (moving trace) the
-     * shadow changes before the second pass sends it, so the two never match
-     * and a live capture is impossible. The trailer CRC is of exactly the
+    /* The header CRC is of a first pass. On a live screen (moving trace) the
+     * shadow changed before the second pass sent it, so the two never matched
+     * and a live capture was impossible; with the freeze above they match,
+     * except while another modal owner held the screen. The trailer CRC is of exactly the
      * bytes sent: a host can tell "transport intact, frame torn" (trailer ok,
      * header differs) from "transport corrupt" (trailer wrong). Hosts that
      * only read the header (scripts/screenshot.py) are unaffected. */
+    if (frozen)
+        ui_freeze_end();
     usb_debug_printf("\r\nSCREENBIN END crc32=%08lX\r\n", crc_sent);
 }
 

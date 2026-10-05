@@ -176,4 +176,23 @@ static inline redraw_action_t redraw_gate_step(redraw_gate_t *g,
     return action;
 }
 
+/*
+ * Can the scope time view be served by the flicker-free live compositor?
+ *
+ * Only the TIME view composites (FFT/split/waterfall/X-Y clear and repaint),
+ * and only once real capture data exists (before it, the synthetic demo trace
+ * is a function of `frame` and the full path draws it).
+ *
+ * Cursors are NOT a term since 2026-10-05 (finding F1). They used to be:
+ * "only the full path draws them", so with cursors on every capture took the
+ * band-clearing repaint at up to 5 Hz (gate arm 4), the glass flashed, the
+ * state line blanked, and `screen dumpbin` caught half-drawn frames. The
+ * compositor now draws cursor lines and labels per pixel and main.c repaints
+ * the readouts on their own text epoch.
+ */
+static inline bool scope_live_ok(bool view_is_time, bool acq_ready)
+{
+    return view_is_time && acq_ready;
+}
+
 #endif /* REDRAW_GATE_H */

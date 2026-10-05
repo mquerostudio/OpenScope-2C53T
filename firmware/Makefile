@@ -57,6 +57,7 @@ C_SOURCES += src/ui/scope_cursor.c
 C_SOURCES += src/ui/scope_probe.c
 C_SOURCES += src/ui/scope_autoset.c
 C_SOURCES += src/ui/scope_why.c
+C_SOURCES += src/ui/scope_readout.c
 C_SOURCES += src/ui/scope_freq.c
 C_SOURCES += src/tasks/input_handler.c
 C_SOURCES += src/tasks/system_ctl.c
@@ -810,6 +811,20 @@ $(BUILD_DIR)/test_scope_why: tests/test_scope_why.c src/ui/scope_why.h $(SCOPE_W
 test-scope-why: $(BUILD_DIR)/test_scope_why
 	$<
 
+# Scope screen readouts (UX phase 1 binder B): Hz/s formatters, every badge
+# value against its cell, the "why not?" legend, the big Freq counter, the
+# state line with AC over every label combination, the PC mark. Widths from
+# the device's own font tables. Negative controls N1-N5 inside.
+.PHONY: test-scope-readout
+SCOPE_READOUT_TEST_SRCS = src/ui/scope_readout.c $(SCOPE_WHY_TEST_SRCS)
+$(BUILD_DIR)/test_scope_readout: tests/test_scope_readout.c src/ui/scope_readout.h \
+                                 $(SCOPE_READOUT_TEST_SRCS) | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/ui -Isrc/fonts -Itests $< \
+		$(SCOPE_READOUT_TEST_SRCS) -lm -o $@
+
+test-scope-readout: $(BUILD_DIR)/test_scope_readout
+	$<
+
 $(BUILD_DIR)/test_scope_freq: tests/test_scope_freq.c src/ui/scope_freq.c src/ui/scope_freq.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Isrc/ui $< src/ui/scope_freq.c -lm -o $@
 
@@ -912,6 +927,19 @@ test-meter: test-meter-data test-meter-auto test-meter-voltage-wave test-fpga-me
 
 # Redraw gate (B2): counts full-area repaints for the scope/siggen screens
 # against a transcription of the pre-B2 logic. See tests/test_redraw_gate.c.
+# Scope plot geometry, the one vertical transform and the per-pixel cursor
+# layer (UX stage 2 findings F2/F1): no trace under the badges, true scale's
+# geometry kept and its clip flagged, cursor pixels identical to the full
+# path's. Negative controls N1-N6 inside.
+.PHONY: test-scope-plot
+$(BUILD_DIR)/test_scope_plot: tests/test_scope_plot.c src/ui/scope_plot.h src/ui/ui.h \
+                              src/ui/scope_state.h src/fonts/font_small.c | $(BUILD_DIR)
+	$(HOST_CC) -std=gnu11 -O2 -Wall -Wextra -Werror -Isrc/ui -Isrc/drivers -Isrc/fonts $< \
+		src/fonts/font_small.c -o $@
+
+test-scope-plot: $(BUILD_DIR)/test_scope_plot
+	$<
+
 $(BUILD_DIR)/test_redraw_gate: tests/test_redraw_gate.c src/ui/redraw_gate.h | $(BUILD_DIR)
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Isrc/ui $< -o $@
 
