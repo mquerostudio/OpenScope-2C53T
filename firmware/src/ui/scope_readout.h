@@ -151,13 +151,18 @@ scope_rd_bar_fit_t scope_rd_bar_fit(const scope_rd_bar_in_t *in);
  * SB_MODE_X, the model "2C53T" ends at SB_MODEL_RIGHT, the battery text ends
  * at SB_BATT_RIGHT. The "PC" mark (a USB host has configured the CDC port,
  * usb_debug_connected()) ends SB_PC_GAP px before the model, in the free span
- * after the widest mode name. */
+ * after the widest mode name. The "GEN" tag (the generator drives DAC2/PA5,
+ * dac_output_is_running(), in every mode) ends SB_PC_GAP px before where
+ * "PC" starts: both have fixed boxes, so neither moves when the other comes
+ * or goes. */
 #define SB_MODE_X       120u
 #define SB_MODEL_RIGHT  270u     /* LCD_WIDTH - 50 */
 #define SB_BATT_RIGHT   316u     /* LCD_WIDTH - 4  */
 #define SB_PC_GAP         8u
 #define SB_PC_TEXT      "PC"
+#define SB_GEN_TEXT     "GEN"
 uint16_t scope_rd_pc_right(uint16_t w_model);
+uint16_t scope_rd_gen_right(uint16_t w_model, uint16_t w_pc);
 
 #ifdef __cplusplus
 }

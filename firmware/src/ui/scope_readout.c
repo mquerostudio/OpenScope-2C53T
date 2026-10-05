@@ -191,3 +191,8 @@ uint16_t scope_rd_pc_right(uint16_t w_model)
 {
     return (uint16_t)(SB_MODEL_RIGHT - w_model - SB_PC_GAP);
 }
+
+uint16_t scope_rd_gen_right(uint16_t w_model, uint16_t w_pc)
+{
+    return (uint16_t)(scope_rd_pc_right(w_model) - w_pc - SB_PC_GAP);
+}

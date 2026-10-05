@@ -21,6 +21,7 @@
 #include "signal_gen.h"
 #include "scope_readout.h"
 #include "usb_debug.h"
+#include "dac_output.h"
 #include "at32f403a_407.h"
 #include <stdio.h>
 #include <string.h>
@@ -56,6 +57,25 @@ void draw_status_bar(void)
                                    &font_small);
         else
             lcd_fill_rect((uint16_t)(pr - pw), 2, pw, font_small.height, th->status_bar_bg);
+    }
+
+    /* "GEN" while the generator drives DAC2/PA5 (dac_output_is_running(),
+     * the pin's real state, not the requested one), in EVERY mode: in the
+     * warm-handoff family leaving the generator for the scope keeps the
+     * output running into a probe (docs/ux-phase-1/siggen.md section 6), and
+     * without this nothing on the scope screen says the jack is driven. Its
+     * own fixed box left of PC (scope_rd_gen_right, host-tested clear of the
+     * mode name, PC and the model); opaque text or a clear, so no ghost; the
+     * 1 s status tick repaints it, so it follows OK within 1 s. */
+    {
+        const uint16_t gw = font_string_width(SB_GEN_TEXT, &font_small);
+        const uint16_t gr = scope_rd_gen_right(font_string_width("2C53T", &font_small),
+                                               font_string_width(SB_PC_TEXT, &font_small));
+        if (dac_output_is_running())
+            font_draw_string_right(gr, 2, SB_GEN_TEXT, th->warning, th->status_bar_bg,
+                                   &font_small);
+        else
+            lcd_fill_rect((uint16_t)(gr - gw), 2, gw, font_small.height, th->status_bar_bg);
     }
 
     /* Mode indicator (pad to fixed width to overwrite old text) */

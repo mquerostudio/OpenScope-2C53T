@@ -387,7 +387,7 @@ static void check_state_line(void)
 
 static void check_pc(void)
 {
-    printf("6. status bar PC mark\n");
+    printf("6. status bar PC mark and GEN tag\n");
     static const char *const modes[] = { "SCOPE ", "METER ", "SIGGEN", "MENU  " };
     uint16_t mode_end = 0;
     for (int i = 0; i < 4; i++) {
@@ -410,6 +410,25 @@ static void check_pc(void)
     CHECK(!CLEAR_OF(n5l, n5r, model_l, SB_MODEL_RIGHT), "N5: overlap with 2C53T not detected");
     /* and the battery text never reaches back to the model name */
     CHECK(SB_BATT_RIGHT - ws(" LOW") > SB_MODEL_RIGHT, "battery text overlaps 2C53T");
+
+    /* GEN (the generator drives PA5, any mode): its own box, left of PC,
+     * clear of the widest mode name, of PC and of the model name. */
+    const uint16_t gr = scope_rd_gen_right(wm, ws(SB_PC_TEXT));
+    const uint16_t gl = (uint16_t)(gr - ws(SB_GEN_TEXT));
+    printf("   mode name ends %u, GEN [%u,%u), PC [%u,%u), 2C53T [%u,%u)\n",
+           mode_end, gl, gr, pl, pr, model_l, SB_MODEL_RIGHT);
+    CHECK(gr > gl && gl > SB_MODE_X, "GEN box [%u,%u) is degenerate", gl, gr);
+    CHECK(CLEAR_OF(gl, gr, SB_MODE_X, mode_end), "GEN [%u,%u) runs into the mode name [%u,%u)",
+          gl, gr, SB_MODE_X, mode_end);
+    CHECK(CLEAR_OF(gl, gr, pl, pr), "GEN [%u,%u) runs into PC [%u,%u)", gl, gr, pl, pr);
+    CHECK(CLEAR_OF(gl, gr, model_l, SB_MODEL_RIGHT), "GEN [%u,%u) runs into 2C53T", gl, gr);
+    /* N6: GEN right-aligned where PC ends (one shared box) must be flagged. */
+    const uint16_t n6r = pr, n6l = (uint16_t)(n6r - ws(SB_GEN_TEXT));
+    CHECK(!CLEAR_OF(n6l, n6r, pl, pr), "N6: GEN over PC not detected");
+    /* N7: GEN with no gap after the widest mode name ("SIGGEN") must be
+     * flagged by the same predicate. */
+    const uint16_t n7l = mode_end, n7r = (uint16_t)(n7l + ws(SB_GEN_TEXT));
+    CHECK(!CLEAR_OF(n7l, n7r, SB_MODE_X, mode_end), "N7: GEN touching the mode name not detected");
 }
 
 int main(void)
