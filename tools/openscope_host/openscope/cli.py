@@ -20,9 +20,34 @@ def _now() -> float:          # the meter staleness clock (tests replace it)
     return time.monotonic()
 
 
+def menu_line(f: Optional[proto.Focus]) -> Optional[str]:
+    """The device menu as GET_FOCUS reports it; None when the firmware does
+    not report it."""
+    if f is None:
+        return None
+    if f.mode != 3:
+        return "closed"
+    if not f.menu_open:
+        return "open, no row selected"
+    if f.screen != proto.MENU_SCREEN_LIST:
+        return f"{f.screen_name} screen (OK or MENU goes back)"
+    notes = [f.kind_name] + (["writes flash/reboots/erases"] if f.danger else []) + \
+        (["ARMED: a second OK runs it"] if f.armed else [])
+    if f.disabled_reason:
+        notes.append(f"greyed: {f.disabled_reason}")
+    line = f"{f.where} ({', '.join(notes)})"
+    if f.consequence:
+        line += f" - {f.consequence}"
+    return line + ("" if f.settled else " [still handling earlier keys]")
+
+
 def _info(dev: Device, _a) -> int:
     version = dev.ping()
     st = dev.status()
+    try:
+        menu = menu_line(dev.focus())
+    except (Nak, proto.ProtocolError) as e:
+        menu = f"not readable ({e})"
     if st.battery_known:
         batt = f"{st.battery_pct}% ({st.battery_mv} mV{', charging' if st.charging else ''}"
         batt += ", CRITICAL)" if st.battery_critical else ")"
@@ -32,6 +57,8 @@ def _info(dev: Device, _a) -> int:
     print(f"firmware  {version}")
     print(f"protocol  v{st.proto_version}")
     print(f"mode      {st.mode_name}")
+    if menu is not None:
+        print(f"menu      {menu}")
     print(f"battery   {batt}")
     print(f"capture   {'real samples' if st.capture_ready else 'no capture data yet'}")
     print(f"uptime    {st.uptime_ms / 1000:.1f} s")

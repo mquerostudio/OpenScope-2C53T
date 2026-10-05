@@ -31,6 +31,7 @@ CMD_STATUS = 0x08
 CMD_BUTTON = 0x0A
 CMD_GET_METER = 0x21
 CMD_GET_WAVEFORM = 0x22
+CMD_GET_FOCUS = 0x2A
 
 # Device -> host
 RSP_ACK = 0x81
@@ -39,6 +40,7 @@ RSP_DATA = 0x83
 RSP_STATUS = 0x85
 RSP_METER_FRAME = 0x90
 RSP_WAVEFORM_FRAME = 0x91
+RSP_FOCUS = 0x94
 
 ERRORS = {
     0x01: "UNKNOWN_CMD",
@@ -65,7 +67,8 @@ BUTTONS = {
 
 # 3 = "settings": since the single device menu (2026-10-02) this means the menu
 # or one of its tool screens is open over another mode (remote_protocol.md,
-# "STATUS mode 3"). The name stays: the MCP server's press gate keys on it.
+# "STATUS mode 3"). The name stays: the MCP server's press gate keys on it, and
+# GET_FOCUS (below) says which row of the menu is selected.
 MODES = {0: "scope", 1: "meter", 2: "siggen", 3: "settings"}
 
 FLAG_CHARGING = 0x01
@@ -212,6 +215,117 @@ def parse_status(payload: bytes) -> Status:
         raise ProtocolError(f"STATUS length {len(payload)} != {STATUS_FIXED.size} + fw_len {fw_len}")
     fw = payload[STATUS_FIXED.size:].decode("ascii", "replace")
     return Status(ver, mode, pct, flags, mv, up, stalls, heals, fw)
+
+
+# ── FOCUS v1 (esp_comm.h, remote_protocol.md "GET_FOCUS") ───────────────
+# The selected menu row, its kind and its danger mark. The MCP server's press
+# gate reads it so it can refuse the keys that would fire a dangerous row
+# (OK on a confirm row: Startup on boot, Firmware update, Reset settings)
+# without refusing the whole menu. Older firmware answers GET_FOCUS with
+# NAK(UNKNOWN_CMD); Device.focus() returns None there.
+FOCUS_VERSION = 1
+FOCUS_FIXED = struct.Struct("<BBBBBBBBB")       # 9 bytes, then four strings
+
+FOCUS_FLAG_MENU_OPEN = 0x01     # the navigator is up (mode 3 and a page shown)
+FOCUS_FLAG_ARMED = 0x02         # a confirm row waits for its second OK
+FOCUS_FLAG_ROW_DISABLED = 0x04  # the selected row is greyed (reason given)
+FOCUS_FLAG_SETTLED = 0x08       # the input task has handled every key queued so far
+FOCUS_FLAG_ROW_DANGER = 0x10    # the row's effect writes MCU flash, reboots or erases
+                                # (MENU_F_DANGER, marked per row in menu_tree.c)
+
+# menu_row_kind_t (firmware/src/ui/menu.h)
+ROW_SUBMENU, ROW_ENUM, ROW_ACTION, ROW_CONFIRM, ROW_INFO = 0, 1, 2, 3, 4
+ROW_KIND_NONE = 0xFF
+ROW_KINDS = {ROW_SUBMENU: "submenu", ROW_ENUM: "value", ROW_ACTION: "action",
+             ROW_CONFIRM: "confirm", ROW_INFO: "info"}
+# ui_menu_screen_t (firmware/src/ui/menu_tree.h): 0 is the row list; the
+# others are full-screen views where OK and MENU go back to the list.
+MENU_SCREEN_LIST = 0
+MENU_SCREENS = {0: "list", 2: "about", 4: "component tester", 5: "resistor calc",
+                6: "bode plot"}
+
+
+@dataclass(frozen=True)
+class Focus:
+    version: int
+    mode: int
+    flags: int
+    screen: int
+    depth: int
+    row: int
+    row_kind: int
+    row_id: int
+    return_mode: int
+    page: str
+    label: str
+    consequence: str
+    disabled_reason: str
+
+    @property
+    def mode_name(self) -> str:
+        return MODES.get(self.mode, f"unknown({self.mode})")
+
+    @property
+    def return_mode_name(self) -> str:
+        return MODES.get(self.return_mode, f"unknown({self.return_mode})")
+
+    @property
+    def menu_open(self) -> bool:
+        return bool(self.flags & FOCUS_FLAG_MENU_OPEN)
+
+    @property
+    def armed(self) -> bool:
+        return bool(self.flags & FOCUS_FLAG_ARMED)
+
+    @property
+    def row_disabled(self) -> bool:
+        return bool(self.flags & FOCUS_FLAG_ROW_DISABLED)
+
+    @property
+    def settled(self) -> bool:
+        return bool(self.flags & FOCUS_FLAG_SETTLED)
+
+    @property
+    def danger(self) -> bool:
+        return bool(self.flags & FOCUS_FLAG_ROW_DANGER)
+
+    @property
+    def kind_name(self) -> str:
+        if self.row_kind == ROW_KIND_NONE:
+            return "none"
+        return ROW_KINDS.get(self.row_kind, f"unknown({self.row_kind})")
+
+    @property
+    def screen_name(self) -> str:
+        return MENU_SCREENS.get(self.screen, f"unknown({self.screen})")
+
+    @property
+    def where(self) -> str:
+        """`System > "Startup on boot"` — the selected row as the screen shows it."""
+        if not self.label:
+            return self.page or "?"
+        return f'{self.page} > "{self.label}"' if self.page else f'"{self.label}"'
+
+
+def parse_focus(payload: bytes) -> Focus:
+    if len(payload) < FOCUS_FIXED.size:
+        raise ProtocolError(f"FOCUS too short: {len(payload)} B < {FOCUS_FIXED.size}")
+    (ver, mode, flags, screen, depth, row, kind, rid, ret) = FOCUS_FIXED.unpack_from(payload)
+    if ver != FOCUS_VERSION:
+        raise ProtocolError(f"device sent FOCUS v{ver}; this tool reads v{FOCUS_VERSION}")
+    i = FOCUS_FIXED.size
+    strings = []
+    for name in ("page title", "row label", "consequence", "disabled reason"):
+        if i >= len(payload):
+            raise ProtocolError(f"FOCUS truncated before its {name}")
+        n = payload[i]
+        s = payload[i + 1:i + 1 + n]
+        if len(s) != n:
+            raise ProtocolError(f"FOCUS {name} runs past the payload")
+        strings.append(s.decode("ascii", "replace"))
+        i += 1 + n
+    # Bytes after the last string are fields a newer firmware appended: ignored.
+    return Focus(ver, mode, flags, screen, depth, row, kind, rid, ret, *strings)
 
 
 RESULT_CLASSES = {0: "none", 1: "normal", 2: "underrange", 3: "overrange", 4: "invalid",
@@ -483,6 +597,7 @@ NAK_HINTS = {
     "UNSUPPORTED_IN_MODE": "the scope is not in oscilloscope mode, so its capture buffers are not live",
     "NOT_READY": "no tear-free copy of the capture could be taken; try again",
     "UNSUPPORTED": "this firmware does not implement the request",
+    "UNKNOWN_CMD": "this firmware predates the request",
 }
 
 

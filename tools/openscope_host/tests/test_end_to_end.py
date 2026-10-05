@@ -57,6 +57,9 @@ def lib():
                                         ctypes.c_uint32, ctypes.c_int, ctypes.c_int, ctypes.c_int]
         L.shim_set_wave_channel.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_int,
                                             ctypes.c_int, ctypes.c_uint32]
+        L.shim_set_focus.argtypes = [ctypes.c_int] * 8 + [ctypes.c_char_p] * 4 + [ctypes.c_int]
+        L.shim_stage_focus.argtypes = [ctypes.c_int] * 9 + [ctypes.c_char_p] * 4 + [ctypes.c_int]
+        L.shim_set_focus_busy.argtypes = [ctypes.c_int]
         _LIB = L
     return _LIB
 
@@ -76,6 +79,7 @@ class FakeLink:
         self.fail_next_read_after_write = False
         self.nak_status_after_reopen = False
         self._corrupt_next_status = False
+        self.old_firmware = False       # GET_FOCUS reaches the device as an unknown command
         self.reopens = 0
 
     # device side ------------------------------------------------------
@@ -104,6 +108,8 @@ class FakeLink:
 
     # pyserial-ish surface used by Device ------------------------------
     def write(self, data):
+        if self.old_firmware and data[:2] == bytes([0xAA, proto.CMD_GET_FOCUS]):
+            data = proto.encode(0x7E, data[4:-1])           # an image that predates GET_FOCUS
         if self._corrupt_next_status and data[:2] == bytes([0xAA, proto.CMD_STATUS]):
             self._corrupt_next_status = False
             data = data[:-1] + bytes([data[-1] ^ 0xFF])         # garbled by the reconnect -> NAK
@@ -453,6 +459,101 @@ class TestWaveform(unittest.TestCase):
                 mock.patch("builtins.__import__", no_numpy), redirect_stderr(err):
             self.assertEqual(cli.main(["scope", "--out", "x.npz"]), cli.EXIT_USAGE)
         self.assertIn("numpy", err.getvalue())
+
+
+def set_focus(dev, open=1, screen=0, depth=1, row=0, kind=proto.ROW_ENUM, rid=0x10, ret=0, armed=0,
+              title=b"System", label=b"About", cons=None, reason=None, danger=0):
+    """Bind the shim's GET_FOCUS provider (firmware with the request) at this focus."""
+    dev.link.L.shim_set_focus(open, screen, depth, row, kind, rid, ret, armed, title, label, cons, reason,
+                              danger)
+
+
+def stage_focus(dev, stale_reads, open=1, screen=0, depth=1, row=0, kind=proto.ROW_ENUM, rid=0x10,
+                ret=0, armed=0, title=b"System", label=b"About", cons=None, reason=None, danger=0):
+    """Keys queued, not yet handled: `stale_reads` more reads see the old
+    focus, unsettled; then this one, settled."""
+    dev.link.L.shim_stage_focus(stale_reads, open, screen, depth, row, kind, rid, ret, armed,
+                                title, label, cons, reason, danger)
+
+
+class TestFocus(unittest.TestCase):
+    """GET_FOCUS through the firmware's own encoder (esp_comm.c)."""
+
+    def test_roundtrip(self):
+        dev = device()
+        dev.link.L.shim_set_status(3, 80, 0, 4000, 1000, 0, 0)
+        set_focus(dev, depth=1, row=1, kind=proto.ROW_CONFIRM, rid=0x2B, ret=1, armed=1,
+                  label=b"Firmware update", cons=b"Reboots into the update bootloader")
+        f = dev.focus()
+        self.assertEqual((f.mode_name, f.screen_name, f.depth, f.row, f.kind_name, f.row_id),
+                         ("settings", "list", 1, 1, "confirm", 0x2B))
+        self.assertTrue(f.menu_open and f.armed and f.settled and not f.row_disabled)
+        self.assertFalse(f.danger, "the danger mark is the row's own flag, not its kind")
+        set_focus(dev, depth=1, row=1, kind=proto.ROW_CONFIRM, rid=0x2B, ret=1, armed=1,
+                  label=b"Firmware update", danger=1)
+        self.assertTrue(dev.focus().danger)
+        self.assertEqual(f.return_mode_name, "meter")
+        self.assertEqual(f.where, 'System > "Firmware update"')
+        self.assertEqual(f.consequence, "Reboots into the update bootloader")
+        self.assertEqual(f.disabled_reason, "")
+
+    def test_greyed_row_and_closed_menu(self):
+        dev = device()
+        dev.link.L.shim_set_status(3, 80, 0, 4000, 1000, 0, 0)
+        set_focus(dev, kind=proto.ROW_CONFIRM, label=b"Startup on boot",
+                  cons=b"Switches to Meter. Writes MCU flash", reason=b"This build always boots Scope")
+        f = dev.focus()
+        self.assertTrue(f.row_disabled)
+        self.assertEqual(f.disabled_reason, "This build always boots Scope")
+        dev.link.L.shim_set_status(0, 80, 0, 4000, 1000, 0, 0)
+        set_focus(dev, open=0, depth=0, kind=proto.ROW_KIND_NONE, title=None, label=None)
+        f = dev.focus()
+        self.assertEqual((f.mode_name, f.menu_open, f.kind_name, f.label), ("scope", False, "none", ""))
+
+    def test_strings_are_cut_by_the_device(self):
+        dev = device()
+        set_focus(dev, label=b"x" * 60, cons=b"y" * 90)
+        f = dev.focus()
+        self.assertEqual((len(f.label), len(f.consequence)), (48, 48))
+
+    def test_settled_follows_the_queue(self):
+        dev = device()
+        set_focus(dev, kind=proto.ROW_ENUM)
+        stage_focus(dev, 2, kind=proto.ROW_CONFIRM, label=b"Startup on boot")
+        seen = [(f.settled, f.kind_name) for f in (dev.focus(), dev.focus(), dev.focus())]
+        self.assertEqual(seen, [(False, "value"), (False, "value"), (True, "confirm")])
+
+    def test_firmware_without_the_request_is_none(self):
+        dev = device()                              # provider never bound: NAK UNSUPPORTED
+        self.assertIsNone(dev.focus())
+        dev = device()
+        dev.link.old_firmware = True                # an older image: NAK UNKNOWN_CMD
+        set_focus(dev)
+        self.assertIsNone(dev.focus())
+        self.assertEqual(dev.status().mode_name, "scope", "the session survives the refusal")
+
+    def test_a_newer_focus_version_is_not_misread(self):
+        bad = bytes([2, 3, 0x0B, 0, 1, 0, proto.ROW_ENUM, 7, 0]) + bytes(4)
+        with self.assertRaises(proto.ProtocolError):
+            proto.parse_focus(bad)
+
+    def test_info_prints_the_menu(self):
+        dev = device()
+        dev.link.L.shim_set_status(3, 64, 0, 3900, 5000, 0, 0)
+        set_focus(dev, kind=proto.ROW_CONFIRM, armed=1, label=b"Startup on boot",
+                  cons=b"Switches to Meter. Writes MCU flash", danger=1)
+        out = io.StringIO()
+        with mock.patch.object(cli.Device, "open", return_value=dev), redirect_stdout(out):
+            self.assertEqual(cli.main(["info"]), 0)
+        self.assertIn('menu      System > "Startup on boot" (confirm, writes flash/reboots/erases, '
+                      'ARMED: a second OK runs it) - '
+                      "Switches to Meter. Writes MCU flash", out.getvalue())
+        dev = device()                              # no GET_FOCUS: no menu line, nothing else lost
+        out = io.StringIO()
+        with mock.patch.object(cli.Device, "open", return_value=dev), redirect_stdout(out):
+            self.assertEqual(cli.main(["info"]), 0)
+        self.assertNotIn("menu ", out.getvalue())
+        self.assertIn("mode      scope", out.getvalue())
 
 
 class TestSharedStream(unittest.TestCase):
