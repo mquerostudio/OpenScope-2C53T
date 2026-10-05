@@ -75,6 +75,15 @@ const char *menu_battery_value(uint16_t mv, bool on_usb, uint8_t percent,
 /* Battery row note: "Unplug USB to read the cell" on USB, else NULL. */
 const char *menu_battery_note(bool on_usb);
 
+/* ── Mode row ────────────────────────────────────────────────────────── */
+
+/* Why Mode value `mode` (0 scope, 1 meter, 2 signal gen; ui.h device_mode_t)
+ * cannot be picked, or NULL. Every mode is offered in every build since the
+ * generator drives DAC2/PA5, not DAC1 (docs/ux-phase-1/siggen.md); only an
+ * out-of-range value is refused. */
+#define MENU_MODE_COUNT  3u
+const char *menu_mode_option_refusal(uint8_t mode);
+
 /* ── Fixed row notes / reasons ───────────────────────────────────────── */
 typedef enum {
     MENU_NOTE_SOUND = 0,     /* Sound row                                  */

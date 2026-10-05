@@ -803,6 +803,52 @@ static void test_battery_row(void)
     CHECK(row_fits("Battery", menu_battery_value(4299u, false, 100u, buf, sizeof buf)), "100%% width");
 }
 
+/* Mode row: every mode is offered (the generator drives DAC2 now). */
+static const char *old_mode_refusal(uint8_t mode)      /* pre-binding warm builds */
+{
+    return (mode == 2u) ? "Signal gen: not in this build" : NULL;
+}
+
+static int modes_refused(const char *(*fn)(uint8_t))
+{
+    int n = 0;
+    for (uint8_t m = 0; m < MENU_MODE_COUNT; m++)
+        if (fn(m) != NULL) n++;
+    return n;
+}
+
+enum { ID_MODE_DEV = 70 };
+static uint8_t dev_mode;
+static uint8_t mode_cnt(uint8_t id) { (void)id; return MENU_MODE_COUNT; }
+static uint8_t mode_get(uint8_t id) { (void)id; return dev_mode; }
+static const char *mode_opt(uint8_t id, uint8_t v) { (void)id; return menu_mode_option_refusal(v); }
+static const menu_ops_t mode_ops = { NULL, mode_cnt, mode_get, mode_opt };
+
+static void test_mode_row(void)
+{
+    CHECK(MENU_MODE_COUNT == 3u, "three modes");
+    CHECK(modes_refused(menu_mode_option_refusal) == 0, "a mode is refused");
+    CHECK(menu_mode_option_refusal(3u) != NULL && menu_mode_option_refusal(255u) != NULL,
+          "out-of-range mode values are refused");
+    CHECK(modes_refused(old_mode_refusal) == 1,
+          "negative control: the old Signal gen refusal must be caught");
+
+    /* Through the navigator with the device's option check: from Scope,
+     * RIGHT twice lands on Signal gen (it used to be skipped back to Scope). */
+    static const menu_row_t mrows[] = {
+        { "Mode", MENU_ROW_ENUM, ID_MODE_DEV, 0, NULL, NULL },
+    };
+    static const menu_page_t mpage = { "Menu", mrows, 1 };
+    menu_nav_t n;
+    menu_open(&n, &mpage);
+    dev_mode = 0;
+    for (int i = 0; i < 2; i++) {
+        menu_fx_t fx = menu_input(&n, &mode_ops, MENU_KEY_RIGHT);
+        if (fx.kind == MENU_FX_VALUE) dev_mode = fx.value;
+    }
+    CHECK(dev_mode == 2u, "RIGHT twice from Scope reaches Signal gen (got %u)", dev_mode);
+}
+
 /* Every literal fits the footer line (font_small); and the check can fail. */
 static void test_value_texts_fit(void)
 {
@@ -837,6 +883,7 @@ int main(void)
     test_system_rows();
     test_reset_footer();
     test_battery_row();
+    test_mode_row();
     test_value_texts_fit();
 
     if (failures == 0) {

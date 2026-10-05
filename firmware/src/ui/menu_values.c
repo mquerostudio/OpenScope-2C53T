@@ -126,6 +126,11 @@ const char *menu_reset_footer(settings_reset_result_t r)
     return k_text[T_RESET_UNKNOWN];
 }
 
+const char *menu_mode_option_refusal(uint8_t mode)
+{
+    return (mode < MENU_MODE_COUNT) ? NULL : "No such mode";
+}
+
 const char *menu_battery_value(uint16_t mv, bool on_usb, uint8_t percent,
                                char *buf, size_t n)
 {

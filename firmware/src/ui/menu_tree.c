@@ -211,6 +211,9 @@ static const menu_page_t root_page = PAGE("Menu", root_rows);
  * ═══════════════════════════════════════════════════════════════════ */
 
 static const char *const mode_labels[]    = { "Scope", "Meter", "Signal gen" };
+_Static_assert(sizeof(mode_labels) / sizeof(mode_labels[0]) == MENU_MODE_COUNT &&
+               (int)MODE_SIGNAL_GEN == 2 && (int)MODE_SETTINGS == (int)MENU_MODE_COUNT,
+               "Mode row values are device_mode_t 0..2");
 static const char *const off_on[]         = { "Off", "On" };
 static const char *const cursor_labels[]  = { "Off", "Time", "Volts", "Both" };
 static const char *const scale_labels[]   = { "Autofit", "True" };
@@ -232,7 +235,7 @@ static uint8_t badge_bit(uint8_t id)
 static uint8_t ops_count(uint8_t id)
 {
     switch (id) {
-    case R_MODE:                             return 3u;
+    case R_MODE:                             return MENU_MODE_COUNT;
     case R_CH1_EN: case R_CH2_EN:            return 2u;
     case R_CH1_PROBE: case R_CH2_PROBE:      return PROBE_COUNT;
     /* DC and AC only: the relay is two-state and no ground path for the
@@ -301,7 +304,7 @@ static uint8_t ops_get(uint8_t id)
 static const char *option_label(uint8_t id, uint8_t v, char *buf, size_t n)
 {
     switch (id) {
-    case R_MODE:                         return (v < 3u) ? mode_labels[v] : "?";
+    case R_MODE:                         return (v < MENU_MODE_COUNT) ? mode_labels[v] : "?";
     case R_CH1_BW: case R_CH2_BW:        return COUPLING_ROW_BW_VALUE;   /* greyed: ops_disabled */
     case R_CH1_EN: case R_CH2_EN:
     case R_SYS_SOUND:
@@ -391,12 +394,14 @@ static uint8_t current_view_id(void)
 
 static const char *ops_option_disabled(uint8_t id, uint8_t v)
 {
-#if BUILD_WARM_HANDOFF
-    /* signal_gen.c / fpga.c: siggen_enable() and fpga_enter_siggen_mode() are
-     * inert here — DAC1 is the CH1 trigger reference this build depends on. */
-    if (id == R_MODE && v == MODE_SIGNAL_GEN)
-        return "Signal gen: not in this build";
-#endif
+    /* Every mode is offered in every build. Signal gen used to be refused in
+     * the warm-handoff family, whose generator drove DAC1, the CH1 offset
+     * reference. It now drives DAC2/PA5 and really outputs there
+     * (docs/ux-phase-1/siggen.md); in a SIGGEN_OUTPUT_ENABLE=0 build its own
+     * screen says the output is off in this build, so the mode is still
+     * worth entering. */
+    if (id == R_MODE)
+        return menu_mode_option_refusal(v);
     /* Math and persistence draw SYNTHETIC waveforms (scope_ui.c): never over
      * a live trace, so they cannot be switched on while capture runs. And
      * switching persistence ON claims the shared pool: outside the time view
@@ -460,11 +465,7 @@ const char *ui_menu_row_note(const menu_row_t *r)
     if (r == NULL) return NULL;
     switch (r->id) {
     case R_MODE:
-#if BUILD_WARM_HANDOFF
-        return "Applies when the menu closes. No signal gen here";
-#else
-        return "Applies when the menu closes";
-#endif
+        return menu_note(MENU_NOTE_MODE);
     case R_CH1_EN: case R_CH2_EN:
         return "Hides the trace; its badges read \"off\"";
     case R_CH1_PROBE: case R_CH2_PROBE:
@@ -714,7 +715,23 @@ static uint8_t run_action(uint8_t id)
  * Open / close
  * ═══════════════════════════════════════════════════════════════════ */
 
-/* The FPGA side of entering a mode — the hooks the old MENU cycle called. */
+/* The FPGA side of entering a mode — the hooks the old MENU cycle called.
+ *
+ * SIGNAL GENERATOR (docs/ux-phase-1/siggen.md section 6). Entering runs
+ * fpga_enter_siggen_mode(): a no-op in the warm-handoff family (it would send
+ * USART2 frames and re-posture PC11/PC12/PE4-6, which those builds must not;
+ * the DAC2 generator needs none of it), the stock entry sequence elsewhere.
+ * The output is NOT switched on by entering -- OK on the generator screen
+ * does that -- and NOT switched off by leaving: in the warm-handoff family
+ * fpga_enter_scope_mode() returns before its dac_output_stop(), so GEN keeps
+ * running into a probe while the scope looks at it (the point of the
+ * feature). Two exits stop it by their own hooks: the meter
+ * (fpga_set_meter_mode() stops the DAC in FPGA_METER_SUBMODES builds) and,
+ * outside the warm-handoff family, the scope. The generator model then reads
+ * OFF ("requested AND running", signal_gen.c) and never restarts by itself.
+ *
+ * METER: meter_ui_transition_done() after the transition (meter.md section
+ * 4) is the meter binder's call to add; it is not here. */
 static void enter_mode_hooks(device_mode_t m)
 {
     if (m == MODE_MULTIMETER)       fpga_set_meter_mode(meter_submode);
